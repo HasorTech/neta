@@ -30,15 +30,14 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  * @see PageRange
  */
 class PageChunkSplit implements PageRange {
-    static final  RecycleObjectPool<PageChunkSplit> RECYCLER  = new RecycleObjectPool<>(//
-            PageChunkSplit::new, PageChunkSplit::resetState, PageChunkSplit::onRecycle);
-    private final AtomicBoolean                     available = new AtomicBoolean(false);
-    private       int                               fromPage;
-    private       int                               toPage;
-    // ------------------------------------------------------------------------
-    private       int                               capacity;
-    private       PageChunkPool                     chunkPool;
-    private       AtomicInteger                     refCount;
+    private static final RecycleObjectPool<PageChunkSplit> RECYCLER  = new RecycleObjectPool<>(//
+            PageChunkSplit::new, PageChunkSplit::resetState, PageChunkSplit::resetState);
+    private final        AtomicBoolean                     available = new AtomicBoolean(false);
+    private              int                               fromPage;
+    private              int                               toPage;
+    private              int                               capacity;
+    private              PageChunkPool                     chunkPool;
+    private              AtomicInteger                     refCount;
 
     private PageChunkSplit() {
     }
@@ -52,17 +51,19 @@ class PageChunkSplit implements PageRange {
         this.refCount = null;
     }
 
-    private void onRecycle() {
-        this.resetState();
+    static PageChunkSplit newAllocation(PageChunkPool chunkPool, int fromPage, int toPage) {
+        return newView(chunkPool, fromPage, toPage, new AtomicInteger(1));
     }
 
-    void initPageChunk(PageChunkPool chunkPool, int fromPage, int toPage, AtomicInteger refCount) {
-        this.chunkPool = chunkPool;
-        this.fromPage = fromPage;
-        this.toPage = toPage;
-        this.capacity = chunkPool.getPageSize() * (toPage - fromPage + 1);
-        this.refCount = refCount;
-        this.available.set(true);
+    private static PageChunkSplit newView(PageChunkPool chunkPool, int fromPage, int toPage, AtomicInteger refCount) {
+        PageChunkSplit view = RECYCLER.get();
+        view.chunkPool = chunkPool;
+        view.fromPage = fromPage;
+        view.toPage = toPage;
+        view.capacity = chunkPool.getPageSize() * (toPage - fromPage + 1);
+        view.refCount = refCount;
+        view.available.set(true);
+        return view;
     }
 
     @Override
@@ -131,15 +132,12 @@ class PageChunkSplit implements PageRange {
             return null;
         }
 
-        // New Head Range
         int headFrom = this.fromPage;
         int headTo = this.fromPage + pagesForHead - 1;
 
-        // Create Head Chunk (Independent)
-        PageChunkSplit headChunk = PageChunkSplit.RECYCLER.get();
-        headChunk.initPageChunk(this.chunkPool, headFrom, headTo, new AtomicInteger(1));
+        // A physical split gives the head an independent claim on its pages.
+        PageChunkSplit headChunk = newAllocation(this.chunkPool, headFrom, headTo);
 
-        // Update This (Tail)
         this.fromPage = headTo + 1;
         this.capacity = this.chunkPool.getPageSize() * (this.toPage - this.fromPage + 1);
 
@@ -156,8 +154,6 @@ class PageChunkSplit implements PageRange {
     public PageChunkSplit duplicate() {
         this.refCount.incrementAndGet();
 
-        PageChunkSplit chunk = PageChunkSplit.RECYCLER.get();
-        chunk.initPageChunk(this.chunkPool, this.fromPage, this.toPage, this.refCount);
-        return chunk;
+        return newView(this.chunkPool, this.fromPage, this.toPage, this.refCount);
     }
 }

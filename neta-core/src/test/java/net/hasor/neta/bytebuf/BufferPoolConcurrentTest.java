@@ -14,7 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Concurrent and edge-case tests for {@link BufferPool}, {@link BufferArena}, and page management.
@@ -29,13 +29,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void concurrent_allocAndFree_multipleThreads_noErrors() throws Exception {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, -1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, -1, 5);
 
         int threadCount = 8;
         int opsPerThread = 200;
@@ -74,13 +68,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void concurrent_allocAndFree_interleavedOrder() throws Exception {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, -1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, -1, 5);
 
         int threadCount = 4;
         int opsPerThread = 300;
@@ -126,13 +114,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void arenaMigration_allocFreePattern_tracksCorrectly() {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         // 32 pages total (2^5), pageSize=1
 
@@ -161,13 +143,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void oversize_allocation_returnsBigBuffer() {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         // 2^5 = 32, request > 32 should get a non-pooled buffer
         Buffer bigBuf = pool.requestBuffer(64, ByteBuffer::allocate);
@@ -187,13 +163,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void oom_recovery_existingBuffersStillUsable() {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         // Fill the only chunk completely
         Buffer b1 = pool.requestBuffer(16, ByteBuffer::allocate); // 16/32
@@ -226,16 +196,11 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void multiChunk_allocAcrossMultipleChunks() {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 10, 3) { // 2^3=8 pages per chunk, pageSize=1
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 10, 3); // 2^3=8 pages per chunk, pageSize=1
 
         // Fill first chunk (8 pages)
         List<Buffer> buffers = new ArrayList<>();
+
         for (int i = 0; i < 8; i++) {
             buffers.add(pool.requestBuffer(1, ByteBuffer::allocate));
         }
@@ -257,16 +222,11 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void dataIntegrity_writeReadThroughPoolLifecycle() {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(4, -1, 5) { // pageSize=4
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(4, -1, 5); // pageSize=4
 
         // Allocate, write data, read back
         Buffer buf = pool.requestBuffer(16, ByteBuffer::allocate);
+
         for (int i = 0; i < 16; i++) {
             buf.put(i, (byte) (i + 1));
         }
@@ -293,13 +253,7 @@ public class BufferPoolConcurrentTest {
 
     @Test
     public void concurrent_arenaMigrationStress() throws Exception {
-        AtomicInteger addrGen = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, -1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return addrGen.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, -1, 5);
 
         int threadCount = 4;
         int rounds = 100;

@@ -9,7 +9,6 @@ package net.hasor.neta.bytebuf;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -22,42 +21,33 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Strategy (2-Level Cache):
  * <ul>
  *   <li><b>L1 (ThreadLocal)</b>: Fast, lock-free, per-thread cache — primary choice for same-thread alloc/free</li>
- *   <li><b>L2 (Global Shared)</b>: Thread-safe (ConcurrentLinkedQueue), handles cross-thread recycling.
- *       When a buffer is freed on a different thread than it was allocated on, L2 ensures the buffer
- *       can still be reused by the allocating thread or any other thread.</li>
+ *   <li><b>L2 (Global Shared)</b>: Concurrent queues allow any thread to reuse buffers
+ *       that overflowed L1 or were moved out of L1 by a trim.</li>
  *   <li>Allocations &le; {@link #MAX_SMALL_SIZE} first try L1, then L2, then allocate new</li>
- *   <li>Freed buffers first try L1, overflow goes to L2, excess is discarded for GC</li>
+ *   <li>Freed buffers first try L1, then L2. Buffers that cannot be cached are discarded.</li>
  * </ul>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2024-02-16
  */
-class SmallBufferCache {
+final class SmallBufferCache {
     /** Maximum buffer size eligible for small buffer caching. */
-    static final int MAX_SMALL_SIZE = 512;
-
+    static final         int                                   MAX_SMALL_SIZE       = 512;
     /** Minimum size class. */
-    private static final int MIN_SIZE_CLASS = 4;
-
+    private static final int                                   MIN_SIZE_CLASS       = 4;
     /** Number of size classes: 4, 8, 16, 32, 64, 128, 256, 512 */
-    private static final int NUM_SIZE_CLASSES = 8;
-
+    private static final int                                   NUM_SIZE_CLASSES     = 8;
     /** Maximum number of cached buffers per size class per thread (L1). */
-    private static final int L1_CAPACITY = 256;
-
+    private static final int                                   L1_CAPACITY          = 256;
     /** Maximum number of cached buffers per size class in global shared cache (L2). */
-    private static final int L2_CAPACITY = 64;
-
+    private static final int                                   L2_CAPACITY          = 64;
     // L1: Thread-local caches for heap byte arrays
-    private static final ThreadLocal<ArrayDeque<byte[]>[]> HEAP_CACHES = ThreadLocal.withInitial(SmallBufferCache::createHeapCaches);
-
+    private static final ThreadLocal<ArrayDeque<byte[]>[]>     HEAP_CACHES          = ThreadLocal.withInitial(SmallBufferCache::createHeapCaches);
     // L1: Thread-local caches for direct ByteBuffer
     private static final ThreadLocal<ArrayDeque<ByteBuffer>[]> BUFFER_DIRECT_CACHES = ThreadLocal.withInitial(SmallBufferCache::createBufferCaches);
-
     // L2: Global shared caches for heap byte arrays (cross-thread recycling)
-    private static final SharedQueue<byte[]>[] GLOBAL_HEAP_CACHES = createGlobalCaches();
-
+    private static final SharedBufferCache<byte[]>[]           GLOBAL_HEAP_CACHES   = createGlobalCaches();
     // L2: Global shared caches for direct ByteBuffer (cross-thread recycling)
-    private static final SharedQueue<ByteBuffer>[] GLOBAL_DIRECT_CACHES = createGlobalCaches();
+    private static final SharedBufferCache<ByteBuffer>[]       GLOBAL_DIRECT_CACHES = createGlobalCaches();
 
     /**
      * Check if a capacity qualifies as a small allocation.
@@ -83,6 +73,7 @@ class SmallBufferCache {
         if (capacity <= MIN_SIZE_CLASS) {
             return MIN_SIZE_CLASS;
         }
+
         // Round up to the next power of 2
         int n = capacity - 1;
         n |= n >>> 1;
@@ -123,6 +114,7 @@ class SmallBufferCache {
         if (!isSizeClass(capacity)) {
             return new byte[capacity];
         }
+
         int idx = index(capacity);
         // L1: try thread-local cache first (fast path)
         ArrayDeque<byte[]> l1 = HEAP_CACHES.get()[idx];
@@ -130,13 +122,13 @@ class SmallBufferCache {
         if (buf != null) {
             return buf;
         }
+
         // L2: try global shared cache (cross-thread reuse)
-        SharedQueue<byte[]> l2 = GLOBAL_HEAP_CACHES[idx];
-        buf = l2.queue.poll();
+        buf = GLOBAL_HEAP_CACHES[idx].poll();
         if (buf != null) {
-            l2.size.decrementAndGet();
             return buf;
         }
+
         return new byte[capacity];
     }
 
@@ -150,10 +142,12 @@ class SmallBufferCache {
         if (buf == null) {
             return;
         }
+
         int len = buf.length;
         if (!isSizeClass(len)) {
             return;
         }
+
         int idx = index(len);
         // L1: try thread-local cache first (fast path)
         ArrayDeque<byte[]> l1 = HEAP_CACHES.get()[idx];
@@ -161,14 +155,9 @@ class SmallBufferCache {
             l1.offerFirst(buf);
             return;
         }
+
         // L2: overflow to global shared cache (enables cross-thread reuse)
-        SharedQueue<byte[]> l2 = GLOBAL_HEAP_CACHES[idx];
-        if (l2.size.get() < L2_CAPACITY) {
-            if (l2.queue.offer(buf)) {
-                l2.size.incrementAndGet();
-            }
-        }
-        // else: discard, let GC handle it
+        GLOBAL_HEAP_CACHES[idx].offer(buf);
     }
 
     // ==================== Direct ByteBuffer ====================
@@ -186,6 +175,7 @@ class SmallBufferCache {
         if (!isSizeClass(capacity)) {
             return ByteBuffer.allocateDirect(capacity);
         }
+
         int idx = index(capacity);
         // L1: try thread-local cache first (fast path)
         ArrayDeque<ByteBuffer> l1 = BUFFER_DIRECT_CACHES.get()[idx];
@@ -194,14 +184,14 @@ class SmallBufferCache {
             ((Buffer) buf).clear();
             return buf;
         }
+
         // L2: try global shared cache (cross-thread reuse)
-        SharedQueue<ByteBuffer> l2 = GLOBAL_DIRECT_CACHES[idx];
-        buf = l2.queue.poll();
+        buf = GLOBAL_DIRECT_CACHES[idx].poll();
         if (buf != null) {
-            l2.size.decrementAndGet();
             ((Buffer) buf).clear();
             return buf;
         }
+
         return ByteBuffer.allocateDirect(capacity);
     }
 
@@ -216,10 +206,12 @@ class SmallBufferCache {
         if (buf == null || !buf.isDirect() || buf.isReadOnly()) {
             return false;
         }
+
         int len = buf.capacity();
         if (!isSizeClass(len)) {
             return false;
         }
+
         int idx = index(len);
         // L1: try thread-local cache first (fast path)
         ArrayDeque<ByteBuffer> l1 = BUFFER_DIRECT_CACHES.get()[idx];
@@ -227,15 +219,9 @@ class SmallBufferCache {
             l1.offerFirst(buf);
             return true;
         }
+
         // L2: overflow to global shared cache (enables cross-thread reuse)
-        SharedQueue<ByteBuffer> l2 = GLOBAL_DIRECT_CACHES[idx];
-        if (l2.size.get() < L2_CAPACITY) {
-            if (l2.queue.offer(buf)) {
-                l2.size.incrementAndGet();
-                return true;
-            }
-        }
-        return false;
+        return GLOBAL_DIRECT_CACHES[idx].offer(buf);
     }
 
     // ==================== Pooled small buffer factory ====================
@@ -250,13 +236,11 @@ class SmallBufferCache {
     static net.hasor.neta.bytebuf.Buffer allocSmallBuffer(boolean isDirect, int capacity) {
         int normalizedCapacity = normalizeCapacity(capacity);
         int allocationSize = normalizedCapacity > 0 ? normalizedCapacity : capacity;
-        BufferWrap wrap = BufferWrap.RECYCLER.get();
         if (isDirect) {
-            wrap.initSmallBuffer(allocDirect(allocationSize));
-        } else {
-            wrap.initSmallHeapBuffer(allocHeap(allocationSize));
+            return BufferWrap.wrap(allocDirect(allocationSize), true);
         }
-        return wrap;
+
+        return BufferWrap.wrapSmallHeap(allocHeap(allocationSize));
     }
 
     // ==================== L1 Cache Trimming ====================
@@ -278,33 +262,10 @@ class SmallBufferCache {
         }
     }
 
-    /**
-     * Return the total number of cached objects held by L1 (current thread).
-     * Useful for monitoring and diagnostics.
-     */
-    static int currentThreadCacheSize() {
-        int total = 0;
-        ArrayDeque<byte[]>[] heapCaches = HEAP_CACHES.get();
-        for (ArrayDeque<byte[]> cache : heapCaches) {
-            total += cache.size();
-        }
-        ArrayDeque<ByteBuffer>[] directCaches = BUFFER_DIRECT_CACHES.get();
-        for (ArrayDeque<ByteBuffer> cache : directCaches) {
-            total += cache.size();
-        }
-        return total;
-    }
-
-    private static <T> void drainToGlobal(ArrayDeque<T> l1, SharedQueue<T> l2) {
+    private static <T> void drainToGlobal(ArrayDeque<T> l1, SharedBufferCache<T> l2) {
         T item;
         while ((item = l1.pollFirst()) != null) {
-            if (l2.size.get() < L2_CAPACITY) {
-                if (l2.queue.offer(item)) {
-                    l2.size.incrementAndGet();
-                    continue;
-                }
-            }
-            // discard, let GC handle
+            l2.offer(item);
         }
     }
 
@@ -316,6 +277,7 @@ class SmallBufferCache {
         for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
             caches[i] = new ArrayDeque<>();
         }
+
         return caches;
     }
 
@@ -325,21 +287,51 @@ class SmallBufferCache {
         for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
             caches[i] = new ArrayDeque<>();
         }
+
         return caches;
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> SharedQueue<T>[] createGlobalCaches() {
-        SharedQueue<T>[] caches = new SharedQueue[NUM_SIZE_CLASSES];
+    private static <T> SharedBufferCache<T>[] createGlobalCaches() {
+        SharedBufferCache<T>[] caches = new SharedBufferCache[NUM_SIZE_CLASSES];
         for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
-            caches[i] = new SharedQueue<>();
+            caches[i] = new SharedBufferCache<>();
         }
+
         return caches;
     }
 
-    /** Lock-free shared queue with bounded size for L2 cache. */
-    static final class SharedQueue<T> {
-        final Queue<T>      queue = new ConcurrentLinkedQueue<>();
-        final AtomicInteger size  = new AtomicInteger(0);
+    private static final class SharedBufferCache<T> {
+        private final ConcurrentLinkedQueue<T> queue = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger            size  = new AtomicInteger();
+
+        private T poll() {
+            T item = this.queue.poll();
+            if (item != null) {
+                this.size.decrementAndGet();
+            }
+            return item;
+        }
+
+        private boolean offer(T item) {
+            // Reserve a slot before publishing so concurrent returners cannot oversubscribe it.
+            int observed;
+            do {
+                observed = this.size.get();
+                if (observed >= L2_CAPACITY) {
+                    return false;
+                }
+            } while (!this.size.compareAndSet(observed, observed + 1));
+
+            boolean accepted = false;
+            try {
+                accepted = this.queue.offer(item);
+                return accepted;
+            } finally {
+                if (!accepted) {
+                    this.size.decrementAndGet();
+                }
+            }
+        }
     }
 }

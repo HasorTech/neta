@@ -13,7 +13,7 @@ import net.hasor.cobble.ref.RecycleObjectPool;
 /**
  * A lightweight {@link CharSequence} view over a visible range of a {@link ByteBuf}.
  * <p>
- * The visible range is defined by the constructor arguments {@code source}, {@code offset},
+ * The visible range is defined by the factory arguments {@code source}, {@code offset},
  * and {@code length}. This type does not copy bytes eagerly. Instead, it retains the source
  * buffer and reads characters from the specified range on demand, caching the decoded string
  * after the first full materialization.
@@ -43,10 +43,7 @@ public class StringView implements CharSequence, Release {
 
     private void onRecycle() {
         this.releaseSource();
-        this.source = null;
-        this.offset = 0;
-        this.length = 0;
-        this.cachedValue = null;
+        this.resetState();
     }
 
     public static StringView request(ByteBuf source, int offset, int length) {
@@ -85,6 +82,7 @@ public class StringView implements CharSequence, Release {
         if (length < 0) {
             throw new IllegalArgumentException("length < 0");
         }
+
         this.source = source.retain();
         this.offset = offset;
         this.length = length;
@@ -95,8 +93,6 @@ public class StringView implements CharSequence, Release {
     public void release() {
         RECYCLER.recycle(this);
     }
-
-    //
 
     @Override
     public int length() {
@@ -113,6 +109,7 @@ public class StringView implements CharSequence, Release {
         if (current != null) {
             return (char) (current.getByte(this.offset + index) & 0xFF);
         }
+
         return this.cachedValue.charAt(index);
     }
 
@@ -132,6 +129,7 @@ public class StringView implements CharSequence, Release {
         if (current != null) {
             return StringView.request(current, this.offset + start, end - start);
         }
+
         return this.cachedValue.subSequence(start, end);
     }
 
@@ -180,8 +178,6 @@ public class StringView implements CharSequence, Release {
             current.release();
         }
     }
-
-    //
 
     @Override
     protected void finalize() throws Throwable {

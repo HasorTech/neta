@@ -39,8 +39,8 @@ import net.hasor.cobble.ref.RecycleObjectPool;
 final class RingByteBuffer extends AbstractByteBuf {
     static final RecycleObjectPool<RingByteBuffer> RECYCLER = new RecycleObjectPool<>(//
             RingByteBuffer::new, RingByteBuffer::resetState, RingByteBuffer::onRecycle);
-    ByteBuffer target;
-    private int capacityMask;
+    private      ByteBuffer                        target;
+    private      int                               capacityMask;
 
     private RingByteBuffer() {
     }
@@ -64,6 +64,7 @@ final class RingByteBuffer extends AbstractByteBuf {
         if (val <= 1) {
             return val;
         }
+
         int n = val - 1;
         n |= n >>> 1;
         n |= n >>> 2;
@@ -80,9 +81,7 @@ final class RingByteBuffer extends AbstractByteBuf {
         this.capacityMask = roundedCapacity > 0 ? roundedCapacity - 1 : 0;
     }
 
-    // ------------------------------------------------------------------------
-
-    void initBuffer(ByteBufAllocator alloc, ByteBuffer initData) {
+    private void initBuffer(ByteBufAllocator alloc, ByteBuffer initData) {
         super.initByteBuf(alloc, initData.capacity());
         this.target = initData;
         this.capacityMask = initData.capacity() > 0 ? initData.capacity() - 1 : 0;

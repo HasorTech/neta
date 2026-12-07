@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
+
 /**
  * Internal helper that reads and writes multi-byte primitive values ({@code short},
  * {@code int}, {@code long}, {@code float}, {@code double}) to/from a
@@ -21,9 +22,12 @@ package net.hasor.neta.bytebuf;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  */
-class Bits {
+final class Bits {
     // ThreadLocal temp buffer to avoid per-byte _putByte/_getByte calls (reduces checkFree/checkExtension from N to 1)
     private static final ThreadLocal<byte[]> TMP8 = ThreadLocal.withInitial(() -> new byte[8]);
+
+    private Bits() {
+    }
 
     private static byte long7(long x) {
         return (byte) (x >> 56);
@@ -124,19 +128,7 @@ class Bits {
     }
 
     public static void encodeInt32(AbstractByteBuf bb, int offset, long v, boolean bigEndian) {
-        byte[] tmp = TMP8.get();
-        if (bigEndian) {
-            tmp[0] = long3(v);
-            tmp[1] = long2(v);
-            tmp[2] = long1(v);
-            tmp[3] = long0(v);
-        } else {
-            tmp[0] = long0(v);
-            tmp[1] = long1(v);
-            tmp[2] = long2(v);
-            tmp[3] = long3(v);
-        }
-        bb._putBytes(offset, tmp, 0, 4);
+        encodeInt32(bb, offset, (int) v, bigEndian);
     }
 
     public static void encodeInt64(AbstractByteBuf bb, int offset, long v, boolean bigEndian) {
@@ -175,7 +167,7 @@ class Bits {
         return (((b3) << 24) | ((b2 & 0xff) << 16) | ((b1 & 0xff) << 8) | ((b0 & 0xff)));
     }
 
-    static private long makeLong(byte b7, byte b6, byte b5, byte b4, byte b3, byte b2, byte b1, byte b0) {
+    private static long makeLong(byte b7, byte b6, byte b5, byte b4, byte b3, byte b2, byte b1, byte b0) {
         return ((((long) b7) << 56) | //
                 (((long) b6 & 0xff) << 48) | //
                 (((long) b5 & 0xff) << 40) | //

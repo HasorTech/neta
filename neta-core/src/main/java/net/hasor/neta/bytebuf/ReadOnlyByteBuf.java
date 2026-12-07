@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
 import java.nio.charset.Charset;
+
 /**
  * Read-only {@link ByteBuf} view that delegates all read operations to another
  * buffer and rejects every write attempt.
@@ -17,239 +18,200 @@ import java.nio.charset.Charset;
  * mutation APIs are blocked by throwing {@link ReadOnlyBufferException}.
  */
 public class ReadOnlyByteBuf extends ByteBufProxy {
-
     ReadOnlyByteBuf(ByteBuf target) {
         super(target);
     }
 
-    /** Returns this instance because it is already read-only. */
+    @Override
     public ByteBuf asReadOnly() {
         return this;
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeByte(byte n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBytes(byte[] src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBytes(byte[] src, int off, int len) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeInt16(short n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeInt24(int n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeInt32(int n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeUInt32(long n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeInt64(long n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeFloat32(float n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void writeFloat64(double n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBuffer(ByteBuffer src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBuffer(ByteBuffer src, int len) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBuffer(ByteBuf src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeBuffer(ByteBuf src, int len) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int writeString(String string, Charset charset) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setByte(int offset, byte n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setBytes(int offset, byte[] src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setBytes(int offset, byte[] src, int srcOffset, int srcLen) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setInt16(int offset, short n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setInt24(int offset, int n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setInt32(int offset, int n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setInt64(int offset, long n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setFloat32(int offset, float n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void setFloat64(int offset, double n) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int setBuffer(int offset, ByteBuffer src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int setBuffer(int offset, ByteBuffer src, int srcLen) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int setBuffer(int offset, ByteBuf src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int setBuffer(int offset, ByteBuf src, int srcLen) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int setString(int offset, String string, Charset charset) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public int write(ByteBuffer src) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf skipWritableBytes(int length) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void discardReadBytes() {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf sliceOff(int splitOffset) {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public void clear() {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf markWriter() {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf resetWriter() {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf flush() {
         throw new ReadOnlyBufferException();
     }
 
-    /** Always throws ReadOnlyBufferException. */
     @Override
     public ByteBuf order(ByteOrder newOrder) {
         throw new ReadOnlyBufferException();

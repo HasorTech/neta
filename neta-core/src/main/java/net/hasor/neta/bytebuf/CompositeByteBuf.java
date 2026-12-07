@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+
 /**
  * A virtual {@link ByteBuf} that combines multiple underlying {@link ByteBuf} instances
  * into a single contiguous view, similar to Netty's CompositeByteBuf.
@@ -55,10 +56,10 @@ import java.util.List;
  * @version : 2024-02-16
  */
 public class CompositeByteBuf extends AbstractByteBuf {
-    private final List<Component> components;
-    private int                   totalCapacity;
+    private final List<ByteBufComponent> components;
+    private       int                    totalCapacity;
     /** Cache the last accessed component index for sequential read optimization. */
-    private int                   lastAccessedComponentIndex;
+    private       int                    lastAccessedComponentIndex;
 
     /**
      * Create a new empty CompositeByteBuf.
@@ -98,21 +99,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
     }
 
     private CompositeByteBuf appendComponent(ByteBuf buf) {
-
-        Component c = new Component();
-        c.buf = buf;
-        c.compositeOffset = this.totalCapacity;
-        c.length = buf.readableBytes();
-
-        // Cache underlying byte array for direct access (skip virtual dispatch per byte)
-        if (buf instanceof WrapArrayBuffer) {
-            c.cachedArray = ((WrapArrayBuffer) buf).backingArray();
-            c.cachedArrayBase = buf.readerIndex();
-        } else if (buf instanceof AutoArrayByteBuf) {
-            c.cachedArray = ((AutoArrayByteBuf) buf).target;
-            c.cachedArrayBase = buf.readerIndex();
-        }
-
+        ByteBufComponent c = new ByteBufComponent(buf, this.totalCapacity, buf.readableBytes());
         this.components.add(c);
         this.totalCapacity += c.length;
 
@@ -151,9 +138,10 @@ public class CompositeByteBuf extends AbstractByteBuf {
      */
     public List<ByteBuf> decompose() {
         List<ByteBuf> result = new ArrayList<>(this.components.size());
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             result.add(c.buf);
         }
+
         return Collections.unmodifiableList(result);
     }
 
@@ -161,8 +149,6 @@ public class CompositeByteBuf extends AbstractByteBuf {
     public int capacity() {
         return this.totalCapacity;
     }
-
-    // ---- Capacity ----
 
     @Override
     public boolean isDirect() {
@@ -175,18 +161,19 @@ public class CompositeByteBuf extends AbstractByteBuf {
      * Uses a cached last-accessed index to optimize sequential reads (O(1) in the common case).
      * Falls back to binary search (O(log n)) if the cache misses.
      */
-    private Component findComponent(int offset) {
+    private ByteBufComponent findComponent(int offset) {
         // Fast path: check cached component first (optimizes sequential reads)
         int cachedIdx = this.lastAccessedComponentIndex;
         if (cachedIdx < this.components.size()) {
-            Component cached = this.components.get(cachedIdx);
+            ByteBufComponent cached = this.components.get(cachedIdx);
             if (offset >= cached.compositeOffset && offset < cached.compositeOffset + cached.length) {
                 return cached;
             }
+
             // Check the next component (common sequential read pattern)
             int nextIdx = cachedIdx + 1;
             if (nextIdx < this.components.size()) {
-                Component next = this.components.get(nextIdx);
+                ByteBufComponent next = this.components.get(nextIdx);
                 if (offset >= next.compositeOffset && offset < next.compositeOffset + next.length) {
                     this.lastAccessedComponentIndex = nextIdx;
                     return next;
@@ -200,17 +187,16 @@ public class CompositeByteBuf extends AbstractByteBuf {
         return this.components.get(idx);
     }
 
-    // ---- Component Lookup ----
-
     /**
      * Binary search to find the component index containing the given absolute offset.
      */
     private int binarySearchComponentIndex(int offset) {
         int lo = 0;
         int hi = this.components.size() - 1;
+
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
-            Component c = this.components.get(mid);
+            ByteBufComponent c = this.components.get(mid);
             if (offset < c.compositeOffset) {
                 hi = mid - 1;
             } else if (offset >= c.compositeOffset + c.length) {
@@ -229,7 +215,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
         // Use cache-aware lookup
         int cachedIdx = this.lastAccessedComponentIndex;
         if (cachedIdx < this.components.size()) {
-            Component cached = this.components.get(cachedIdx);
+            ByteBufComponent cached = this.components.get(cachedIdx);
             if (offset >= cached.compositeOffset && offset < cached.compositeOffset + cached.length) {
                 return cachedIdx;
             }
@@ -242,12 +228,13 @@ public class CompositeByteBuf extends AbstractByteBuf {
     @Override
     protected byte _getByte(int offset) {
         checkFree();
-        Component c = findComponent(offset);
+        ByteBufComponent c = findComponent(offset);
         int localOffset = offset - c.compositeOffset;
         byte[] arr = c.cachedArray;
         if (arr != null) {
             return arr[c.cachedArrayBase + localOffset];
         }
+
         return c.buf.getByte(localOffset);
     }
 
@@ -261,15 +248,17 @@ public class CompositeByteBuf extends AbstractByteBuf {
         if (this.freed) {
             throw new IllegalStateException("has been released.");
         }
+
         int idx = this.readerIndex;
         if (idx >= this.markedWriterIndex) {
             throw new IndexOutOfBoundsException("read out of range. length: 1 (expected: 0 ~ 0)");
         }
+
         this.readerIndex = idx + 1;
 
         // Inline findComponent cache hit path
         int ci = this.lastAccessedComponentIndex;
-        Component c;
+        ByteBufComponent c;
         if (ci < this.components.size()) {
             c = this.components.get(ci);
             if (idx < c.compositeOffset || idx >= c.compositeOffset + c.length) {
@@ -295,10 +284,9 @@ public class CompositeByteBuf extends AbstractByteBuf {
         if (arr != null) {
             return arr[c.cachedArrayBase + localOffset];
         }
+
         return c.buf.getByte(localOffset);
     }
-
-    // ---- Read (Get) Operations ----
 
     @Override
     protected int _getBytes(int offset, byte[] dst, int dstOffset, int dstLen) {
@@ -308,7 +296,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -330,7 +318,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -351,7 +339,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -369,8 +357,6 @@ public class CompositeByteBuf extends AbstractByteBuf {
     protected void _putByte(int offset, byte b) {
         throw new UnsupportedOperationException("CompositeByteBuf does not support direct writes. Use addComponent() instead.");
     }
-
-    // ---- Write (Put) Operations - Not Supported ----
 
     @Override
     protected int _putBytes(int offset, byte[] src, int srcOffset, int srcLen) {
@@ -401,15 +387,13 @@ public class CompositeByteBuf extends AbstractByteBuf {
 
     @Override
     protected void _free() {
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             c.buf.release();
         }
         this.components.clear();
         this.totalCapacity = 0;
         this.lastAccessedComponentIndex = 0;
     }
-
-    // ---- Lifecycle ----
 
     @Override
     public ByteBuf copy() {
@@ -428,8 +412,6 @@ public class CompositeByteBuf extends AbstractByteBuf {
         return newBuf;
     }
 
-    // ---- Copy ----
-
     @Override
     public void discardReadBytes() {
         if (this.readerIndex == 0) {
@@ -439,9 +421,10 @@ public class CompositeByteBuf extends AbstractByteBuf {
         int discardOffset = this.readerIndex;
 
         // Remove fully consumed components
-        Iterator<Component> it = this.components.iterator();
+        Iterator<ByteBufComponent> it = this.components.iterator();
+
         while (it.hasNext()) {
-            Component c = it.next();
+            ByteBufComponent c = it.next();
             int endOffset = c.compositeOffset + c.length;
             if (endOffset <= discardOffset) {
                 // Fully consumed — release
@@ -464,7 +447,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
 
         // Recompute composite offsets
         int offset = 0;
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             c.compositeOffset = offset;
             offset += c.length;
         }
@@ -479,8 +462,6 @@ public class CompositeByteBuf extends AbstractByteBuf {
         this.markedWriterIndex = this.totalCapacity;
         this.writerIndex = this.totalCapacity;
     }
-
-    // ---- Discard & Slice ----
 
     @Override
     public ByteBuf sliceOff(int splitOffset) {
@@ -513,15 +494,5 @@ public class CompositeByteBuf extends AbstractByteBuf {
     @Override
     protected String getSimpleName() {
         return "CompositeByteBuf";
-    }
-
-    /** Component entry tracking a ByteBuf and its offset within the composite. */
-    private static class Component {
-        ByteBuf buf;
-        int     compositeOffset; // start offset within the composite
-        int     length;          // number of bytes contributed by this component
-        // Cached for direct byte-level access (null for non-array-backed buffers)
-        byte[] cachedArray;
-        int    cachedArrayBase; // base index into cachedArray for this component's data
     }
 }

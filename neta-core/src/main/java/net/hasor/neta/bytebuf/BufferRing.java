@@ -6,11 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.StampedLock;
-import java.util.function.Consumer;
-import java.util.function.Function;
+import net.hasor.cobble.ObjectUtils;
+
 /**
  * Ring Buffer linked list.
  * Uses {@link StampedLock} for efficient read-write concurrency control.
@@ -18,31 +17,13 @@ import java.util.function.Function;
  * @version : 2022-11-01
  */
 class BufferRing<T> {
-    private final AtomicInteger size;
-    private final StampedLock   lock;
-    private volatile Node<T>    curNode;
+    private final    AtomicInteger size;
+    private final    StampedLock   lock;
+    private volatile Node<T>       curNode;
 
     public BufferRing() {
         this.size = new AtomicInteger();
         this.lock = new StampedLock();
-    }
-
-    protected <R> R readLock(Function<BufferRing<T>, R> self) {
-        long stamp = this.lock.readLock();
-        try {
-            return self.apply(this);
-        } finally {
-            this.lock.unlockRead(stamp);
-        }
-    }
-
-    protected void writeLock(Consumer<BufferRing<T>> self) {
-        long stamp = this.lock.writeLock();
-        try {
-            self.accept(this);
-        } finally {
-            this.lock.unlockWrite(stamp);
-        }
     }
 
     public int size() {
@@ -93,7 +74,8 @@ class BufferRing<T> {
     }
 
     public void add(T data) {
-        this.writeLock(self -> {
+        long stamp = this.lock.writeLock();
+        try {
             Node<T> node = new Node<>();
             node.data = data;
 
@@ -107,14 +89,18 @@ class BufferRing<T> {
             }
 
             this.size.incrementAndGet();
-        });
+        } finally {
+            this.lock.unlockWrite(stamp);
+        }
     }
 
     public void remove(T data) {
         if (data == null) {
             return;
         }
-        this.writeLock(self -> {
+
+        long stamp = this.lock.writeLock();
+        try {
             if (this.curNode == null) {
                 return;
             }
@@ -131,7 +117,7 @@ class BufferRing<T> {
                 }
 
                 final T nextData = nextNode.data;
-                if (Objects.equals(nextData, data)) {
+                if (ObjectUtils.equals(nextData, data)) {
                     // Check if it's the last element
                     if (this.size.decrementAndGet() == 0) {
                         this.curNode = null;
@@ -149,12 +135,14 @@ class BufferRing<T> {
                     visitorNode = nextNode;
                 }
             } while (visitorNode != startNode);
-        });
+        } finally {
+            this.lock.unlockWrite(stamp);
+        }
     }
 
     private static class Node<T> {
-        volatile Node<T> next;
-        volatile T       data;
+        private volatile Node<T> next;
+        private volatile T       data;
 
         @Override
         public String toString() {

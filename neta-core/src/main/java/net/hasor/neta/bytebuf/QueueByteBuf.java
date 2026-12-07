@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
+
 /**
  * A read-only {@link ByteBuf} view over a {@link ProtoRcvQueue ProtoRcvQueue&lt;ByteBuf&gt;},
  * presenting all queued ByteBuf messages as a single contiguous readable buffer.
@@ -63,11 +64,11 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
  * @version : 2025-07-08
  */
 public final class QueueByteBuf extends AbstractByteBuf {
-    private final ProtoRcvQueue<ByteBuf> queue;
-    private final ArrayList<Component>   components = new ArrayList<>();
-    private int                          totalCapacity;
-    private int                          lastAccessedComponentIndex;
-    private int                          queuePeekCount;
+    private final ProtoRcvQueue<ByteBuf>      queue;
+    private final ArrayList<ByteBufComponent> components = new ArrayList<>();
+    private       int                         totalCapacity;
+    private       int                         lastAccessedComponentIndex;
+    private       int                         queuePeekCount;
 
     /**
      * Creates a QueueByteBuf wrapping the given receive queue.
@@ -113,23 +114,13 @@ public final class QueueByteBuf extends AbstractByteBuf {
         if (buf == null) {
             return;
         }
+
         int readable = buf.readableBytes();
         if (readable == 0) {
             return;
         }
 
-        Component c = new Component();
-        c.buf = buf;
-        c.compositeOffset = this.totalCapacity;
-        c.length = readable;
-        if (buf instanceof WrapArrayBuffer) {
-            c.cachedArray = ((WrapArrayBuffer) buf).backingArray();
-            c.cachedArrayBase = buf.readerIndex();
-        } else if (buf instanceof AutoArrayByteBuf) {
-            c.cachedArray = ((AutoArrayByteBuf) buf).target;
-            c.cachedArrayBase = buf.readerIndex();
-        }
-
+        ByteBufComponent c = new ByteBufComponent(buf, this.totalCapacity, readable);
         this.components.add(c);
         this.totalCapacity += readable;
     }
@@ -161,18 +152,19 @@ public final class QueueByteBuf extends AbstractByteBuf {
      * Uses a cached last-accessed index to optimize sequential reads (O(1) in the common case).
      * Falls back to binary search (O(log n)) if the cache misses.
      */
-    private Component findComponent(int offset) {
+    private ByteBufComponent findComponent(int offset) {
         // Fast path: check cached component first (optimizes sequential reads)
         int cachedIdx = this.lastAccessedComponentIndex;
         if (cachedIdx < this.components.size()) {
-            Component cached = this.components.get(cachedIdx);
+            ByteBufComponent cached = this.components.get(cachedIdx);
             if (offset >= cached.compositeOffset && offset < cached.compositeOffset + cached.length) {
                 return cached;
             }
+
             // Check the next component (common sequential read pattern)
             int nextIdx = cachedIdx + 1;
             if (nextIdx < this.components.size()) {
-                Component next = this.components.get(nextIdx);
+                ByteBufComponent next = this.components.get(nextIdx);
                 if (offset >= next.compositeOffset && offset < next.compositeOffset + next.length) {
                     this.lastAccessedComponentIndex = nextIdx;
                     return next;
@@ -192,9 +184,10 @@ public final class QueueByteBuf extends AbstractByteBuf {
     private int binarySearchComponentIndex(int offset) {
         int lo = 0;
         int hi = this.components.size() - 1;
+
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
-            Component c = this.components.get(mid);
+            ByteBufComponent c = this.components.get(mid);
             if (offset < c.compositeOffset) {
                 hi = mid - 1;
             } else if (offset >= c.compositeOffset + c.length) {
@@ -211,11 +204,12 @@ public final class QueueByteBuf extends AbstractByteBuf {
     @Override
     protected byte _getByte(int offset) {
         checkFree();
-        Component c = findComponent(offset);
+        ByteBufComponent c = findComponent(offset);
         int localOffset = offset - c.compositeOffset;
         if (c.cachedArray != null) {
             return c.cachedArray[c.cachedArrayBase + localOffset];
         }
+
         return c.buf.getByte(localOffset);
     }
 
@@ -226,9 +220,9 @@ public final class QueueByteBuf extends AbstractByteBuf {
             return -1;
         }
         if (this.components.size() == 1) {
-            Component c = this.components.get(0);
+            ByteBufComponent c = this.components.get(0);
             int start = this.readerIndex;
-            byte[] directArray = directArray(c.buf);
+            byte[] directArray = c.currentArray();
             if (directArray != null) {
                 int arrayOffset = c.buf.readerIndex() + start;
                 for (int i = 0; i < scanLength; i++) {
@@ -236,19 +230,23 @@ public final class QueueByteBuf extends AbstractByteBuf {
                         return i;
                     }
                 }
+
                 return -1;
             }
+
             int end = start + scanLength;
             for (int i = start; i < end; i++) {
                 if (c.buf.getUInt8(i) == expected) {
                     return i - start;
                 }
             }
+
             return -1;
         }
 
         byte[] scratch = ByteBuf.expectScratch(ByteBuf.DEFAULT_EXPECT_SCAN_SIZE);
         int scanned = 0;
+
         while (scanned < scanLength) {
             int copyLength = Math.min(scanLength - scanned, scratch.length);
             this.getBytes(scanned, scratch, 0, copyLength);
@@ -259,6 +257,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
             }
             scanned += copyLength;
         }
+
         return -1;
     }
 
@@ -269,9 +268,9 @@ public final class QueueByteBuf extends AbstractByteBuf {
             return -1;
         }
         if (this.components.size() == 1) {
-            Component c = this.components.get(0);
+            ByteBufComponent c = this.components.get(0);
             int start = this.readerIndex;
-            byte[] directArray = directArray(c.buf);
+            byte[] directArray = c.currentArray();
             if (directArray != null) {
                 int arrayOffset = c.buf.readerIndex() + start;
                 for (int i = scanLength - 1; i >= 0; i--) {
@@ -279,19 +278,23 @@ public final class QueueByteBuf extends AbstractByteBuf {
                         return i;
                     }
                 }
+
                 return -1;
             }
+
             for (int i = start + scanLength - 1; i >= start; i--) {
                 if (c.buf.getUInt8(i) == expected) {
                     return i - start;
                 }
             }
+
             return -1;
         }
 
         byte[] scratch = ByteBuf.expectScratch(ByteBuf.DEFAULT_EXPECT_SCAN_SIZE);
         int scanned = 0;
         int lastMatch = -1;
+
         while (scanned < scanLength) {
             int copyLength = Math.min(scanLength - scanned, scratch.length);
             this.getBytes(scanned, scratch, 0, copyLength);
@@ -302,6 +305,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
             }
             scanned += copyLength;
         }
+
         return lastMatch;
     }
 
@@ -313,7 +317,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         }
 
         if (this.components.size() == 1) {
-            Component c = this.components.get(0);
+            ByteBufComponent c = this.components.get(0);
             boolean hasCarriageReturn = lineFeedIndex > 0 && c.buf.getUInt8(this.readerIndex + lineFeedIndex - 1) == '\r';
             int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
             ByteBuf line = lineLength <= 0 ? ByteBuf.EMPTY : c.buf.slice(this.readerIndex, lineLength);
@@ -338,7 +342,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         CompositeByteBuf result = null;
 
         for (int i = 0; i < this.components.size(); i++) {
-            Component c = this.components.get(i);
+            ByteBufComponent c = this.components.get(i);
             int cStart = c.compositeOffset;
             int cEnd = c.compositeOffset + c.length;
 
@@ -356,6 +360,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
             if (result == null && overlapLen == length) {
                 return c.buf.slice(overlapStart, overlapLen);
             }
+
             if (result == null) {
                 result = ByteBufUtils.compositeBuffer(alloc());
             }
@@ -365,6 +370,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
                 result.addComponent(c.buf.slice(overlapStart, overlapLen));
             }
         }
+
         return result == null ? ByteBuf.EMPTY : result;
     }
 
@@ -378,16 +384,18 @@ public final class QueueByteBuf extends AbstractByteBuf {
         if (this.freed) {
             throw new IllegalStateException("has been released.");
         }
+
         int idx = this.readerIndex;
         if (idx >= this.markedWriterIndex) {
             throw new IndexOutOfBoundsException("read out of range. length: 1 (expected: 0 ~ 0)");
         }
+
         this.readerIndex = idx + 1;
         int absoluteIdx = idx;
 
         // Inline findComponent cache hit path
         int ci = this.lastAccessedComponentIndex;
-        Component c;
+        ByteBufComponent c;
         if (ci < this.components.size()) {
             c = this.components.get(ci);
             if (absoluteIdx < c.compositeOffset || absoluteIdx >= c.compositeOffset + c.length) {
@@ -412,6 +420,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         if (c.cachedArray != null) {
             return c.cachedArray[c.cachedArrayBase + localOffset];
         }
+
         return c.buf.getByte(localOffset);
     }
 
@@ -423,7 +432,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -449,7 +458,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -470,7 +479,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         int currentOffset = offset;
 
         while (remaining > 0) {
-            Component c = findComponent(currentOffset);
+            ByteBufComponent c = findComponent(currentOffset);
             int localOffset = currentOffset - c.compositeOffset;
             int available = c.length - localOffset;
             int toRead = Math.min(remaining, available);
@@ -583,7 +592,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         }
 
         if (this.components.size() == 1) {
-            Component c = this.components.get(0);
+            ByteBufComponent c = this.components.get(0);
             int discardOffset = this.readerIndex;
             if (discardOffset >= c.length) {
                 this.queue.skipMessage(1);
@@ -609,9 +618,10 @@ public final class QueueByteBuf extends AbstractByteBuf {
         int discardOffset = this.readerIndex;
         int skipCount = 0;
 
-        Iterator<Component> it = this.components.iterator();
+        Iterator<ByteBufComponent> it = this.components.iterator();
+
         while (it.hasNext()) {
-            Component c = it.next();
+            ByteBufComponent c = it.next();
             if (c.length <= discardOffset) {
                 discardOffset -= c.length;
                 skipCount++;
@@ -632,7 +642,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         }
 
         int currentOffset = 0;
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             c.compositeOffset = currentOffset;
             currentOffset += c.length;
         }
@@ -652,12 +662,13 @@ public final class QueueByteBuf extends AbstractByteBuf {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int startOffset = offsetReadable(offset, length);
         int endOffset = startOffset + length;
         ByteBuf result = null;
         CompositeByteBuf composite = null;
 
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             int cStart = c.compositeOffset;
             int cEnd = c.compositeOffset + c.length;
             if (cEnd <= startOffset) {
@@ -675,12 +686,14 @@ public final class QueueByteBuf extends AbstractByteBuf {
             if (result == null && overlapLen == length) {
                 return overlap;
             }
+
             if (composite == null) {
                 composite = ByteBufUtils.compositeBuffer(alloc());
                 result = composite;
             }
             composite.addComponent(overlap);
         }
+
         return result == null ? ByteBuf.EMPTY : result;
     }
 
@@ -688,9 +701,9 @@ public final class QueueByteBuf extends AbstractByteBuf {
      * Splits off the front portion of this buffer as a zero-copy {@link CompositeByteBuf}.
      * <p>
      * The returned ByteBuf is a read-only composite view. Components that fall entirely within
-    * the front portion are added via {@link CompositeByteBuf#addComponent(ByteBuf)} after an
-    * explicit retain for zero-copy sharing. Boundary components that are only partially in the
-    * front portion are copied.
+     * the front portion are added via {@link CompositeByteBuf#addComponent(ByteBuf)} after an
+     * explicit retain for zero-copy sharing. Boundary components that are only partially in the
+     * front portion are copied.
      * <p>
      * After slicing, this buffer's readerIndex advances past the split point and
      * {@link #discardReadBytes()} is called to consume the front portion from the queue.
@@ -715,7 +728,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         }
 
         if (this.components.size() == 1) {
-            Component c = this.components.get(0);
+            ByteBufComponent c = this.components.get(0);
             int localStart = this.markedReaderIndex - c.compositeOffset;
             ByteBuf result = localStart == 0 && frontLen == c.length ? c.buf.retain() : c.buf.slice(localStart, frontLen);
 
@@ -730,7 +743,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
         int startOffset = this.markedReaderIndex;
         int endOffset = splitReaderIndex;
 
-        for (Component c : this.components) {
+        for (ByteBufComponent c : this.components) {
             int cStart = c.compositeOffset;
             int cEnd = c.compositeOffset + c.length;
 
@@ -752,6 +765,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
                 result = overlap;
                 break;
             }
+
             if (composite == null) {
                 composite = ByteBufUtils.compositeBuffer(alloc());
                 result = composite;
@@ -790,34 +804,15 @@ public final class QueueByteBuf extends AbstractByteBuf {
 
     @Override
     protected void _free() {
-        // Don't release component ByteBufs — the queue owns them
+        // The queue owns each input buffer. This view only discards its component index.
         this.components.clear();
         this.totalCapacity = 0;
         this.lastAccessedComponentIndex = 0;
         this.queuePeekCount = 0;
     }
 
-    private static byte[] directArray(ByteBuf buf) {
-        if (buf instanceof WrapArrayBuffer) {
-            return ((WrapArrayBuffer) buf).backingArray();
-        }
-        if (buf instanceof AutoArrayByteBuf) {
-            return ((AutoArrayByteBuf) buf).target;
-        }
-        return null;
-    }
-
     @Override
     protected String getSimpleName() {
         return "QueueByteBuf";
-    }
-
-    /** Component entry tracking a ByteBuf and its offset within the composite view. */
-    private static class Component {
-        ByteBuf buf;
-        int     compositeOffset; // start offset within the composite
-        int     length;          // number of bytes contributed by this component
-        byte[]  cachedArray;
-        int     cachedArrayBase;
     }
 }

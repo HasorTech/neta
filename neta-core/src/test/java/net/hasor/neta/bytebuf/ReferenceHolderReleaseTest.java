@@ -8,20 +8,19 @@
 package net.hasor.neta.bytebuf;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class ReferenceHolderReleaseTest {
     @Test
     public void releaseOverloadsAgreeAcrossReuseAndSharedCounts() {
         CountingHolder single = new CountingHolder();
         CountingHolder explicit = new CountingHolder();
+
         for (int count = 1; count <= 32; count++) {
             single.resetRefCnt();
             explicit.resetRefCnt();
@@ -29,10 +28,12 @@ public class ReferenceHolderReleaseTest {
                 single.retain(count - 1);
                 explicit.retain(count - 1);
             }
+
             for (int remaining = count - 1; remaining >= 0; remaining--) {
                 assertEquals(explicit.release(1), single.release());
                 assertEquals(remaining, single.refCnt());
             }
+
             assertEquals(count, single.disposals.get());
             assertEquals(count, explicit.disposals.get());
             try {
@@ -44,7 +45,8 @@ public class ReferenceHolderReleaseTest {
         }
     }
 
-    @Test(timeout = 20000)
+    @Test
+    @Timeout(value = 20000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void concurrentRetainsAndReleasesDisposeExactlyOnce() throws Exception {
         ExecutorService workers = Executors.newFixedThreadPool(4);
         try {
@@ -53,6 +55,7 @@ public class ReferenceHolderReleaseTest {
                 holder.retain(3);
                 CountDownLatch start = new CountDownLatch(1);
                 List<Future<?>> tasks = new ArrayList<>();
+
                 for (int worker = 0; worker < 4; worker++) {
                     tasks.add(workers.submit(() -> {
                         start.await();
@@ -66,6 +69,7 @@ public class ReferenceHolderReleaseTest {
                 for (Future<?> task : tasks) {
                     task.get();
                 }
+
                 assertEquals(0, holder.refCnt());
                 assertEquals(1, holder.disposals.get());
             }

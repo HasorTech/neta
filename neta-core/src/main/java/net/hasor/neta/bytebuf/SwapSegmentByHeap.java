@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+
 /**
  * {@link SwapSegment} implementation backed by a {@link FileChannel}.
  * <p>All reads and writes flow through the OS page-cache via standard
@@ -33,6 +34,7 @@ final class SwapSegmentByHeap implements SwapSegment {
     public void writeFully(long physPos, byte[] src, int srcOff, int len) throws IOException {
         ByteBuffer bb = ByteBuffer.wrap(src, srcOff, len);
         long pos = physPos;
+
         while (bb.hasRemaining()) {
             pos += this.channel.write(bb, pos);
         }
@@ -53,13 +55,16 @@ final class SwapSegmentByHeap implements SwapSegment {
     public int readFully(long physPos, byte[] dst, int dstOff, int len) throws IOException {
         ByteBuffer bb = ByteBuffer.wrap(dst, dstOff, len);
         long pos = physPos;
+
         while (bb.hasRemaining()) {
             int n = this.channel.read(bb, pos);
             if (n < 0) {
                 break;
             }
+
             pos += n;
         }
+
         return len - bb.remaining();
     }
 
@@ -69,14 +74,17 @@ final class SwapSegmentByHeap implements SwapSegment {
         dst.limit(dst.position() + len);
         long pos = physPos;
         int done = 0;
+
         while (dst.hasRemaining()) {
             int n = this.channel.read(dst, pos);
             if (n < 0) {
                 break;
             }
+
             pos += n;
             done += n;
         }
+
         dst.limit(origLim);
         return done;
     }

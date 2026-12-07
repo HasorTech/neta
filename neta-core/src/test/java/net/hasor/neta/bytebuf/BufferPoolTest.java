@@ -7,19 +7,13 @@
  */
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
-import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import net.hasor.cobble.StringUtils;
+import org.junit.jupiter.api.Test;
 
 public class BufferPoolTest {
     @Test
     public void poolTest_01() {
-        AtomicInteger integer = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return integer.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         assert pool.getMemPageSize() == 1;
         assert pool.getMemMaxCapacity() == 32;
@@ -136,13 +130,7 @@ public class BufferPoolTest {
 
     @Test
     public void poolTest_02() {
-        AtomicInteger integer = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return integer.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         BufferTarget buffer1 = (BufferTarget) pool.requestBuffer(16, ByteBuffer::allocate);
         assert buffer1.capacity() == 16;
@@ -181,13 +169,7 @@ public class BufferPoolTest {
 
     @Test
     public void poolTest_03() {
-        AtomicInteger integer = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return integer.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         pool.requestBuffer(1, ByteBuffer::allocate);
         pool.requestBuffer(4, ByteBuffer::allocate);
@@ -198,19 +180,13 @@ public class BufferPoolTest {
             BufferTarget buffer5 = (BufferTarget) pool.requestBuffer(3, ByteBuffer::allocate);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("OutOfMemory the BufferPool maximum chunks 1, current is 1");
+            assert StringUtils.equals(e.getMessage(), "OutOfMemory the BufferPool maximum chunks 1, current is 1");
         }
     }
 
     @Test
     public void poolTest_04() {
-        AtomicInteger integer = new AtomicInteger();
-        BufferPool pool = new BufferPool(1, 1, 5) {
-            @Override
-            protected int newMemAddress() {
-                return integer.incrementAndGet();
-            }
-        };
+        BufferPool pool = new BufferPool(1, 1, 5);
 
         assert pool.toString().startsWith("Chunk(s) at 0~25%:\n\tnone\nChunk(s) at 0~50%:\n\tnone\nChunk(s) at 25~75%:\n\tnone\nChunk(s) at 50~100%:\n\tnone\nChunk(s) at 75~100%:\n\tnone\nChunk(s) at 100%:\n\tnone");
 

@@ -9,7 +9,7 @@ package net.hasor.neta.bytebuf;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
-import net.hasor.cobble.ExceptionUtils;
+
 /**
  * Provide a way to clean a ByteBuffer on Java9+.
  * For more details see <a href="https://github.com/netty/netty/issues/2604">#2604</a>.
@@ -54,11 +54,7 @@ final class BufferCleanerJava9 extends BufferCleaner {
         try {
             INVOKE_CLEANER.invoke(UNSAFE, buffer);
         } catch (Throwable e) {
-            try {
-                UNSAFE_THROW_METHOD.invoke(UNSAFE, e);
-            } catch (IllegalAccessException | InvocationTargetException ex) {
-                throw ExceptionUtils.toRuntime(e);
-            }
+            rethrowCleanupFailure(e);
         }
     }
 }

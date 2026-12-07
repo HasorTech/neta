@@ -6,40 +6,39 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.NoSuchAlgorithmException;
-
-import org.junit.Test;
-
+import java.util.Arrays;
 import net.hasor.cobble.RandomUtils;
-import net.hasor.cobble.codec.MD5;
+import net.hasor.cobble.StringUtils;
+import org.junit.jupiter.api.Test;
 
 public class PooledByteBufTest {
-    private static final BufferPool POOL = new BufferPool(2);
+    private static final BufferPool           POOL      = new BufferPool(2);
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final         ByteBufTestResources resources = new ByteBufTestResources();
 
-    public static ByteBuf defaultWrap(byte[] data) {
-        return ByteBuf.wrap(data);
+    private ByteBuf defaultWrap(byte[] data) {
+        return this.resources.own(ByteBuf.wrap(data));
     }
 
     private ByteBuf pooledBuffer(int initCapacity) {
         int fmtMaxCap = PageChunkPool.tableSizeFor(initCapacity, Integer.MAX_VALUE);
-        Buffer target = POOL.requestBuffer(initCapacity, ByteBufAllocator.DEFAULT);
-
-        PooledByteBuf byteBuf = PooledByteBuf.RECYCLER.get();
-        byteBuf.initBuffer(ByteBufAllocator.DEFAULT, fmtMaxCap, 4096, target, POOL);
-        return byteBuf;
+        return this.resources.own(createBuffer(initCapacity, fmtMaxCap));
     }
 
     private ByteBuf pooledBuffer(int initCapacity, int maxCapacity) {
         int fmtMaxCap = PageChunkPool.tableSizeFor(maxCapacity, Integer.MAX_VALUE);
+        return this.resources.own(createBuffer(initCapacity, fmtMaxCap));
+    }
+
+    private PooledByteBuf createBuffer(int initCapacity, int maxCapacity) {
         Buffer target = POOL.requestBuffer(initCapacity, ByteBufAllocator.DEFAULT);
 
         PooledByteBuf byteBuf = PooledByteBuf.RECYCLER.get();
-        byteBuf.initBuffer(ByteBufAllocator.DEFAULT, fmtMaxCap, 4096, target, POOL);
+        byteBuf.initBuffer(ByteBufAllocator.DEFAULT, maxCapacity, 4096, target, POOL);
         return byteBuf;
     }
 
@@ -474,6 +473,7 @@ public class PooledByteBufTest {
         assert data.capacity() == 4;
         byteBuf.writeBuffer(data);
         byteBuf.markWriter();
+
         assert data.position() == 4;
         assert data.limit() == 4;
         assert data.capacity() == 4;
@@ -509,6 +509,7 @@ public class PooledByteBufTest {
         assert data.capacity() == 4;
         byteBuf.writeBuffer(data);
         byteBuf.markWriter();
+
         assert data.position() == 4;
         assert data.limit() == 4;
         assert data.capacity() == 4;
@@ -809,6 +810,7 @@ public class PooledByteBufTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markWriter();
+
         assert alloc1.readableBytes() == 4;
         assert alloc1.writableBytes() == 0;
 
@@ -827,6 +829,7 @@ public class PooledByteBufTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markReader();
+
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
 
@@ -838,6 +841,7 @@ public class PooledByteBufTest {
         ByteBuf alloc2 = this.pooledBuffer(4);
         assert byteBuf.readBuffer(alloc2) == 4;
         alloc2.markWriter();
+
         assert alloc2.asByteArray()[0] == 1;
         assert alloc2.asByteArray()[1] == 2;
         assert alloc2.asByteArray()[2] == 3;
@@ -852,6 +856,7 @@ public class PooledByteBufTest {
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 1;
         alloc3.markWriter();
+
         assert alloc3.readableBytes() == 3;
         assert alloc3.writableBytes() == 1;
 
@@ -884,6 +889,7 @@ public class PooledByteBufTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markWriter();
+
         assert alloc1.readableBytes() == 4;
         assert alloc1.writableBytes() == 0;
 
@@ -902,6 +908,7 @@ public class PooledByteBufTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markReader();
+
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
 
@@ -913,6 +920,7 @@ public class PooledByteBufTest {
         ByteBuf alloc2 = this.pooledBuffer(4);
         assert byteBuf.readBuffer(alloc2) == 4;
         alloc2.markWriter();
+
         assert alloc2.asByteArray()[0] == 1;
         assert alloc2.asByteArray()[1] == 2;
         assert alloc2.asByteArray()[2] == 3;
@@ -927,6 +935,7 @@ public class PooledByteBufTest {
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 1;
         alloc3.markWriter();
+
         assert alloc3.readableBytes() == 3;
         assert alloc3.writableBytes() == 1;
 
@@ -943,37 +952,39 @@ public class PooledByteBufTest {
 
     @Test
     public void freeTest01() {
-        ByteBuf byteBuf = this.pooledBuffer(111);
+        ByteBuf byteBuf = this.createBuffer(111, PageChunkPool.tableSizeFor(111, Integer.MAX_VALUE));
         byteBuf.free();
 
         try {
             assert byteBuf.asByteArray() == null;
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
 
         try {
             byteBuf.writeByte((byte) 5);
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
     }
 
     @Test
-    public void copyTest01() throws NoSuchAlgorithmException {
+    public void copyTest01() {
         PooledByteBuf byteBuf1 = (PooledByteBuf) this.pooledBuffer(12);
         byteBuf1.writeBytes(new byte[] { 1, 2, 3, 4 });
 
-        PooledByteBuf byteBuf2 = byteBuf1.copy();
+        PooledByteBuf byteBuf2 = this.resources.own(byteBuf1.copy());
 
-        assert byteBuf1.target != byteBuf2.target;
-        assert byteBuf1.target.capacity() == byteBuf2.target.capacity();
+        assert byteBuf1.capacity() == byteBuf2.capacity();
+        byteBuf1.setByte(0, (byte) 9);
+        byteBuf1.markWriter();
+        byteBuf2.markWriter();
 
-        String hash1 = MD5.encodeMD5(byteBuf1.asByteArray());
-        String hash2 = MD5.encodeMD5(byteBuf2.asByteArray());
-        assert hash1.equals(hash2);
+        assert byteBuf1.getByte(0) == 9;
+        assert byteBuf2.getByte(0) == 1;
+        assert Arrays.equals(byteBuf2.asByteArray(), new byte[] { 1, 2, 3, 4 });
     }
 
     @Test
@@ -985,7 +996,8 @@ public class PooledByteBufTest {
         assert byteBuf1.readByte() == 1;
         assert byteBuf1.readByte() == 2;
 
-        PooledByteBuf byteBuf2 = byteBuf1.copy();
+        PooledByteBuf byteBuf2 = this.resources.own(byteBuf1.copy());
+
         assert byteBuf2.readByte() == 3;
         assert byteBuf2.readByte() == 4;
 
@@ -999,7 +1011,7 @@ public class PooledByteBufTest {
             this.pooledBuffer(-1);
             assert false;
         } catch (IllegalArgumentException e) {
-            assert e.getMessage().equals("capacity: -1 (expected: > 0)");
+            assert StringUtils.equals(e.getMessage(), "capacity: -1 (expected: > 0)");
         }
     }
 
@@ -1048,9 +1060,9 @@ public class PooledByteBufTest {
         String line2 = byteBuf.readExpect("\n", StandardCharsets.US_ASCII);
         String line3 = byteBuf.readExpect("\n", StandardCharsets.US_ASCII);
 
-        assert line1.equals("aaa");
-        assert line2.equals("bbb");
-        assert line3.equals("ccc");
+        assert StringUtils.equals(line1, "aaa");
+        assert StringUtils.equals(line2, "bbb");
+        assert StringUtils.equals(line3, "ccc");
     }
 
     @Test
@@ -1075,9 +1087,9 @@ public class PooledByteBufTest {
         String line3 = byteBuf.readExpect("\r\n", StandardCharsets.US_ASCII);
         byteBuf.markReader();
 
-        assert line1.equals("abc1");
-        assert line2.equals("abc2");
-        assert line3.equals("abc3");
+        assert StringUtils.equals(line1, "abc1");
+        assert StringUtils.equals(line2, "abc2");
+        assert StringUtils.equals(line3, "abc3");
     }
 
     @Test
@@ -1105,7 +1117,7 @@ public class PooledByteBufTest {
         if (byteBuf.expect("\r\n", StandardCharsets.US_ASCII) >= 0) {
             String str = byteBuf.readExpect("\r\n", StandardCharsets.US_ASCII);
             byteBuf.markReader();
-            assert str.equals("1234");
+            assert StringUtils.equals(str, "1234");
         }
     }
 

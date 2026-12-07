@@ -10,6 +10,11 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.Objects;
+import net.hasor.cobble.StringUtils;
+import net.hasor.cobble.SystemUtils;
+import net.hasor.cobble.io.IOUtils;
+
 /**
  * {@link ByteBuf} implementation that starts in memory and spills overflow to a
  * deque of temporary file segments.
@@ -51,40 +56,35 @@ import java.util.ArrayDeque;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class SwapFileByteBuf extends AbstractByteBuf {
-    public static final int    DEFAULT_MEM_THRESHOLD    = 512 * 1024;         // memory threshold 512 KB
-    public static final int    DEFAULT_SEGMENT_SIZE     = 64 * 1024 * 1024;   // temporary file segment: 64MB
-    public static final String DEFAULT_TEMP_FILE_PREFIX = "neta-swap-";       // temporary swap files.
-    private static final int   MEM_INIT_SIZE            = 4 * 1024;
-    //
-    private final int                 memThreshold;
-    private final int                 segmentSize;
-    private final String              tempFilePrefix;
-    private final boolean             direct;
-    private final ArrayDeque<Segment> segments     = new ArrayDeque<>();
-    private byte[]                    memBuf;
-    private boolean                   fileMode     = false;
+    public static final  int                 DEFAULT_MEM_THRESHOLD    = 512 * 1024;         // memory threshold 512 KB
+    public static final  int                 DEFAULT_SEGMENT_SIZE     = 64 * 1024 * 1024;   // temporary file segment: 64MB
+    public static final  String              DEFAULT_TEMP_FILE_PREFIX = "neta-swap-";       // temporary swap files.
+    private static final int                 MEM_INIT_SIZE            = 4 * 1024;
+    private final        int                 memThreshold;
+    private final        int                 segmentSize;
+    private final        String              tempFilePrefix;
+    private final        boolean             direct;
+    private final        ArrayDeque<Segment> segments                 = new ArrayDeque<>();
+    private              byte[]              memBuf;
+    private              boolean             fileMode                 = false;
     /**
      * Monotonically increasing count of bytes consumed so far.
      * In file mode: {@code absoluteBase + logicalIndex} gives the absolute stream position.
      * Advanced by markReader / discardReadBytes / sliceOff; never reset to zero.
      */
-    private long                      absoluteBase = 0;
-
-    /** Heap mode (FileChannel). Equivalent to {@code SwapFileByteBuf(alloc, memThreshold, segmentSize, tempFilePrefix, false)}. */
-    SwapFileByteBuf(ByteBufAllocator alloc, int memThreshold, int segmentSize, String tempFilePrefix) {
-        this(alloc, memThreshold, segmentSize, tempFilePrefix, false);
-    }
+    private              long                absoluteBase             = 0;
 
     /**
-     * Full constructor.
+     * Starts with an in-memory buffer. The configured segment backend takes over on spill.
      * @param direct {@code false} = heap mode ({@link SwapSegmentByHeap}),
      * {@code true}  = direct mode ({@link SwapSegmentByDirect} / mmap)
      */
     SwapFileByteBuf(ByteBufAllocator alloc, int memThreshold, int segmentSize, String tempFilePrefix, boolean direct) {
         this.memThreshold = memThreshold;
         this.segmentSize = segmentSize;
-        this.tempFilePrefix = (tempFilePrefix != null && !tempFilePrefix.isEmpty()) ? tempFilePrefix : DEFAULT_TEMP_FILE_PREFIX;
+        this.tempFilePrefix = StringUtils.defaultIfEmpty(tempFilePrefix, DEFAULT_TEMP_FILE_PREFIX);
         this.direct = direct;
+
         int initSize = memThreshold > 0 ? Math.min(MEM_INIT_SIZE, memThreshold) : MEM_INIT_SIZE;
         this.memBuf = new byte[initSize];
         super.initByteBuf(alloc, Integer.MAX_VALUE);
@@ -105,9 +105,9 @@ public class SwapFileByteBuf extends AbstractByteBuf {
             if (committedEnd > 0) {
                 writeSpanning(0L, this.memBuf, 0, committedEnd);
             }
+            // Publish file mode after all committed bytes have reached the segments.
             this.memBuf = null;
             this.fileMode = true;
-            // absoluteBase stays at 0 when switching from memory mode.
         } catch (IOException e) {
             throw new RuntimeException("SwapFileByteBuf: failed to switch to file mode", e);
         }
@@ -117,9 +117,36 @@ public class SwapFileByteBuf extends AbstractByteBuf {
 
     private Segment createSegment(long logicalStart) throws IOException {
         File f = File.createTempFile(this.tempFilePrefix, ".buf");
-        f.deleteOnExit();
-        SwapSegment io = this.direct ? new SwapSegmentByDirect(f, this.segmentSize) : new SwapSegmentByHeap(f);
-        return new Segment(logicalStart, f, io);
+        AutoCloseable exitCleanup = null;
+        SwapSegment io = null;
+
+        try {
+            // Keep only the path reachable at shutdown, and unregister it after normal deletion.
+            exitCleanup = SystemUtils.registerShutdownHook(f::delete);
+            io = this.direct ? new SwapSegmentByDirect(f, this.segmentSize) : new SwapSegmentByHeap(f);
+            return new Segment(logicalStart, f, io, exitCleanup);
+        } catch (IOException | RuntimeException | Error failure) {
+            if (io != null) {
+                try {
+                    io.close();
+                } catch (Throwable cleanup) {
+                    if (cleanup != failure) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+            }
+
+            try {
+                if (f.delete() || !f.exists()) {
+                    IOUtils.closeQuietly(exitCleanup);
+                }
+            } catch (Throwable cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
+        }
     }
 
     /**
@@ -141,6 +168,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
             if (absPos < last.logicalStart + this.segmentSize) {
                 return last;
             }
+
             try {
                 this.segments.add(createSegment(last.logicalStart + this.segmentSize));
             } catch (IOException e) {
@@ -151,8 +179,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
 
     /**
      * Finds the Segment containing absolute position {@code absPos} for reading.
-     * Falls back to the tail Segment for a partially-filled last segment whose actual
-     * written size is less than {@code segmentSize}.
+     * Falls back to the tail for positions beyond the last indexed segment.
      */
     private Segment findReadSegment(long absPos) {
         for (Segment s : this.segments) {
@@ -160,12 +187,12 @@ public class SwapFileByteBuf extends AbstractByteBuf {
                 return s;
             }
         }
-        // The tail Segment may be partially filled: its actual written size < segmentSize,
-        // so the range check above may miss it. Fall back to peekLast as a safety net.
+
         Segment last = this.segments.peekLast();
         if (last != null && absPos >= last.logicalStart) {
             return last;
         }
+
         throw new IllegalStateException("No segment found for absPos=" + absPos + ", absoluteBase=" + this.absoluteBase);
     }
 
@@ -190,6 +217,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
     private void writeSpanning(long absStart, byte[] src, int srcOff, int len) throws IOException {
         long pos = absStart;
         int done = 0;
+
         while (done < len) {
             Segment seg = ensureWriteSegment(pos);
             long physPos = pos - seg.logicalStart;
@@ -204,6 +232,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
     private void writeSpanning(long absStart, ByteBuffer src, int len) throws IOException {
         long pos = absStart;
         int done = 0;
+
         while (done < len) {
             Segment seg = ensureWriteSegment(pos);
             long physPos = pos - seg.logicalStart;
@@ -218,6 +247,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
     private int readSpanning(long absStart, byte[] dst, int dstOff, int len) throws IOException {
         long pos = absStart;
         int done = 0;
+
         while (done < len) {
             Segment seg = findReadSegment(pos);
             long physPos = pos - seg.logicalStart;
@@ -229,6 +259,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
                 break;
             }
         }
+
         return done;
     }
 
@@ -236,6 +267,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
     private int readSpanning(long absStart, ByteBuffer dst, int len) throws IOException {
         long pos = absStart;
         int done = 0;
+
         while (done < len) {
             Segment seg = findReadSegment(pos);
             long physPos = pos - seg.logicalStart;
@@ -247,6 +279,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
                 break;
             }
         }
+
         return done;
     }
 
@@ -388,6 +421,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         if (this.markedReaderIndex == this.readerIndex) {
             return this;
         }
+
         int shift = this.readerIndex;
         if (this.fileMode) {
             this.absoluteBase += shift;
@@ -412,6 +446,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         if (shift == 0) {
             return;
         }
+
         if (this.fileMode) {
             this.absoluteBase += shift;
             this.writerIndex -= shift;
@@ -439,6 +474,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         if (splitOffset < 0 || splitOffset > this.markedWriterIndex) {
             throw new IndexOutOfBoundsException("splitOffset=" + splitOffset + " markedWriterIndex=" + this.markedWriterIndex);
         }
+
         // Read the head slice before advancing the live window.
         byte[] sliceData = new byte[splitOffset];
         _getBytes(0, sliceData, 0, splitOffset);
@@ -454,6 +490,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
                 System.arraycopy(this.memBuf, splitOffset, this.memBuf, 0, liveLen);
             }
         }
+
         this.writerIndex = Math.max(0, this.writerIndex - splitOffset);
         this.markedWriterIndex = Math.max(0, this.markedWriterIndex - splitOffset);
         this.readerIndex = Math.max(0, this.readerIndex - splitOffset);
@@ -538,6 +575,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         if (this.memBuf != null && this.memBuf.length >= required) {
             return;
         }
+
         int curLen = this.memBuf != null ? this.memBuf.length : 0;
         int newCap = Math.max(required, curLen + MEM_INIT_SIZE);
         byte[] nb = new byte[newCap];
@@ -555,6 +593,7 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         if (shift == 0) {
             return;
         }
+
         int liveLen = (int) (this.writerIndex - shift);
         if (liveLen > 0) {
             System.arraycopy(this.memBuf, (int) shift, this.memBuf, 0, liveLen);
@@ -565,25 +604,39 @@ public class SwapFileByteBuf extends AbstractByteBuf {
         this.markedReaderIndex = 0;
     }
 
-    /** A fixed-size temporary file segment in the spill deque. */
-    private static final class Segment {
-        /** The absolute stream position at which this segment begins. */
-        final long        logicalStart;
-        final File        file;
-        final SwapSegment io;
+    /** A fixed-size temporary file segment in the spill deque.
+     * @param logicalStart  The absolute stream position at which this segment begins. */
+    private record Segment(long logicalStart, File file, SwapSegment io, AutoCloseable exitCleanup) {
 
-        Segment(long logicalStart, File file, SwapSegment io) {
-            this.logicalStart = logicalStart;
-            this.file = file;
-            this.io = io;
-        }
-
-        void delete() {
+        private void delete() {
             try {
                 this.io.close();
             } catch (IOException ignored) {
+                // Continue with deletion even if closing the segment failed.
             }
-            this.file.delete();
+
+            if (this.file.delete() || !this.file.exists()) {
+                IOUtils.closeQuietly(this.exitCleanup);
+            }
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof Segment other && this.logicalStart == other.logicalStart && Objects.equals(this.file, other.file) && Objects.equals(this.io, other.io) && Objects.equals(this.exitCleanup, other.exitCleanup);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(this.logicalStart);
+            hash = 31 * hash + Objects.hashCode(this.file);
+            hash = 31 * hash + Objects.hashCode(this.io);
+            hash = 31 * hash + Objects.hashCode(this.exitCleanup);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Segment[logicalStart=" + this.logicalStart + ", file=" + this.file + ", io=" + this.io + ", exitCleanup=" + this.exitCleanup + "]";
         }
     }
 }

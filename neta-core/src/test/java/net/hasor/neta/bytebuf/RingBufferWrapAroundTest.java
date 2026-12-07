@@ -8,7 +8,7 @@
 package net.hasor.neta.bytebuf;
 import java.nio.BufferOverflowException;
 import java.nio.ByteBuffer;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for RingArrayByteBuf and RingByteBuffer focusing on ring-buffer wrap-around behavior,

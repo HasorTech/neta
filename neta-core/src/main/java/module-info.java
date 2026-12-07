@@ -5,7 +5,9 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
+@SuppressWarnings("requires-transitive-automatic")
 module net.hasor.neta {
+    requires java.management;
     requires transitive jdk.net;
     requires transitive jdk.unsupported;
     requires transitive net.hasor.cobble;
@@ -21,6 +23,7 @@ module net.hasor.neta {
     exports net.hasor.neta.channel.transport.sctp;
     exports net.hasor.neta.channel.transport.tcp;
     exports net.hasor.neta.channel.transport.udp;
+    exports net.hasor.neta.channel.transport.udt;
     exports net.hasor.neta.channel.transport.virtual;
     exports net.hasor.neta.codec;
     exports net.hasor.neta.codec.ssl;

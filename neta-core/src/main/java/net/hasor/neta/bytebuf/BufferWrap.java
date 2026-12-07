@@ -26,14 +26,12 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  * @see BufferCleaner
  */
 class BufferWrap implements Buffer {
-    static final RecycleObjectPool<BufferWrap> RECYCLER = new RecycleObjectPool<>(//
+    private static final RecycleObjectPool<BufferWrap> RECYCLER = new RecycleObjectPool<>(//
             BufferWrap::new, BufferWrap::resetState, BufferWrap::onRecycle);
-    private      ByteBuffer                    buffer;
-    private      byte[]                        heapArray;   // direct heap array (avoids ByteBuffer.wrap)
-    private      boolean                       available;
-    private      boolean                       fromSmallCache;
-
-    // ------------------------------------------------------------------------
+    private              ByteBuffer                    buffer;
+    private              byte[]                        heapArray;   // direct heap array (avoids ByteBuffer.wrap)
+    private              boolean                       available;
+    private              boolean                       fromSmallCache;
 
     private BufferWrap() {
     }
@@ -64,26 +62,21 @@ class BufferWrap implements Buffer {
         }
     }
 
-    void initBuffer(ByteBuffer buffer) {
-        this.buffer = buffer;
-        this.heapArray = null;
-        this.available = true;
-        this.fromSmallCache = false;
+    static BufferWrap wrap(ByteBuffer buffer, boolean fromSmallCache) {
+        BufferWrap view = RECYCLER.get();
+        view.buffer = buffer;
+        view.available = true;
+        view.fromSmallCache = fromSmallCache;
+        return view;
     }
 
-    void initSmallBuffer(ByteBuffer buffer) {
-        this.buffer = buffer;
-        this.heapArray = null;
-        this.available = true;
-        this.fromSmallCache = true;
-    }
-
-    /** Initialize with a direct heap byte array, avoiding ByteBuffer.wrap() allocation. */
-    void initSmallHeapBuffer(byte[] array) {
-        this.buffer = null;
-        this.heapArray = array;
-        this.available = true;
-        this.fromSmallCache = true;
+    // Leave the NIO view uninitialized until getTarget() needs it.
+    static BufferWrap wrapSmallHeap(byte[] array) {
+        BufferWrap view = RECYCLER.get();
+        view.heapArray = array;
+        view.available = true;
+        view.fromSmallCache = true;
+        return view;
     }
 
     private ByteBuffer ensureBuffer() {
@@ -114,6 +107,7 @@ class BufferWrap implements Buffer {
         if (ha != null) {
             return ha.length;
         }
+
         return this.buffer.capacity();
     }
 
@@ -133,6 +127,7 @@ class BufferWrap implements Buffer {
         if (ha != null) {
             return ha[index];
         }
+
         return this.buffer.get(index);
     }
 
@@ -143,6 +138,7 @@ class BufferWrap implements Buffer {
             ha[index] = b;
             return;
         }
+
         this.buffer.put(index, b);
     }
 
@@ -153,6 +149,7 @@ class BufferWrap implements Buffer {
             System.arraycopy(ha, index, dst, dstOffset, dstLen);
             return;
         }
+
         this.buffer.get(index, dst, dstOffset, dstLen);
     }
 
@@ -163,6 +160,7 @@ class BufferWrap implements Buffer {
             System.arraycopy(src, srcOffset, ha, index, srcLen);
             return;
         }
+
         this.buffer.put(index, src, srcOffset, srcLen);
     }
 
@@ -214,6 +212,7 @@ class BufferWrap implements Buffer {
         if (ha != null) {
             return ha;
         }
+
         ByteBuffer bb = this.buffer;
         return (bb != null && !bb.isDirect() && bb.hasArray()) ? bb.array() : null;
     }
@@ -223,6 +222,7 @@ class BufferWrap implements Buffer {
         if (this.heapArray != null) {
             return 0;
         }
+
         ByteBuffer bb = this.buffer;
         return (bb != null && bb.hasArray()) ? bb.arrayOffset() : 0;
     }

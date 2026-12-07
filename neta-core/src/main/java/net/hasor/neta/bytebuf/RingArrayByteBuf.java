@@ -42,8 +42,8 @@ import net.hasor.cobble.ref.RecycleObjectPool;
 final class RingArrayByteBuf extends AbstractByteBuf {
     static final RecycleObjectPool<RingArrayByteBuf> RECYCLER = new RecycleObjectPool<>(//
             RingArrayByteBuf::new, RingArrayByteBuf::resetState, RingArrayByteBuf::onRecycle);
-    byte[] target;
-    private int capacityMask;
+    private      byte[]                              target;
+    private      int                                 capacityMask;
 
     private RingArrayByteBuf() {
     }
@@ -63,6 +63,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         if (val <= 1) {
             return val;
         }
+
         int n = val - 1;
         n |= n >>> 1;
         n |= n >>> 2;
@@ -72,15 +73,13 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         return n + 1;
     }
 
-    void initBuffer(ByteBufAllocator alloc, byte[] initData) {
+    private void initBuffer(ByteBufAllocator alloc, byte[] initData) {
         super.initByteBuf(alloc, initData.length);
         this.target = initData;
         this.capacityMask = initData.length > 0 ? initData.length - 1 : 0;
         this.writerIndex = initData.length;
         this.markedWriterIndex = initData.length;
     }
-
-    // ------------------------------------------------------------------------
 
     void initBuffer(ByteBufAllocator alloc, int capacity) {
         int roundedCapacity = capacity > 0 ? nextPowerOf2(capacity) : capacity;
@@ -277,11 +276,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         }
     }
 
-    // ==========================================================================
-    // Optimized hot-path overrides: eliminate checkFree (AtomicInteger.get),
-    // ThreadLocal.get for TMP8, intermediate byte[] copy, and virtual dispatch.
-    // Ring buffer uses (offset & capacityMask) for index wrapping.
-    // ==========================================================================
+    // Contiguous primitives can use one array operation. At the ring boundary each byte wraps separately.
 
     @Override
     public byte readByte() {
@@ -306,6 +301,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         if (maskedIdx + 2 <= t.length && UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt16(t, maskedIdx, bigEndian);
         }
+
         byte b0 = t[maskedIdx];
         byte b1 = t[(idx + 1) & mask];
         if (bigEndian) {
@@ -327,6 +323,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
             UnsafeMemory.putInt16(t, maskedIdx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx & mask] = (byte) (n >> 8);
             t[(idx + 1) & mask] = (byte) n;
@@ -347,6 +344,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         if (maskedIdx + 4 <= t.length && UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt32(t, maskedIdx, bigEndian);
         }
+
         byte b0 = t[maskedIdx];
         byte b1 = t[(idx + 1) & mask];
         byte b2 = t[(idx + 2) & mask];
@@ -370,6 +368,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
             UnsafeMemory.putInt32(t, maskedIdx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx & mask] = (byte) (n >> 24);
             t[(idx + 1) & mask] = (byte) (n >> 16);
@@ -394,6 +393,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
         if (maskedIdx + 8 <= t.length && UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt64(t, maskedIdx, bigEndian);
         }
+
         byte b0 = t[maskedIdx];
         byte b1 = t[(idx + 1) & mask];
         byte b2 = t[(idx + 2) & mask];
@@ -421,6 +421,7 @@ final class RingArrayByteBuf extends AbstractByteBuf {
             UnsafeMemory.putInt64(t, maskedIdx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx & mask] = (byte) (n >> 56);
             t[(idx + 1) & mask] = (byte) (n >> 48);

@@ -11,10 +11,12 @@ echo Generate server key:
 openssl genrsa -passout pass:123456 -des3 -out server.key 4096
 
 echo Generate server signing request:
-openssl req -passin pass:123456 -new -key server.key -out server.csr -subj "/CN=*.hasor.net"
+openssl req -passin pass:123456 -new -key server.key -out server.csr -subj "/CN=localhost"
 
-echo Self-sign server certificate:
-openssl x509 -req -passin pass:123456 -days 365000 -in server.csr -CA ca.crt -CAkey ca.key -set_serial 01 -out server.crt
+echo Sign shared TLS server certificate:
+openssl x509 -req -passin pass:123456 -days 36500 -in server.csr -CA ca.crt -CAkey ca.key -set_serial 02 -out server.crt \
+    -extfile <(printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+        'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,DNS:*.hasor.net,IP:127.0.0.1,IP:::1')
 
 echo Remove passphrase from server key:
 openssl rsa -passin pass:123456 -in server.key -out server.key

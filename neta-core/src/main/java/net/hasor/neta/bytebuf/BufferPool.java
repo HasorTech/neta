@@ -29,9 +29,9 @@ import net.hasor.cobble.ObjectUtils;
  * <p>Each arena holds a {@link BufferArena} (a ring of {@link PageChunkPool}s).
  * Each {@code PageChunkPool} implements a buddy-tree allocator over a contiguous
  * array of pages (default tree height = 12, so 4096 pages per chunk).
- * <p>To reduce contention, {@link BufferPoolUtils} maintains one
- * {@code BufferPool} per CPU core and selects a pool with
- * {@code threadId % poolCount} on every allocation call.
+ * <p>{@link BufferPoolUtils} stripes allocation across memory-budgeted,
+ * storage-type-specific pools. Each pool can cache one small allocation,
+ * avoiding both thread-exit leaks and retention of many otherwise empty chunks.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  * @see BufferArena
@@ -39,21 +39,23 @@ import net.hasor.cobble.ObjectUtils;
  * @see BufferPoolUtils
  */
 class BufferPool {
-    //
-    protected final  BufferArena          qInit;// 000%~025%
-    protected final  BufferArena          q000; // 001%~050%
-    protected final  BufferArena          q025; // 025%~075%
-    protected final  BufferArena          q050; // 050%~100%
-    protected final  BufferArena          q075; // 075%~100%
-    protected final  BufferArena          q100; // 100%~MAX
-    protected final  BufferArena[]        arenaList;
-    private final    int                  pageSize;
-    private final    int                  buddyTreeHeight;
-    private final    int                  maximumChunkCount;
-    private final    int                  memoryChunkSize;
-    private final    Map<Integer, Buffer> bufferPool;
-    private final    AtomicInteger        memAddressSeq;
-    private volatile long                 memoryCapacity;
+    private static final int                  MAX_CACHED_CAPACITY = 32 * 1024;
+    protected final      BufferArena          qInit;// 000%~025%
+    protected final      BufferArena          q000; // 001%~050%
+    protected final      BufferArena          q025; // 025%~075%
+    protected final      BufferArena          q050; // 050%~100%
+    protected final      BufferArena          q075; // 075%~100%
+    protected final      BufferArena          q100; // 100%~MAX
+    protected final      BufferArena[]        arenaList;
+    private final        int                  pageSize;
+    private final        int                  buddyTreeHeight;
+    private final        int                  maximumChunkCount;
+    private final        int                  memoryChunkSize;
+    private final        Map<Integer, Buffer> bufferPool;
+    private final        AtomicInteger        memAddressSeq;
+    private final        Lock                 allocationLock      = new ReentrantLock();
+    private volatile     long                 memoryCapacity;
+    private              Buffer               cachedBuffer;
 
     public BufferPool(int pageSize) {
         this(pageSize, -1, 12);
@@ -67,6 +69,7 @@ class BufferPool {
         if (maximumChunkCount != -1) {
             ObjectUtils.assertTrue(maximumChunkCount > 0, "if config maximumChunkCount, greater than 0.");
         }
+
         this.pageSize = pageSize;
         this.buddyTreeHeight = buddyTreeHeight;
         this.maximumChunkCount = maximumChunkCount;
@@ -119,72 +122,112 @@ class BufferPool {
         if (buffer != null) {
             return buffer;
         }
+
         throw new IllegalStateException("Invalid memory block. The memory block may have been freed.");
     }
 
-    protected Buffer requestBuffer(PageChunkSplit pages) {
+    BufferTarget requestBuffer(PageChunkSplit pages) {
         Buffer memory = this.getMemory(pages.getMemAddress());
-        BufferTarget buffer = BufferTarget.RECYCLER.get();
-        buffer.initBuffer(this.getMemPageSize(), pages, memory);
-        return buffer;
+        return BufferTarget.forPages(pages, memory);
     }
 
     public Buffer requestBuffer(int capacity, BufferAllocator alloc) {
         ObjectUtils.checkPositive(capacity, "capacity");
-        if (capacity > this.memoryChunkSize) {
-            BufferWrap buffer = BufferWrap.RECYCLER.get();
-            buffer.initBuffer(alloc.jvmBuffer(capacity));
-            return buffer;
+        if (capacity > this.getMemChunkSize()) {
+            return BufferWrap.wrap(alloc.jvmBuffer(capacity), false);
         }
 
+        Buffer cached = this.takeCachedBuffer(capacity);
+        if (cached != null) {
+            return cached;
+        }
+
+        // A contended page scan must not be mistaken for an exhausted pool.
+        this.allocationLock.lock();
+        try {
+            Buffer buffer = this.requestFromArenas(capacity);
+            if (buffer != null) {
+                return buffer;
+            }
+
+            // Reclaim idle cached pages before growing or enforcing the chunk limit.
+            cached = this.takeCachedBuffer(0);
+            if (cached != null) {
+                if (cached.capacity() >= capacity) {
+                    return cached;
+                }
+
+                cached.free();
+                buffer = this.requestFromArenas(capacity);
+                if (buffer != null) {
+                    return buffer;
+                }
+            }
+
+            return this.qInit.allocateNewChunk(capacity, alloc);
+        } finally {
+            this.allocationLock.unlock();
+        }
+    }
+
+    private Buffer requestFromArenas(int capacity) {
         for (BufferArena arena : this.arenaList) {
             BufferTarget buffer = arena.requestBuffer(capacity);
             if (buffer != null) {
                 return buffer;
             }
         }
-
-        PageChunkPool pool = newAllocator(alloc);
-        PageChunkSplit pages = pool.requestPages(capacity);
-        this.qInit.lockOffer(pool);
-        return this.requestBuffer(pages);
+        return null;
     }
 
-    protected PageChunkPool initChunkPool(BufferAllocator alloc) {
-        PageChunkPool pool = newAllocator(alloc);
-        this.qInit.lockOffer(pool);
-        return pool;
+    private synchronized Buffer takeCachedBuffer(int capacity) {
+        if (this.cachedBuffer != null && this.cachedBuffer.capacity() >= capacity) {
+            Buffer buffer = this.cachedBuffer;
+            this.cachedBuffer = null;
+            return buffer;
+        }
+        return null;
     }
 
-    protected int newMemAddress() {
-        return this.memAddressSeq.getAndIncrement();
+    void recycleBuffer(Buffer buffer) {
+        if (buffer instanceof BufferTarget && buffer.capacity() > 0 && buffer.capacity() <= MAX_CACHED_CAPACITY) {
+            synchronized (this) {
+                if (this.cachedBuffer == null) {
+                    this.cachedBuffer = buffer;
+                    return;
+                }
+            }
+        }
+
+        // Returning pages can acquire the arena lock; never do that while holding this monitor.
+        buffer.free();
     }
 
-    protected synchronized PageChunkPool newAllocator(BufferAllocator alloc) {
+    synchronized PageChunkPool newAllocator(BufferAllocator alloc) {
         if (this.maximumChunkCount > 0 && this.bufferPool.size() >= this.maximumChunkCount) {
             throw new OutOfMemoryPoolException("OutOfMemory the BufferPool maximum chunks " + this.maximumChunkCount + ", current is " + this.bufferPool.size());
         }
 
-        int memAddress = this.newMemAddress();
+        int memAddress = this.memAddressSeq.getAndIncrement();
         PageChunkPool pool = new PageChunkPool(memAddress, this.pageSize, this.buddyTreeHeight);
-        BufferWrap buffer = BufferWrap.RECYCLER.get();
-        buffer.initBuffer(alloc.jvmBuffer(pool.getCapacity()));
+        BufferWrap buffer = BufferWrap.wrap(alloc.jvmBuffer(pool.getCapacity()), false);
 
         this.bufferPool.put(memAddress, buffer);
         this.memoryCapacity = this.memoryCapacity + buffer.capacity();
         return pool;
     }
 
-    public synchronized void freeAllocator(PageChunkPool allocator) {
+    public synchronized boolean freeAllocator(PageChunkPool allocator) {
         int memAddress = allocator.getMemAddress();
-        if (!this.bufferPool.containsKey(memAddress)) {
-            return;
+        if (!this.bufferPool.containsKey(memAddress) || !allocator.tryRetire()) {
+            return false;
         }
 
         Buffer buffer = this.bufferPool.get(memAddress);
         this.bufferPool.remove(memAddress);
         this.memoryCapacity = this.memoryCapacity - buffer.capacity();
         buffer.free();
+        return true;
     }
 
     @Override
@@ -202,8 +245,6 @@ class BufferPool {
                 + "\t" + this.q075 + NEWLINE       //
                 + "Chunk(s) at 100%:" + NEWLINE    //
                 + "\t" + this.q100 + NEWLINE       //
-                + "small subpages:"
-                //            appendPoolSubPages(buf, smallSubpagePools);
-                + NEWLINE;
+                + "small subpages:" + NEWLINE;
     }
 }

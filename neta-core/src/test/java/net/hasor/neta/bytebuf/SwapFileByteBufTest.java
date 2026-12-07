@@ -6,16 +6,14 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
-import static org.junit.Assert.*;
-
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * 针对 {@link SwapFileByteBuf} 的全面测试：内存模式、文件模式、滑动窗口、数据完整性、文件紧凑等场景。
@@ -32,7 +30,7 @@ public class SwapFileByteBufTest {
     private static void forceFileMode(SwapFileByteBuf b) {
         byte[] trigger = new byte[SMALL_THRESHOLD + 1];
         b.writeBytes(trigger);
-        assertTrue("Must enter file mode", b.isFileMode());
+        assertTrue(b.isFileMode(), "Must enter file mode");
         // 读掉刚才写的触发数据，使 readableBytes 恢复为 0（下一个 markWriter 后才有新内容）
         b.markWriter();
         b.readBytes(new byte[SMALL_THRESHOLD + 1]);
@@ -45,6 +43,7 @@ public class SwapFileByteBufTest {
         for (int i = 0; i < length; i++) {
             b[i] = (byte) ((startVal + i) & 0xFF);
         }
+
         return b;
     }
 
@@ -52,12 +51,12 @@ public class SwapFileByteBufTest {
     // 工厂方法 & 内存模式基础
     // =========================================================================
 
-    @Before
+    @BeforeEach
     public void setUp() {
         buf = null;
     }
 
-    @After
+    @AfterEach
     public void tearDown() {
         if (buf != null && !buf.isFree()) {
             buf.free();
@@ -94,9 +93,10 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_memoryMode_belowThreshold() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         buf.writeBytes("Hello".getBytes(StandardCharsets.UTF_8));   // 5 bytes < 8
-        assertFalse("Should still be in memory", buf.isFileMode());
+
+        assertFalse(buf.isFileMode(), "Should still be in memory");
         assertNull(buf.getTempFile());
 
         buf.markWriter();
@@ -108,22 +108,23 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_memoryMode_atThreshold_noSwitch() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         buf.writeBytes(new byte[SMALL_THRESHOLD]);  // exactly at threshold, not over
         // Still in memory (>  not >=)
-        assertFalse("Should still be in memory at exactly threshold", buf.isFileMode());
+        assertFalse(buf.isFileMode(), "Should still be in memory at exactly threshold");
     }
 
     @Test
     public void test_switchToFileMode_onWrite() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         buf.writeBytes(new byte[SMALL_THRESHOLD]); // at threshold, memory mode
         assertFalse(buf.isFileMode());
 
         buf.writeByte((byte) 0x42);                // threshold+1, triggers switch
-        assertTrue("Must switch to file mode after exceeding threshold", buf.isFileMode());
-        assertNotNull("Temp file must exist", buf.getTempFile());
-        assertTrue("Temp file should exist on disk", buf.getTempFile().exists());
+
+        assertTrue(buf.isFileMode(), "Must switch to file mode after exceeding threshold");
+        assertNotNull(buf.getTempFile(), "Temp file must exist");
+        assertTrue(buf.getTempFile().exists(), "Temp file should exist on disk");
     }
 
     // =========================================================================
@@ -132,7 +133,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_switchToFileMode_dataIntegrity() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         // Write exactly SMALL_THRESHOLD bytes (still in memory)
         byte[] pre = buildSequence(0, SMALL_THRESHOLD);
         buf.writeBytes(pre);
@@ -149,28 +150,28 @@ public class SwapFileByteBufTest {
         byte[] result = new byte[SMALL_THRESHOLD + 1];
         buf.readBytes(result);
         for (int i = 0; i < SMALL_THRESHOLD; i++) {
-            assertEquals("pre-switch byte[" + i + "]", pre[i], result[i]);
+            assertEquals(pre[i], result[i], "pre-switch byte[" + i + "]");
         }
-        assertEquals("post-switch byte", (byte) 99, result[SMALL_THRESHOLD]);
+        assertEquals((byte) 99, result[SMALL_THRESHOLD], "post-switch byte");
     }
 
     @Test
     public void test_switchToFileMode_largeWrite() {
         // Single large write that spans the threshold
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         byte[] data = buildSequence(0, SMALL_THRESHOLD * 4);
         buf.writeBytes(data);
-        assertTrue("Should be in file mode after large write", buf.isFileMode());
+        assertTrue(buf.isFileMode(), "Should be in file mode after large write");
 
         buf.markWriter();
         byte[] result = new byte[data.length];
         buf.readBytes(result);
-        assertArrayEquals("Data must be intact after large write", data, result);
+        assertArrayEquals(data, result, "Data must be intact after large write");
     }
 
     @Test
     public void test_fileMode_writeByte_readByte() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         assertTrue(buf.isFileMode());
 
@@ -181,19 +182,20 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_fileMode_writeInt32_readInt32() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeInt32(0xDEADBEEF);
         buf.writeInt32(12345678);
         buf.markWriter();
+
         assertEquals(0xDEADBEEF, buf.readInt32());
         assertEquals(12345678, buf.readInt32());
     }
 
     @Test
     public void test_fileMode_writeInt64_readInt64() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         long v = Long.MAX_VALUE - 999L;
@@ -204,19 +206,20 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_fileMode_writeInt16_readInt16() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeInt16((short) -1234);
         buf.writeInt16((short) 5678);
         buf.markWriter();
+
         assertEquals((short) -1234, buf.readInt16());
         assertEquals((short) 5678, buf.readInt16());
     }
 
     @Test
     public void test_fileMode_writeFloat32_readFloat32() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeFloat32(3.14f);
@@ -230,7 +233,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_fileMode_writeFloat64_readFloat64() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeFloat64(Math.PI);
@@ -240,11 +243,12 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_fileMode_getByte_setByte() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeBytes(new byte[] { 1, 2, 3, 4, 5 });
         buf.markWriter();
+
         // getByte is relative to readerIndex
         assertEquals(1, buf.getByte(0));
         assertEquals(3, buf.getByte(2));
@@ -259,7 +263,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_markReader_memMode_shifts() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes("AABBCC".getBytes(StandardCharsets.UTF_8));
         buf.markWriter();
         buf.readBytes(new byte[2]);  // consume "AA"
@@ -275,7 +279,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_markReader_fileMode_advancesOffset() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         byte[] chunk = buildSequence(10, 20);  // 20 bytes
@@ -287,13 +291,13 @@ public class SwapFileByteBufTest {
         buf.markReader();             // should advance absoluteBase by 5
         long baseAfter = buf.getAbsoluteBase();
 
-        assertEquals("absoluteBase should advance by 5", baseBefore + 5, baseAfter);
-        assertEquals("readableBytes after markReader", 15, buf.readableBytes());
+        assertEquals(baseBefore + 5, baseAfter, "absoluteBase should advance by 5");
+        assertEquals(15, buf.readableBytes(), "readableBytes after markReader");
     }
 
     @Test
     public void test_discardReadBytes_fileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
 
         buf.writeBytes(buildSequence(0, 30));
@@ -316,7 +320,7 @@ public class SwapFileByteBufTest {
     @Test
     public void test_discardReadBytes_fileMode_releasesSegments() {
         // segmentSize=10: 每个 Segment 容纳 10 字节，消耗超过一个 Segment 则直接删除（无拷贝）
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, 10, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, 10, "swap_test");
         forceFileMode(buf);
 
         buf.writeBytes(buildSequence(0, 30));
@@ -325,20 +329,20 @@ public class SwapFileByteBufTest {
         buf.readBytes(new byte[11]);
         buf.discardReadBytes();          // absoluteBase += 11，头部已满 Segment 被删除
 
-        assertEquals("absoluteBase should advance by 11", baseBefore + 11, buf.getAbsoluteBase());
-        assertEquals("readable bytes unchanged", 19, buf.readableBytes());
+        assertEquals(baseBefore + 11, buf.getAbsoluteBase(), "absoluteBase should advance by 11");
+        assertEquals(19, buf.readableBytes(), "readable bytes unchanged");
 
         // 验证数据完整性
         byte[] expected = buildSequence(11, 19);
         byte[] result = new byte[19];
         buf.readBytes(result);
-        assertArrayEquals("Data must be intact after segment release", expected, result);
+        assertArrayEquals(expected, result, "Data must be intact after segment release");
     }
 
     @Test
     public void test_markReader_fileMode_releasesSegments() {
         // segmentSize=10：markReader 后 absoluteBase 推进，头部已满 Segment 被删除
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, 10, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, 10, "swap_test");
         forceFileMode(buf);
 
         buf.writeBytes(buildSequence(0, 30));
@@ -347,8 +351,8 @@ public class SwapFileByteBufTest {
         buf.readBytes(new byte[11]);
         buf.markReader();
 
-        assertEquals("absoluteBase should advance by 11", baseBefore + 11, buf.getAbsoluteBase());
-        assertEquals("readableBytes should be unchanged", 19, buf.readableBytes());
+        assertEquals(baseBefore + 11, buf.getAbsoluteBase(), "absoluteBase should advance by 11");
+        assertEquals(19, buf.readableBytes(), "readableBytes should be unchanged");
 
         byte[] result = new byte[19];
         buf.readBytes(result);
@@ -362,7 +366,7 @@ public class SwapFileByteBufTest {
     @Test
     public void test_slidingWindow_continuousStream() {
         // Simulate streaming: write chunks, consume and mark, write more, repeat
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         int totalWritten = 0;
         int totalRead = 0;
         int chunkSize = SMALL_THRESHOLD + 1;  // 必须大于阈值，才能触发文件模式
@@ -378,17 +382,17 @@ public class SwapFileByteBufTest {
             if (buf.readableBytes() >= chunkSize) {
                 byte[] in = new byte[chunkSize];
                 buf.readBytes(in);
-                assertArrayEquals("Round " + round, buildSequence(totalRead, chunkSize), in);
+                assertArrayEquals(buildSequence(totalRead, chunkSize), in, "Round " + round);
                 totalRead += chunkSize;
                 buf.markReader();  // release consumed data
             }
         }
-        assertTrue("At some point should switch to file mode", buf.isFileMode());
+        assertTrue(buf.isFileMode(), "At some point should switch to file mode");
     }
 
     @Test
     public void test_slidingWindow_largeChunks() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 100, 200, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(100, 200, "swap_test");
         byte[] allData = buildSequence(0, 1000);
         int pos = 0;
         int chunkW = 50;
@@ -405,7 +409,7 @@ public class SwapFileByteBufTest {
                 byte[] rb = new byte[chunkR];
                 buf.readBytes(rb);
                 byte[] expected = Arrays.copyOfRange(allData, totalRead, totalRead + chunkR);
-                assertArrayEquals("Chunk starting at " + totalRead, expected, rb);
+                assertArrayEquals(expected, rb, "Chunk starting at " + totalRead);
                 totalRead += chunkR;
                 buf.markReader();
             }
@@ -416,13 +420,13 @@ public class SwapFileByteBufTest {
             byte[] rb = new byte[left];
             buf.readBytes(rb);
             byte[] expected = Arrays.copyOfRange(allData, totalRead, totalRead + left);
-            assertArrayEquals("Final chunk", expected, rb);
+            assertArrayEquals(expected, rb, "Final chunk");
         }
     }
 
     @Test
     public void test_copy_memMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes("CopyTest".getBytes(StandardCharsets.UTF_8));
         buf.markWriter();
         ByteBuf copy = buf.copy();
@@ -440,7 +444,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_copy_fileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         byte[] src = buildSequence(0, 20);
         buf.writeBytes(src);
@@ -458,7 +462,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_free_deletesFile_inFileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         buf.writeBytes(new byte[] { 1, 2, 3 });
         File tmpFile = buf.getTempFile();
@@ -466,7 +470,7 @@ public class SwapFileByteBufTest {
         assertTrue(tmpFile.exists());
 
         buf.free();
-        assertFalse("Temp file must be deleted on free()", tmpFile.exists());
+        assertFalse(tmpFile.exists(), "Temp file must be deleted on free()");
         buf = null; // already freed
     }
 
@@ -476,7 +480,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_free_memMode_noException() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes(new byte[] { 0x01 });
         buf.free();
         buf = null;
@@ -484,15 +488,16 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_toString_memMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes(new byte[] { 1, 2, 3 });
+
         assertNotNull(buf.toString());
         assertTrue(buf.toString().contains("SwapFileByteBuf"));
     }
 
     @Test
     public void test_isDirect_alwaysFalse() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         assertFalse(buf.isDirect());
         forceFileMode(buf);
         assertFalse(buf.isDirect());
@@ -504,7 +509,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_readableBytes_before_markWriter() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         buf.writeBytes(new byte[] { 1, 2, 3 });
         // Before markWriter, markedWriterIndex == 0, so readableBytes == 0
         assertEquals(0, buf.readableBytes());
@@ -518,7 +523,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_markWriter_resetWriter() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         buf.writeBytes(new byte[] { 10, 20, 30 });
         buf.markWriter();             // mark at 3
@@ -534,7 +539,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_getBytes_randomAccess_fileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         byte[] data = buildSequence(0, 20);
         buf.writeBytes(data);
@@ -553,7 +558,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_asByteArray_memMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes("TEST".getBytes(StandardCharsets.UTF_8));
         buf.markWriter();
         byte[] arr = buf.asByteArray();
@@ -562,7 +567,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_asByteArray_fileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         byte[] src = buildSequence(0, 15);
         buf.writeBytes(src);
@@ -572,7 +577,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_sliceOff_memMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
         buf.writeBytes(new byte[] { 1, 2, 3, 4, 5 });
         buf.markWriter();
         ByteBuf slice = buf.sliceOff(3);
@@ -580,6 +585,7 @@ public class SwapFileByteBufTest {
             // slice should contain [1,2,3]
             byte[] sData = new byte[3];
             slice.readBytes(sData);
+
             assertArrayEquals(new byte[] { 1, 2, 3 }, sData);
             // buf should now have 2 bytes
             assertEquals(2, buf.readableBytes());
@@ -594,7 +600,7 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_sliceOff_fileMode() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         buf.writeBytes(new byte[] { 10, 20, 30, 40, 50 });
         buf.markWriter();
@@ -602,6 +608,7 @@ public class SwapFileByteBufTest {
         try {
             byte[] sData = new byte[2];
             slice.readBytes(sData);
+
             assertArrayEquals(new byte[] { 10, 20 }, sData);
             assertEquals(3, buf.readableBytes());
         } finally {
@@ -613,20 +620,23 @@ public class SwapFileByteBufTest {
     // edge cases
     // =========================================================================
 
-    @Test(expected = IndexOutOfBoundsException.class)
+    @Test
     public void test_sliceOff_overflow_throws() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, 1024, 4096, "swap_test");
-        buf.writeBytes(new byte[] { 1, 2, 3 });
-        buf.markWriter();
-        buf.sliceOff(100);
+        Assertions.assertThrows(IndexOutOfBoundsException.class, () -> {
+            buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(1024, 4096, "swap_test");
+            buf.writeBytes(new byte[] { 1, 2, 3 });
+            buf.markWriter();
+            buf.sliceOff(100);
+        });
     }
 
     @Test
     public void test_multipleCompactCycles() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         int cycle = 10;
         int chunkSize = SMALL_COMPACT / 4;  // each cycle writes compactThreshold/4 bytes
+
         // write enough to trigger compact multiple times
         for (int i = 0; i < cycle; i++) {
             byte[] data = buildSequence(i * chunkSize, chunkSize);
@@ -634,16 +644,16 @@ public class SwapFileByteBufTest {
             buf.markWriter();
             byte[] r = new byte[chunkSize];
             buf.readBytes(r);
-            assertArrayEquals("Cycle " + i, buildSequence(i * chunkSize, chunkSize), r);
+            assertArrayEquals(buildSequence(i * chunkSize, chunkSize), r, "Cycle " + i);
             buf.markReader();  // advances fileBaseOffset → may trigger compact
         }
         // 活跃 Segment 数应有界（消耗局部昂头 Segment 已被删除）
-        assertTrue("Active segment count should be bounded", buf.getActiveSegmentCount() <= 2);
+        assertTrue(buf.getActiveSegmentCount() <= 2, "Active segment count should be bounded");
     }
 
     @Test
     public void test_writeZeroBytes_noSwitch() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         buf.writeBytes(new byte[0]);
         assertFalse(buf.isFileMode());
     }
@@ -654,13 +664,13 @@ public class SwapFileByteBufTest {
 
     @Test
     public void test_emptyBuf_readableBytes_zero() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         assertEquals(0, buf.readableBytes());
     }
 
     @Test
     public void test_readBuffer_ByteBuffer() {
-        buf = new SwapFileByteBuf(ByteBufAllocator.DEFAULT, SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
+        buf = (SwapFileByteBuf) ByteBufAllocator.DEFAULT.swapFile(SMALL_THRESHOLD, SMALL_COMPACT, "swap_test");
         forceFileMode(buf);
         buf.writeBytes(buildSequence(0, 10));
         buf.markWriter();

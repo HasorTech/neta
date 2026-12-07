@@ -9,10 +9,13 @@ package net.hasor.neta.bytebuf;
 import java.lang.ref.PhantomReference;
 import java.lang.ref.ReferenceQueue;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * A simplified ResourceLeakDetector based on Netty's implementation.
  * Uses ThreadLocal sampling counter to avoid global AtomicInteger CAS contention.
@@ -33,7 +36,8 @@ public class ResourceLeakDetector<T> {
         } catch (SecurityException e) {
             levelStr = "simple";
         }
-        switch (levelStr.toLowerCase().trim()) {
+
+        switch (StringUtils.lowerCase(levelStr, Locale.ROOT).trim()) {
             case "disabled":
                 level = Level.DISABLED;
                 break;
@@ -65,35 +69,34 @@ public class ResourceLeakDetector<T> {
         if (level == Level.DISABLED) {
             return NoopLeak.INSTANCE;
         }
+
         if (level == Level.SIMPLE) {
             int[] counter = sampleCounter.get();
             if ((counter[0]++ & SAMPLING_MASK) != 0) {
                 return NoopLeak.INSTANCE;
             }
-            // Only check for leaked resources when we're about to create a new tracker
-            reportLeak();
-        } else {
-            // PARANOID mode: always report
-            reportLeak();
         }
-        return new DefaultResourceLeak(obj, level == Level.PARANOID);
+
+        // Drain the shared queue only when this allocation will install a tracker.
+        reportLeak();
+        return new DefaultResourceLeak(obj, this.resourceType, level == Level.PARANOID);
     }
 
     private void reportLeak() {
-        for (;;) {
+        for (; ; ) {
             DefaultResourceLeak ref = (DefaultResourceLeak) refQueue.poll();
             if (ref == null) {
                 break;
             }
-            if (!ref.dispose()) {
+            if (!ref.close()) {
                 continue;
             }
 
             String records = ref.toString();
-            if (records.isEmpty()) {
-                logger.error("LEAK: " + resourceType + ".release() was not called before it's garbage-collected. Enable advanced leak detection to find out where the leak occurred.");
+            if (StringUtils.isEmpty(records)) {
+                logger.error("LEAK: " + ref.resourceType + ".release() was not called before it's garbage-collected. Set neta.bytebuf.leakDetection=paranoid to capture allocation traces.");
             } else {
-                logger.error("LEAK: " + resourceType + ".release() was not called before it's garbage-collected. See leak detection log for details." + System.lineSeparator() + records);
+                logger.error("LEAK: " + ref.resourceType + ".release() was not called before it's garbage-collected. See leak detection log for details." + System.lineSeparator() + records);
             }
         }
     }
@@ -114,7 +117,7 @@ public class ResourceLeakDetector<T> {
     }
 
     private static final class NoopLeak implements ResourceLeak {
-        static final NoopLeak INSTANCE = new NoopLeak();
+        private static final NoopLeak INSTANCE = new NoopLeak();
 
         @Override
         public void record() {
@@ -131,55 +134,52 @@ public class ResourceLeakDetector<T> {
     }
 
     private static final class DefaultResourceLeak extends PhantomReference<Object> implements ResourceLeak {
+        private final String        resourceType;
         private final String        creationRecord;
         private final AtomicBoolean freed;
 
-        DefaultResourceLeak(Object referent, boolean captureStackTrace) {
+        private DefaultResourceLeak(Object referent, String resourceType, boolean captureStackTrace) {
             super(referent, refQueue);
-            this.creationRecord = captureStackTrace ? Record.getRecord() : "";
+            // All detectors share the queue; keep the allocating detector's type with its tracker.
+            this.resourceType = resourceType;
+            this.creationRecord = captureStackTrace ? allocationTrace() : "";
             this.freed = new AtomicBoolean(false);
             allLeaks.add(this);
         }
 
         @Override
         public void record() {
-            // simplified: we only record creation for now
+            // A tracker stores its allocation site only.
         }
 
         @Override
         public void record(Object hint) {
-            // simplified
-        }
-
-        boolean dispose() {
-            allLeaks.remove(this);
-            return freed.compareAndSet(false, true);
         }
 
         @Override
         public boolean close() {
-            return dispose();
+            allLeaks.remove(this);
+            return freed.compareAndSet(false, true);
         }
 
         @Override
         public String toString() {
             return creationRecord;
         }
-    }
 
-    private static class Record {
-        static String getRecord() {
-            // simplified stack trace capture
+        private static String allocationTrace() {
             StringBuilder buf = new StringBuilder();
             StackTraceElement[] stackTrace = new Throwable().getStackTrace();
+
             for (StackTraceElement e : stackTrace) {
-                // skip internal classes
                 String c = e.getClassName();
                 if (c.startsWith(ResourceLeakDetector.class.getName())) {
                     continue;
                 }
+
                 buf.append("\tat ").append(e).append(System.lineSeparator());
             }
+
             return buf.toString();
         }
     }

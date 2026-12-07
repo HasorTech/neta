@@ -6,21 +6,98 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import net.hasor.neta.channel.data.ProtoQueue;
-import org.junit.Test;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ByteBufSearchApiTest {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final ByteBufTestResources resources = new ByteBufTestResources();
+
+    @Test
+    public void byteSetPrefixRespectsReadableBoundsAndPreservesIndices() throws IOException {
+        ByteSet highBytes = new ByteSet(value -> value >= 128);
+        byte[] data = { 0, 0, (byte) 0xfe, (byte) 0xff, 0, (byte) 0x80 };
+        ByteBuffer storage = ByteBuffer.allocateDirect(data.length);
+        storage.put(data).flip();
+        try (ByteBuf heap = ByteBuf.wrap(data); ByteBuf direct = ByteBuf.wrap(storage); ByteBuf heapSlice = heap.slice(1, data.length - 1); ByteBuf directSlice = direct.slice(1, data.length - 1)) {
+            heap.skipReadableBytes(2);
+            direct.skipReadableBytes(2);
+            heapSlice.skipReadableBytes(1);
+            directSlice.skipReadableBytes(1);
+            for (ByteBuf buffer : new ByteBuf[] { heap, direct, heapSlice, directSlice }) {
+                int reader = buffer.readerIndex();
+                int writer = buffer.writerIndex();
+                assertEquals(2, highBytes.matchingPrefix(buffer, 0, 4));
+                assertEquals(1, highBytes.matchingPrefix(buffer, 0, 1));
+                assertEquals(0, highBytes.matchingPrefix(buffer, 2, 2));
+                assertEquals(1, highBytes.matchingPrefix(buffer, 3, 1));
+                assertEquals(0, highBytes.matchingPrefix(buffer, 4, 0));
+                assertThrows(IndexOutOfBoundsException.class, () -> highBytes.matchingPrefix(buffer, -1, 0));
+                assertThrows(IndexOutOfBoundsException.class, () -> highBytes.matchingPrefix(buffer, 0, -1));
+                assertThrows(IndexOutOfBoundsException.class, () -> highBytes.matchingPrefix(buffer, 4, 1));
+                assertThrows(IndexOutOfBoundsException.class, () -> highBytes.matchingPrefix(buffer, 1, Integer.MAX_VALUE));
+                assertEquals(reader, buffer.readerIndex());
+                assertEquals(writer, buffer.writerIndex());
+            }
+        }
+    }
+
+    @Test
+    public void printablePrefixMatchesScalarMembershipAtEveryByteLane() throws IOException {
+        ByteSet text = new ByteSet(value -> value == 9 || (value >= 32 && value != 127));
+        int width = 17;
+        byte[] data = new byte[256 * Long.BYTES * width];
+        Arrays.fill(data, (byte) '~');
+        int start = 0;
+        for (int value = 0; value < 256; value++) {
+            for (int lane = 0; lane < Long.BYTES; lane++) {
+                data[start + lane] = (byte) value;
+                data[start + width - 1] = 0;
+                start += width;
+            }
+        }
+
+        try (ByteBuf wrapped = ByteBuf.wrap(data); ByteBuf pooled = ByteBufUtils.POOLED_HEAP_ALLOCATOR.pooledBuffer(data.length); ByteBuf growing = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.heapBuffer(1, data.length)) {
+            for (ByteBuf buffer : new ByteBuf[] { pooled, growing }) {
+                buffer.writeBytes(data);
+                buffer.markWriter();
+            }
+
+            ByteBuf[] buffers = { wrapped, pooled, growing };
+            start = 0;
+            for (int value = 0; value < 256; value++) {
+                for (int lane = 0; lane < Long.BYTES; lane++) {
+                    int expected = text.contains(value) ? width - 1 : lane;
+                    for (ByteBuf buffer : buffers) {
+                        assertEquals(expected, text.matchingPrefix(buffer, start, width));
+                        assertEquals(lane, text.matchingPrefix(buffer, start, lane));
+                    }
+                    start += width;
+                }
+            }
+        }
+    }
+
+    @Test
+    public void byteSetMembershipUsesUnsignedByteDomain() {
+        ByteSet edges = new ByteSet(value -> value == 0 || value == 255);
+        for (int value : new int[] { Integer.MIN_VALUE, -1, 0, 1, 254, 255, 256, Integer.MAX_VALUE }) {
+            assertEquals(value == 0 || value == 255, edges.contains(value));
+        }
+    }
+
     @Test
     public void testArrayExpectAllByteValuesAlignmentsAndLimits() {
         for (int value = 0; value < 256; value++) {
             byte expected = (byte) value;
             byte other = (byte) (value ^ 1);
+
             for (int prefix = 1; prefix <= 16; prefix++) {
                 byte[] data = new byte[prefix + 64];
                 Arrays.fill(data, other);
@@ -39,9 +116,11 @@ public class ByteBufSearchApiTest {
                 slice.skipReadableBytes(prefix - 1);
                 ByteBuf[] buffers = { wrapped, growing, slice };
                 byte[][] arrays = { wrappedData, ((AutoArrayByteBuf) growing).target, sliceData };
+
                 for (int variant = 0; variant < buffers.length; variant++) {
                     ByteBuf buffer = buffers[variant];
                     byte[] array = arrays[variant];
+
                     try {
                         buffer.order((value & 1) == 0 ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
                         int reader = buffer.readerIndex();
@@ -59,6 +138,7 @@ public class ByteBufSearchApiTest {
                             }
                             array[prefix + position] = other;
                         }
+
                         assertEquals(reader, buffer.readerIndex());
                         assertEquals(writer, buffer.writerIndex());
                     } finally {
@@ -107,6 +187,7 @@ public class ByteBufSearchApiTest {
             assertEquals(1, queueBuf.expectLast(new byte[] { 0x02, 0x03, 0x04 }));
         } finally {
             queueBuf.free();
+            queue.skipMessage(queue.queueSize());
         }
     }
 
@@ -122,6 +203,7 @@ public class ByteBufSearchApiTest {
             assertEquals("body", queueBuf.readString(queueBuf.readableBytes(), StandardCharsets.US_ASCII));
         } finally {
             queueBuf.free();
+            queue.skipMessage(queue.queueSize());
         }
     }
 
@@ -145,6 +227,7 @@ public class ByteBufSearchApiTest {
             }
         } finally {
             queueBuf.free();
+            queue.skipMessage(queue.queueSize());
         }
     }
 
@@ -167,6 +250,7 @@ public class ByteBufSearchApiTest {
             }
         } finally {
             queueBuf.free();
+            queue.skipMessage(queue.queueSize());
         }
     }
 
@@ -265,6 +349,7 @@ public class ByteBufSearchApiTest {
             } finally {
                 payload.free();
             }
+
             assertEquals(1, buf.readableBytes());
             assertEquals(0x21, buf.readUInt8());
         } finally {

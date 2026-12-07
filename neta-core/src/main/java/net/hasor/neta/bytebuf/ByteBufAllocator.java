@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
+
 /**
  * High-level allocation entry point for Neta {@link ByteBuf} implementations.
  * <p>Besides plain heap or direct buffers, the allocator API also exposes
@@ -43,7 +44,7 @@ public interface ByteBufAllocator extends BufferAllocator {
      */
     ByteBuf buffer(int initCapacity, int maxCapacity);
 
-    /** Returns {@code true} if pooled {@link ByteBuf}'s */
+    /** Returns whether the allocator uses direct memory by default. */
     boolean isDirect();
 
     /** Allocate a {@link ByteBuf}, with the bytes array. */
@@ -85,15 +86,6 @@ public interface ByteBufAllocator extends BufferAllocator {
      * If it is a direct or heap buffer depends on the actual implementation. */
     ByteBuf pooledBuffer(int initCapacity, int maxCapacity);
 
-    //    /*** Allocate pooled {@link ByteBuf}. */
-    //    ByteBuf mappedBuffer();
-    //
-    //    /*** Allocate pooled {@link ByteBuf} with the given maximal capacity. */
-    //    ByteBuf mappedBuffer(int memSize, int maxCapacity);
-    //
-    //    /** Allocate a direct {@link ByteBuf} with the given initial capacity and the given maximal capacity. */
-    //    ByteBuf mappedBuffer(int memSize, int maxCapacity, File tempFile);
-
     /**
      * Allocates a memory-swap {@link ByteBuf} using all defaults:
      * 128 KB memory threshold, 512 KB segment size, and {@code "neta-swap-"} temp file prefix.
@@ -133,8 +125,6 @@ public interface ByteBufAllocator extends BufferAllocator {
     default ByteBuf swapFile(int memThreshold, int segmentSize, String tempFilePrefix) {
         return new SwapFileByteBuf(this, memThreshold, segmentSize, tempFilePrefix, false);
     }
-
-    // ── direct (mmap) variants ────────────────────────────────────────────────
 
     /**
      * Allocates a memory-swap {@link ByteBuf} backed by <em>direct</em> (memory-mapped) file

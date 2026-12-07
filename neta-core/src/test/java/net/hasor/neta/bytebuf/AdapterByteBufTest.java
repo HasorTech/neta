@@ -6,22 +6,23 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
 import java.nio.BufferOverflowException;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
-
-import org.junit.Test;
-
 import net.hasor.cobble.RandomUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.codec.MD5;
+import org.junit.jupiter.api.Test;
 
 public class AdapterByteBufTest {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final ByteBufTestResources resources = new ByteBufTestResources();
+
     @Test
     public void writeByteTest01() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBuf.wrap(array, true));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBuf.wrap(array, true)));
 
         byteBuf.writeByte((byte) 1);
         byteBuf.writeByte((byte) 2);
@@ -59,7 +60,7 @@ public class AdapterByteBufTest {
     @Test
     public void writeByteTest02() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBuf.wrap(array, true));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBuf.wrap(array, true)));
 
         byteBuf.writeByte((byte) 1);
         byteBuf.writeByte((byte) 2);
@@ -90,7 +91,7 @@ public class AdapterByteBufTest {
     @Test
     public void writeBytesTest01() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBuf.wrap(array, true));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBuf.wrap(array, true)));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
         assert array[0] == 1;
@@ -132,7 +133,7 @@ public class AdapterByteBufTest {
     @Test
     public void writeBytesTest02() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBuf.wrap(array, true));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBuf.wrap(array, true)));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3 });
         assert array[0] == 1;
@@ -165,7 +166,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void writeBytesTest03() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.ringHeapBuffer(4));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.ringHeapBuffer(4)));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
         byteBuf.markWriter();
@@ -183,7 +184,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void extendTest01() throws NoSuchAlgorithmException {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(512));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(512)));
         byte[] array1 = byteBuf.asByteArray();
 
         byteBuf.writeBytes(RandomUtils.nextBytes(array1.length));
@@ -197,7 +198,7 @@ public class AdapterByteBufTest {
 
         String hash1 = MD5.encodeMD5(array1);
         String hash2 = MD5.encodeMD5(dataSub);
-        assert hash1.equals(hash2);
+        assert StringUtils.equals(hash1, hash2);
     }
 
     @Test
@@ -209,35 +210,35 @@ public class AdapterByteBufTest {
             assert byteBuf.asByteArray() == null;
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
 
         try {
             byteBuf.writeByte((byte) 5);
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
     }
 
     @Test
     public void copyTest01() throws NoSuchAlgorithmException {
-        ByteBuf byteBuf1 = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf1 = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf1.writeBytes(RandomUtils.nextBytes(byteBuf1.capacity()));
 
-        ByteBuf byteBuf2 = byteBuf1.copy();
+        ByteBuf byteBuf2 = resources.own(byteBuf1.copy());
 
         assert byteBuf1.asByteArray() != byteBuf2.asByteArray();
 
         String hash1 = MD5.encodeMD5(byteBuf1.asByteArray());
         String hash2 = MD5.encodeMD5(byteBuf2.asByteArray());
-        assert hash1.equals(hash2);
+        assert StringUtils.equals(hash1, hash2);
     }
 
     @Test
     public void errorTest02() {
         try {
-            ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(4));
+            ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(4)));
             byteBuf.getByte(0);
             assert false;
         } catch (IndexOutOfBoundsException e) {
@@ -247,7 +248,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void intObjectTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
 
         byteBuf.writeInt16((short) 30047);
         byteBuf.writeInt24(15793921);
@@ -263,7 +264,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void intObjectTest02() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(40));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(40)));
         byteBuf.skipWritableBytes(40);
 
         byteBuf.setInt16(0, (short) 30047);
@@ -272,6 +273,7 @@ public class AdapterByteBufTest {
         byteBuf.setInt64(30, 8071575397336023920L);
 
         byteBuf.markWriter();
+
         assert byteBuf.getInt16(0) == 30047;
         assert byteBuf.getInt24(10) == 15793921;
         assert byteBuf.getInt32(20) == 1894780842;
@@ -280,7 +282,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void intLEObjectTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf.order(ByteOrder.LITTLE_ENDIAN);
 
         byteBuf.writeInt16((short) 30047);
@@ -297,7 +299,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void intLEObjectTest02() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(40));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(40)));
         byteBuf.order(ByteOrder.LITTLE_ENDIAN);
         byteBuf.skipWritableBytes(40);
 
@@ -307,6 +309,7 @@ public class AdapterByteBufTest {
         byteBuf.setInt64(30, 8071575397336023920L);
 
         byteBuf.markWriter();
+
         assert byteBuf.getInt16(0) == 30047;
         assert byteBuf.getInt24(10) == 15793921;
         assert byteBuf.getInt32(20) == 1894780842;
@@ -315,7 +318,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void floatObjectTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
 
         byteBuf.writeFloat32(999999.999999f);
         byteBuf.writeFloat64(123456789123456789.123456789123456789123456789123456789d);
@@ -327,7 +330,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void floatObjectTest02() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf.skipWritableBytes(40);
 
         byteBuf.setFloat32(0, 999999.999999f);
@@ -340,7 +343,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void floatLEObjectTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf.order(ByteOrder.LITTLE_ENDIAN);
 
         byteBuf.writeFloat32(999999.999999f);
@@ -353,7 +356,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void floatLEObjectTest02() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf.order(ByteOrder.LITTLE_ENDIAN);
         byteBuf.skipWritableBytes(40);
 
@@ -367,7 +370,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void uIntObjectTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
 
         byteBuf.writeByte((byte) -1);
         byteBuf.writeInt16((short) -1);
@@ -395,7 +398,7 @@ public class AdapterByteBufTest {
 
     @Test
     public void uIntObjectTest02() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         byteBuf.order(ByteOrder.LITTLE_ENDIAN);
 
         byteBuf.writeInt16((short) 36848);
@@ -418,27 +421,27 @@ public class AdapterByteBufTest {
 
     @Test
     public void stringTest01() {
-        ByteBuf byteBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf byteBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
 
         byteBuf.writeString("hello\n", StandardCharsets.UTF_8);
         byteBuf.writeString("word\n", StandardCharsets.UTF_8);
         byteBuf.markWriter();
 
-        assert byteBuf.readExpect('\n', StandardCharsets.UTF_8).equals("hello");
-        assert byteBuf.readExpect('\n', StandardCharsets.UTF_8).equals("word");
+        assert StringUtils.equals(byteBuf.readExpect('\n', StandardCharsets.UTF_8), "hello");
+        assert StringUtils.equals(byteBuf.readExpect('\n', StandardCharsets.UTF_8), "word");
 
         byteBuf.resetReader();
-        assert byteBuf.readExpectLast('\n', StandardCharsets.UTF_8).equals("hello\nword");
+        assert StringUtils.equals(byteBuf.readExpectLast('\n', StandardCharsets.UTF_8), "hello\nword");
     }
 
     @Test
     public void readBufTest1() {
         byte[] cacheData = RandomUtils.nextBytes(100);
-        ByteBuf srcBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024));
+        ByteBuf srcBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(1024)));
         srcBuf.writeBytes(cacheData);
         srcBuf.markWriter();
 
-        ByteBuf dstBuf = ByteBufAllocator.DEFAULT.heapBuffer(1024);
+        ByteBuf dstBuf = resources.own(ByteBufAllocator.DEFAULT.heapBuffer(1024));
         srcBuf.readBuffer(dstBuf, 5);
         dstBuf.markWriter();
 
@@ -449,11 +452,11 @@ public class AdapterByteBufTest {
     @Test
     public void readBufTest2() throws NoSuchAlgorithmException {
         byte[] cacheData = RandomUtils.nextBytes(20);
-        ByteBuf srcBuf = new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(10));
+        ByteBuf srcBuf = resources.own(new ByteBufAdapter(ByteBufAllocator.DEFAULT.heapBuffer(10)));
         assert srcBuf.writeBytes(cacheData) == 10;
         srcBuf.markWriter();
 
-        ByteBuf dstBuf = ByteBufAllocator.DEFAULT.heapBuffer(10);
+        ByteBuf dstBuf = resources.own(ByteBufAllocator.DEFAULT.heapBuffer(10));
         assert srcBuf.readBuffer(dstBuf, 20) == 10;
         dstBuf.markWriter();
 
@@ -473,8 +476,8 @@ public class AdapterByteBufTest {
         byte[] array3 = dstBuf.asByteArray();
         String array3Hash = MD5.encodeMD5(array3);
 
-        assert !array1Hash.equals(array2Hash);
-        assert !array2Hash.equals(array3Hash);
+        assert !StringUtils.equals(array1Hash, array2Hash);
+        assert !StringUtils.equals(array2Hash, array3Hash);
 
         byte[] array1cut = new byte[10];
         byte[] array2cut = new byte[10];
@@ -485,7 +488,7 @@ public class AdapterByteBufTest {
         String array1cutHash = MD5.encodeMD5(array1cut);
         String array2cutHash = MD5.encodeMD5(array2cut);
         String array3cutHash = MD5.encodeMD5(array3cut);
-        assert array1cutHash.equals(array2cutHash);
-        assert array2cutHash.equals(array3cutHash);
+        assert StringUtils.equals(array1cutHash, array2cutHash);
+        assert StringUtils.equals(array2cutHash, array3cutHash);
     }
 }

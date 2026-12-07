@@ -26,17 +26,16 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  *   +-----------------------------------------------------------+
  *   0        markedReaderIndex               writerIndex      target.capacity()
  *
- * when resize or recycle happens
+ * when the storage capacity changes
  *   old target  --copy readable window-->  new ByteBuffer
  *   +-----------+                         +---------------------+
  *   | readable  | --------------------->  | readable | writable |
  *   +-----------+                         +---------------------+
  * </pre>
- * <p><b>Growth strategy:</b> when a write exceeds the current capacity,
- * a new {@link java.nio.ByteBuffer} of size
- * {@code (current + extensionSize)} is allocated, the existing content is
- * copied into it, and the old buffer is released (or returned to the cleaner
- * if it is direct memory).
+ * <p><b>Growth strategy:</b> logical capacity grows in extension steps.
+ * Small physical allocations use the next cache size class. Existing storage
+ * is retained when that class is unchanged; otherwise the content is copied
+ * and the old storage is returned to cache or released.
  * <p><b>Recycle:</b> on {@link #markReader()}, consumed bytes are dropped and
  * the buffer may shrink.  Recycled instances go back to the
  * its dedicated {@link RecycleObjectPool}.
@@ -48,10 +47,10 @@ import net.hasor.cobble.ref.RecycleObjectPool;
 final class AutoByteBuffer extends AbstractByteBuf {
     static final RecycleObjectPool<AutoByteBuffer> RECYCLER = new RecycleObjectPool<>(//
             AutoByteBuffer::new, AutoByteBuffer::resetState, AutoByteBuffer::onRecycle);
-    ByteBuffer target;
-    private int extensionSize;
-
-    // ------------------------------------------------------------------------
+    private      ByteBuffer                        target;
+    private      int                               extensionSize;
+    /** Logical capacity is independent of the pooled storage size class. */
+    private      int                               writeLimit;
 
     private AutoByteBuffer() {
     }
@@ -59,12 +58,14 @@ final class AutoByteBuffer extends AbstractByteBuf {
     private void resetState() {
         this.target = null;
         this.extensionSize = 0;
+        this.writeLimit = 0;
     }
 
     private void onRecycle() {
         ByteBuffer oldTarget = this.target;
         this.target = null;
         this.extensionSize = 0;
+        this.writeLimit = 0;
         if (oldTarget != null && !SmallBufferCache.freeDirect(oldTarget) && ByteBufUtils.CLEANER != null) {
             ByteBufUtils.CLEANER.freeDirectBuffer(oldTarget);
         }
@@ -74,6 +75,7 @@ final class AutoByteBuffer extends AbstractByteBuf {
         super.initByteBuf(alloc, maxCapacity);
         this.extensionSize = Math.min(extensionSize, maxCapacity);
         this.target = initData;
+        this.writeLimit = Math.min(initData.capacity(), maxCapacity);
     }
 
     @Override
@@ -89,19 +91,28 @@ final class AutoByteBuffer extends AbstractByteBuf {
         int requestSize = this.writerIndex - this.markedReaderIndex;
         ByteBuffer oldTarget = this.target;
         int newSize = evalSize(requestSize);
-        ByteBuffer recycle = SmallBufferCache.isSmallSize(newSize) ? SmallBufferCache.allocDirect(newSize) : this.alloc.jvmBuffer(newSize);
+        int storageSize = this.storageSize(newSize);
+
+        boolean sameStorage = storageSize == oldTarget.capacity();
+        if (sameStorage && !oldTarget.isReadOnly()) {
+            // Preserve the existing storage class; the logical maximum remains unchanged.
+            ((Buffer) oldTarget).clear().position(this.markedReaderIndex).limit(this.markedReaderIndex + requestSize);
+            oldTarget.compact();
+            this.writeLimit = newSize;
+            this.rebaseIndices(this.markedReaderIndex);
+            return;
+        }
+
+        ByteBuffer recycle = this.allocateStorage(storageSize);
         try {
             ((Buffer) oldTarget).clear().position(this.markedReaderIndex).limit(this.markedReaderIndex + requestSize);
             recycle.put(oldTarget);
 
-            int recyclePos = this.markedReaderIndex;
             this.target = recycle;
+            this.writeLimit = newSize;
             this.updateMetricCapacity(recycle.capacity());
             recycle = null; // transfer ownership, don't free on exception
-            this.writerIndex = this.writerIndex - recyclePos;
-            this.markedWriterIndex = this.markedWriterIndex - recyclePos;
-            this.readerIndex = this.readerIndex - recyclePos;
-            this.markedReaderIndex = 0;
+            this.rebaseIndices(this.markedReaderIndex);
         } finally {
             // free the buffer that is no longer needed (oldTarget on success, recycle on failure)
             ByteBuffer toFree = (recycle != null) ? recycle : oldTarget;
@@ -111,6 +122,22 @@ final class AutoByteBuffer extends AbstractByteBuf {
                 }
             }
         }
+    }
+
+    private void rebaseIndices(int consumed) {
+        this.writerIndex -= consumed;
+        this.markedWriterIndex -= consumed;
+        this.readerIndex -= consumed;
+        this.markedReaderIndex = 0;
+    }
+
+    private int storageSize(int capacity) {
+        int normalized = SmallBufferCache.normalizeCapacity(capacity);
+        return normalized > 0 ? normalized : capacity;
+    }
+
+    private ByteBuffer allocateStorage(int capacity) {
+        return SmallBufferCache.isSmallSize(capacity) ? SmallBufferCache.allocDirect(capacity) : this.alloc.jvmBuffer(capacity);
     }
 
     private int evalSize(int requestSize) {
@@ -131,11 +158,18 @@ final class AutoByteBuffer extends AbstractByteBuf {
         if (requestSize > currentCap) {
             ByteBuffer oldTarget = this.target;
             int newSize = evalSize(requestSize);
-            ByteBuffer extension = SmallBufferCache.isSmallSize(newSize) ? SmallBufferCache.allocDirect(newSize) : this.alloc.jvmBuffer(newSize);
+            int storageSize = this.storageSize(newSize);
+            if (storageSize == oldTarget.capacity() && !oldTarget.isReadOnly()) {
+                this.writeLimit = newSize;
+                return;
+            }
+
+            ByteBuffer extension = this.allocateStorage(storageSize);
             try {
-                ((Buffer) oldTarget).clear();
+                ((Buffer) oldTarget).clear().limit(currentCap);
                 extension.put(oldTarget);
                 this.target = extension;
+                this.writeLimit = newSize;
                 this.updateMetricCapacity(extension.capacity());
                 extension = null; // transfer ownership
             } finally {
@@ -270,7 +304,8 @@ final class AutoByteBuffer extends AbstractByteBuf {
 
         ByteBuffer newBuf;
         if (this.target.isDirect()) {
-            newBuf = SmallBufferCache.isSmallSize(splitOffset) ? SmallBufferCache.allocDirect(splitOffset) : ByteBuffer.allocateDirect(splitOffset);
+            int storageSize = this.storageSize(splitOffset);
+            newBuf = SmallBufferCache.isSmallSize(storageSize) ? SmallBufferCache.allocDirect(storageSize) : ByteBuffer.allocateDirect(storageSize);
         } else {
             byte[] arr = SmallBufferCache.allocHeap(splitOffset);
             newBuf = ByteBuffer.wrap(arr);
@@ -301,6 +336,7 @@ final class AutoByteBuffer extends AbstractByteBuf {
 
         WrapByteBuffer slicedBuf = WrapByteBuffer.RECYCLER.get();
         slicedBuf.initBuffer(newBuf, false);
+        slicedBuf.updateMetricCapacity(newBuf.capacity());
         return slicedBuf;
     }
 
@@ -311,7 +347,7 @@ final class AutoByteBuffer extends AbstractByteBuf {
 
     @Override
     public int capacity() {
-        return Math.min(this.target.capacity(), this.getMaxCapacity());
+        return this.writeLimit;
     }
 
     @Override
@@ -323,18 +359,19 @@ final class AutoByteBuffer extends AbstractByteBuf {
     public AutoByteBuffer copy() {
         checkFree();
 
-        ByteBuffer copyBuffer = this.alloc.jvmBuffer(this.target.capacity());
+        ByteBuffer copyBuffer;
+        if (this.target.isDirect()) {
+            copyBuffer = this.allocateStorage(this.storageSize(this.target.capacity()));
+        } else {
+            copyBuffer = this.alloc.jvmBuffer(this.target.capacity());
+        }
         ((Buffer) this.target).clear();
         copyBuffer.put(this.target);
 
         AutoByteBuffer byteBuf = AutoByteBuffer.RECYCLER.get();
         byteBuf.initBuffer(this.alloc, this.getMaxCapacity(), this.extensionSize, copyBuffer);
-        byteBuf.writerIndex = this.writerIndex;
-        byteBuf.markedWriterIndex = this.markedWriterIndex;
-        byteBuf.readerIndex = this.readerIndex;
-        byteBuf.markedReaderIndex = this.markedReaderIndex;
-        byteBuf.byteOrder = this.byteOrder;
-        byteBuf.bigEndian = this.bigEndian;
+        byteBuf.writeLimit = this.writeLimit;
+        this.copyIndicesAndOrderTo(byteBuf);
         return byteBuf;
     }
 

@@ -7,10 +7,9 @@
  */
 package net.hasor.neta.bytebuf;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
-import net.hasor.cobble.ExceptionUtils;
+
 /**
  * Allows to free direct {@link ByteBuffer} by using Cleaner.
  * For more details see <a href="https://github.com/netty/netty/issues/2604">#2604</a>.
@@ -24,9 +23,6 @@ final class BufferCleanerJava6 extends BufferCleaner {
     private static final Field  CLEANER_FIELD;
     private static final Method UNSAFE_GET_OBJECT;
 
-    //objectFieldOffset
-    //getObject(Object var1, long var2)
-
     static {
         long fieldOffset = -1;
         Method clean = null;
@@ -34,40 +30,38 @@ final class BufferCleanerJava6 extends BufferCleaner {
         Method unsafeGetObject = null;
         Method unsafeObjFieldOffset = null;
 
-        if (isSupported()) {
-            try {
-                unsafeGetObject = UNSAFE_CLASS.getMethod("getObject", Object.class, long.class);
-                unsafeGetObject.setAccessible(true);
-                unsafeObjFieldOffset = UNSAFE_CLASS.getMethod("objectFieldOffset", Field.class);
-                unsafeObjFieldOffset.setAccessible(true);
-            } catch (Exception e) {
-                unsafeGetObject = null;
-                unsafeObjFieldOffset = null;
-            }
+        try {
+            unsafeGetObject = UNSAFE_CLASS.getMethod("getObject", Object.class, long.class);
+            unsafeGetObject.setAccessible(true);
+            unsafeObjFieldOffset = UNSAFE_CLASS.getMethod("objectFieldOffset", Field.class);
+            unsafeObjFieldOffset.setAccessible(true);
+        } catch (Exception e) {
+            unsafeGetObject = null;
+            unsafeObjFieldOffset = null;
+        }
 
-            logger.debug("java.nio.ByteBuffer.cleaner(): unavailable");
-            try {
-                final Object cleaner;
-                // If we have sun.misc.Unsafe we will use it as its faster then using reflection, otherwise let us try reflection as last resort.
-                final ByteBuffer direct = ByteBuffer.allocateDirect(1);
-                cleanerField = direct.getClass().getDeclaredField("cleaner");
-                cleanerField.setAccessible(true); // We need to make it accessible if we do not use Unsafe as we will access it via reflection.
+        logger.debug("java.nio.ByteBuffer.cleaner(): unavailable");
+        try {
+            final Object cleaner;
+            // Probe the actual direct-buffer class before cleaning application buffers.
+            final ByteBuffer direct = ByteBuffer.allocateDirect(1);
+            cleanerField = direct.getClass().getDeclaredField("cleaner");
+            cleanerField.setAccessible(true);
 
-                fieldOffset = (Long) unsafeObjFieldOffset.invoke(BufferCleaner.UNSAFE, cleanerField);
-                cleaner = unsafeGetObject.invoke(BufferCleaner.UNSAFE, direct, fieldOffset);
+            fieldOffset = (Long) unsafeObjFieldOffset.invoke(BufferCleaner.UNSAFE, cleanerField);
+            cleaner = unsafeGetObject.invoke(BufferCleaner.UNSAFE, direct, fieldOffset);
 
-                clean = cleaner.getClass().getDeclaredMethod("clean");
-                clean.invoke(cleaner);
-                logger.debug("java.nio.ByteBuffer.cleaner(): available");
-            } catch (Throwable e) {
-                // We don't have ByteBuffer.cleaner().
-                fieldOffset = -1;
-                clean = null;
-                cleanerField = null;
+            clean = cleaner.getClass().getDeclaredMethod("clean");
+            clean.invoke(cleaner);
+            logger.debug("java.nio.ByteBuffer.cleaner(): available");
+        } catch (Throwable e) {
+            // We don't have ByteBuffer.cleaner().
+            fieldOffset = -1;
+            clean = null;
+            cleanerField = null;
 
-                if (logger.isDebugEnabled()) {
-                    logger.warn("java.nio.ByteBuffer.cleaner(): unavailable", e);
-                }
+            if (logger.isDebugEnabled()) {
+                logger.warn("java.nio.ByteBuffer.cleaner(): unavailable", e);
             }
         }
 
@@ -89,7 +83,6 @@ final class BufferCleanerJava6 extends BufferCleaner {
 
         try {
             final Object cleaner;
-            // If CLEANER_FIELD_OFFSET == -1 we need to use reflection to access the cleaner, otherwise we can use sun.misc.Unsafe.
             if (CLEANER_FIELD_OFFSET == -1) {
                 cleaner = CLEANER_FIELD.get(buffer);
             } else {
@@ -100,11 +93,7 @@ final class BufferCleanerJava6 extends BufferCleaner {
                 CLEAN_METHOD.invoke(cleaner);
             }
         } catch (Throwable e) {
-            try {
-                UNSAFE_THROW_METHOD.invoke(UNSAFE, e);
-            } catch (IllegalAccessException | InvocationTargetException ex) {
-                throw ExceptionUtils.toRuntime(e);
-            }
+            rethrowCleanupFailure(e);
         }
     }
 }

@@ -32,10 +32,10 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  */
-class WrapByteBuffer extends AbstractByteBuf {
+final class WrapByteBuffer extends AbstractByteBuf {
     static final RecycleObjectPool<WrapByteBuffer> RECYCLER = new RecycleObjectPool<>(//
             WrapByteBuffer::new, WrapByteBuffer::resetState, WrapByteBuffer::onRecycle);
-    protected    ByteBuffer                        target;
+    private      ByteBuffer                        target;
 
     private WrapByteBuffer() {
     }
@@ -59,8 +59,6 @@ class WrapByteBuffer extends AbstractByteBuf {
         }
     }
 
-    // ------------------------------------------------------------------------
-
     void initBuffer(ByteBuffer initData, boolean asWrite) {
         super.initByteBuf(null, initData.limit());
         this.target = initData;
@@ -69,7 +67,7 @@ class WrapByteBuffer extends AbstractByteBuf {
         }
         if (!asWrite) {
             this.writerIndex = initData.limit();
-            this.markedWriterIndex = initData.limit(); // initData.length -> initData.limit()
+            this.markedWriterIndex = initData.limit();
         }
     }
 
@@ -266,12 +264,7 @@ class WrapByteBuffer extends AbstractByteBuf {
         WrapByteBuffer byteBuf = WrapByteBuffer.RECYCLER.get();
         byteBuf.initBuffer(copyBuffer, true);
 
-        byteBuf.writerIndex = this.writerIndex;
-        byteBuf.markedWriterIndex = this.markedWriterIndex;
-        byteBuf.readerIndex = this.readerIndex;
-        byteBuf.markedReaderIndex = this.markedReaderIndex;
-        byteBuf.byteOrder = this.byteOrder;
-        byteBuf.bigEndian = this.bigEndian;
+        this.copyIndicesAndOrderTo(byteBuf);
         return byteBuf;
     }
 

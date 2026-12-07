@@ -35,8 +35,6 @@ public final class ByteBufAllocatorMetric {
     private final LongAdder heapCapacityBalance   = new LongAdder();
     private final LongAdder directCapacityBalance = new LongAdder();
 
-    // ---- Package-private recording methods ----
-
     void recordAllocation(boolean direct, int capacity) {
         int normalizedCapacity = Math.max(capacity, 0);
         if (direct) {
@@ -70,8 +68,6 @@ public final class ByteBufAllocatorMetric {
             heapCapacityBalance.add(delta);
         }
     }
-
-    // ---- Public query methods ----
 
     /** Total number of heap buffer allocations. */
     public long heapAllocations() {

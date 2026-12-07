@@ -8,6 +8,7 @@
 package net.hasor.neta.bytebuf;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+
 /**
  * Shared reference-count implementation for pooled or explicitly-owned objects.
  * @author 赵永春 (zyc@hasor.net)
@@ -15,6 +16,7 @@ import java.lang.invoke.VarHandle;
  */
 public abstract class AbstractReferenceHolder implements ReferenceHolder {
     private static final VarHandle REF_CNT;
+    private volatile     int       refCnt = 1;
 
     static {
         try {
@@ -23,8 +25,6 @@ public abstract class AbstractReferenceHolder implements ReferenceHolder {
             throw new ExceptionInInitializerError(e);
         }
     }
-
-    private volatile int refCnt = 1;
 
     /**
      * Reset the holder to an initial retained state when an instance is reused from a pool.
@@ -55,6 +55,7 @@ public abstract class AbstractReferenceHolder implements ReferenceHolder {
         if (increment <= 0) {
             throw new IllegalArgumentException("increment: " + increment + " (expected: > 0)");
         }
+
         while (true) {
             int current = (int) REF_CNT.get(this);
             if (current == 0) {
@@ -79,19 +80,24 @@ public abstract class AbstractReferenceHolder implements ReferenceHolder {
         if (decrement <= 0) {
             throw new IllegalArgumentException("decrement: " + decrement + " (expected: > 0)");
         }
+
         while (true) {
             int current = (int) REF_CNT.get(this);
             if (current < decrement) {
                 throw new IllegalStateException("refCnt: " + current + " (expected: >= " + decrement + ")");
             }
+
             int next = current - decrement;
             if (!REF_CNT.compareAndSet(this, current, next)) {
                 continue;
             }
+
+            // Only the thread that committed the last release owns deallocation.
             if (next == 0) {
                 this.deallocate();
                 return true;
             }
+
             return false;
         }
     }

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+
 /**
  * Sequential {@link OutputStream}/{@link DataOutput} view over a {@link ByteBuf}.
  * <p>Writes append to the wrapped buffer by advancing its {@code writerIndex}.
@@ -21,10 +22,10 @@ import java.util.Objects;
  * @see ByteBufInputStream
  */
 public class ByteBufOutputStream extends OutputStream implements DataOutput {
-    private final ByteBuf    buffer;
-    private final int        cacheSize;
-    private DataOutputStream utf8out; // lazily-instantiated
-    private boolean          closed;
+    private final ByteBuf          buffer;
+    private final int              cacheSize;
+    private       DataOutputStream utf8out; // lazily-instantiated
+    private       boolean          closed;
 
     /**
      * Creates a stream with auto flush disabled.
@@ -160,7 +161,7 @@ public class ByteBufOutputStream extends OutputStream implements DataOutput {
             if (closed) {
                 throw new IOException("The stream is closed");
             }
-            // Suppress a warning since the stream is closed in the close() method
+            // Closing this wrapper also closes its lazily allocated UTF encoder.
             this.utf8out = out = new DataOutputStream(this);
         }
         out.writeUTF(s);
@@ -168,8 +169,7 @@ public class ByteBufOutputStream extends OutputStream implements DataOutput {
     }
 
     private void autoFlush() throws IOException {
-        if (this.cacheSize < 0) {
-        } else if (this.buffer.writtenBytes() >= this.cacheSize) {
+        if (this.cacheSize >= 0 && this.buffer.writtenBytes() >= this.cacheSize) {
             this.flush();
         }
     }
@@ -191,6 +191,7 @@ public class ByteBufOutputStream extends OutputStream implements DataOutput {
         if (this.closed) {
             return;
         }
+
         this.closed = true;
 
         try {

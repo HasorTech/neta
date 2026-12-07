@@ -7,9 +7,12 @@
  */
 package net.hasor.neta.bytebuf;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import net.hasor.cobble.ExceptionUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Abstraction for eagerly releasing native memory held by direct
  * {@link java.nio.ByteBuffer} instances.
@@ -38,7 +41,6 @@ public abstract class BufferCleaner {
     protected static final Class<?> UNSAFE_CLASS;
     protected static final Method   UNSAFE_THROW_METHOD;
 
-    // ensure unsafe
     static {
         Object unsafe = null;
         Class<?> unsafeClass = null;
@@ -72,6 +74,14 @@ public abstract class BufferCleaner {
         UNSAFE_THROW_METHOD = throwMethod;
         UNSAFE_CLASS = unsafeClass;
         UNSAFE = unsafe;
+    }
+
+    static void rethrowCleanupFailure(Throwable failure) {
+        try {
+            UNSAFE_THROW_METHOD.invoke(UNSAFE, failure);
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw ExceptionUtils.toRuntime(failure);
+        }
     }
 
     public static boolean hasUnsafe() {

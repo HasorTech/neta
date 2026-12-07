@@ -9,10 +9,12 @@ package net.hasor.neta.bytebuf;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.Test;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ByteBufAllocatorAccountingTest {
     @Test
@@ -23,6 +25,7 @@ public class ByteBufAllocatorAccountingTest {
         metric.recordCapacityChange(false, 32);
         metric.recordCapacityChange(true, -64);
         metric.recordCapacityChange(true, 0);
+
         assertEquals(1, metric.heapAllocations());
         assertEquals(1, metric.directAllocations());
         assertEquals(64, metric.heapBytesAllocated());
@@ -33,6 +36,7 @@ public class ByteBufAllocatorAccountingTest {
         assertEquals(160, metric.totalActiveBytes());
         metric.recordRelease(false, 96);
         metric.recordRelease(true, 64);
+
         assertEquals(0, metric.totalActiveAllocations());
         assertEquals(0, metric.totalActiveBytes());
         assertEquals(192, metric.totalBytesAllocated());
@@ -43,6 +47,7 @@ public class ByteBufAllocatorAccountingTest {
         ByteBufAllocatorMetric metric = new ByteBufAllocatorMetric();
         metric.recordAllocation(false, -1);
         metric.recordAllocation(true, 0);
+
         assertEquals(2, metric.totalAllocations());
         assertEquals(2, metric.totalActiveAllocations());
         assertEquals(0, metric.totalBytesAllocated());
@@ -51,6 +56,7 @@ public class ByteBufAllocatorAccountingTest {
         assertEquals(40, metric.totalActiveBytes());
         metric.recordRelease(false, 17);
         metric.recordRelease(true, 23);
+
         assertEquals(0, metric.totalActiveBytes());
         assertEquals(0, metric.totalActiveAllocations());
         metric.recordAllocation(false, -1);
@@ -69,6 +75,7 @@ public class ByteBufAllocatorAccountingTest {
             metric.recordCapacityChange(direct, 32);
             metric.recordRelease(direct, 96);
         }
+
         assertEquals(10002, metric.totalAllocations());
         assertEquals(640204, metric.totalBytesAllocated());
         assertEquals(1, metric.heapActiveAllocations());
@@ -78,16 +85,19 @@ public class ByteBufAllocatorAccountingTest {
         assertTrue(metric.toString().contains("activeBytes=204"));
         metric.recordRelease(false, 101);
         metric.recordRelease(true, 103);
+
         assertEquals(0, metric.totalActiveAllocations());
         assertEquals(0, metric.totalActiveBytes());
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void concurrentUpdatesAndObservationsConvergeExactly() throws Exception {
         ByteBufAllocatorMetric metric = new ByteBufAllocatorMetric();
         CountDownLatch start = new CountDownLatch(1), done = new CountDownLatch(8);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         List<Thread> workers = new ArrayList<>();
+
         for (int thread = 0; thread < 8; thread++) {
             final boolean direct = (thread & 1) == 0;
             Thread worker = new Thread(() -> {
@@ -122,6 +132,7 @@ public class ByteBufAllocatorAccountingTest {
         if (failure.get() != null) {
             throw new AssertionError(failure.get());
         }
+
         assertEquals(80000, metric.heapAllocations());
         assertEquals(80000, metric.directAllocations());
         assertEquals(160000L * 64, metric.totalBytesAllocated());
@@ -129,11 +140,13 @@ public class ByteBufAllocatorAccountingTest {
         assertEquals(0, metric.totalActiveBytes());
     }
 
-    @Test(timeout = 10000)
+    @Test
+    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void buffersAllocatedOnOneThreadCanBeReleasedOnAnother() throws Exception {
         ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
         long count = metric.totalActiveAllocations(), bytes = metric.totalActiveBytes();
         ByteBuf[] buffers = new ByteBuf[2048];
+
         for (int i = 0; i < buffers.length; i++) {
             buffers[i] = ByteBuf.wrap(new byte[17 + i % 97]);
         }
@@ -152,6 +165,7 @@ public class ByteBufAllocatorAccountingTest {
         if (failure.get() != null) {
             throw new AssertionError(failure.get());
         }
+
         assertEquals(count, metric.totalActiveAllocations());
         assertEquals(bytes, metric.totalActiveBytes());
     }

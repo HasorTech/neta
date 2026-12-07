@@ -7,7 +7,6 @@
  */
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
 import net.hasor.cobble.ObjectUtils;
 import net.hasor.cobble.ref.RecycleObjectPool;
 
@@ -25,19 +24,17 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  *      |        |                                     |
  *      |        +--> heapArray / heapOffset           |
  *      |
- *      +--> pool : BufferPool
- *      |
- *      \--> BUFFER_CACHE (ThreadLocal<ArrayDeque<Buffer>>)
- *                recent freed buffers for fast reuse
+ *      \--> pool : BufferPool
+ *                owns a bounded shared storage cache
  * growth / recycle flow
  *   current target full
  *        -> acquire larger Buffer from cache or pool
  *        -> copy readable bytes
- *        -> return old Buffer to thread-local cache or pool
+ *        -> return old Buffer to its owning pool
  * </pre>
  * <p>To reduce churn during small growth cycles, recently freed pooled buffers
- * may be kept in a per-thread cache and reused before another pool request is
- * made.
+ * may be kept in the owning pool's bounded cache. Storage never becomes
+ * unreachable merely because the allocating or releasing thread exits.
  * <p>The implementation also caches heap-array metadata internally so bulk read
  * and write paths can avoid repeated buffer introspection.
  * @author 赵永春 (zyc@hasor.net)
@@ -46,18 +43,14 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  * @see BasicByteBufAllocator
  */
 final class PooledByteBuf extends AbstractByteBuf {
-    static final         ThreadLocal<java.util.ArrayDeque<Buffer>> BUFFER_CACHE     = ThreadLocal.withInitial(java.util.ArrayDeque::new);
-    /** Thread-local cache for recently freed pooled Buffers (pages stay allocated). */
-    private static final int                                       MAX_BUFFER_CACHE = 8;
-    static final         RecycleObjectPool<PooledByteBuf>          RECYCLER         = new RecycleObjectPool<>(//
+    static final RecycleObjectPool<PooledByteBuf> RECYCLER = new RecycleObjectPool<>(//
             PooledByteBuf::new, PooledByteBuf::resetState, PooledByteBuf::onRecycle);
-    Buffer target;
-    private BufferPool pool;
+    private      Buffer                           target;
+    private      BufferPool                       pool;
     // Cached heap array + offset for fast-path access (null for direct buffers)
-    private byte[]     heapArray;
-    private int        heapOffset;
+    private      byte[]                           heapArray;
+    private      int                              heapOffset;
 
-    // ------------------------------------------------------------------------
     private int initSize;
     private int extensionSize;
 
@@ -75,13 +68,13 @@ final class PooledByteBuf extends AbstractByteBuf {
 
     private void onRecycle() {
         Buffer oldTarget = this.target;
+        BufferPool oldPool = this.pool;
         this.resetState();
         if (oldTarget != null) {
-            ArrayDeque<Buffer> cache = BUFFER_CACHE.get();
-            if (cache.size() < MAX_BUFFER_CACHE) {
-                cache.push(oldTarget);
-            } else {
+            if (oldPool == null) {
                 oldTarget.free();
+            } else {
+                oldPool.recycleBuffer(oldTarget);
             }
         }
     }
@@ -105,6 +98,7 @@ final class PooledByteBuf extends AbstractByteBuf {
                 this.heapOffset = t.heapArrayOffset() + t.getOffset();
                 return;
             }
+
             // Fallback: use getTarget() for non-direct buffers that don't support heapArray()
             if (!t.isDirect()) {
                 ByteBuffer bb = t.getTarget();
@@ -134,37 +128,35 @@ final class PooledByteBuf extends AbstractByteBuf {
             return;
         }
 
-        if (this.target instanceof BufferTarget) {
-            if (this.readerIndex > 0) {
-                try {
-                    Buffer separatedFn = ((BufferTarget) this.target).split(this.readerIndex - 1);
-                    separatedFn.free(); // Free the discarded part (Zero-Copy release if page aligned)
+        if (this.readerIndex > 0 && this.target instanceof BufferTarget) {
+            try {
+                Buffer discarded = ((BufferTarget) this.target).split(this.readerIndex - 1);
+                discarded.free();
+                this.cacheHeapArray();
+                this.updateMetricCapacity(this.target.capacity());
 
-                    int decrement = this.readerIndex;
-                    this.writerIndex -= decrement;
-                    this.readerIndex = 0;
-                    this.markedReaderIndex = Math.max(0, this.markedReaderIndex - decrement);
-                    this.markedWriterIndex = Math.max(0, this.markedWriterIndex - decrement);
-                    return;
-                } catch (Exception e) {
-                    // Fallback to generic implementation
-                }
+                int decrement = this.readerIndex;
+                this.writerIndex -= decrement;
+                this.readerIndex = 0;
+                this.markedReaderIndex = Math.max(0, this.markedReaderIndex - decrement);
+                this.markedWriterIndex = Math.max(0, this.markedWriterIndex - decrement);
+                return;
+            } catch (Exception e) {
+                // A target that cannot split can still compact its bytes in place.
             }
         }
 
-        // Generic fallback implementation (zero-copy in-buffer move via ByteBuffer slice)
+        // Move the unread region within the existing allocation.
         if (this.readerIndex != this.writerIndex) {
             int moveSize = this.writerIndex - this.readerIndex;
             ByteBuffer buf = this.target.getTarget().duplicate();
             int base = this.target.getOffset();
 
-            // Create a slice of the readable region
             ((java.nio.Buffer) buf).clear();
             ((java.nio.Buffer) buf).position(base + this.readerIndex);
             ((java.nio.Buffer) buf).limit(base + this.readerIndex + moveSize);
             ByteBuffer src = buf.slice();
 
-            // Copy it back to the beginning
             ((java.nio.Buffer) buf).clear();
             ((java.nio.Buffer) buf).position(base);
             buf.put(src);
@@ -231,7 +223,8 @@ final class PooledByteBuf extends AbstractByteBuf {
         try {
             int requestSize = this.writerIndex - this.markedReaderIndex;
             Buffer extTarget = allocateSmallOrPooled(evalSize(requestSize));
-            toFreeTarget = extTarget;// when try failed, free requestBuffer.
+            // Release the replacement on copy failure, or the old storage after the swap.
+            toFreeTarget = extTarget;
 
             if (requestSize > 0) {
                 ByteBuffer targetBuf = extTarget.getTarget().duplicate();
@@ -289,7 +282,8 @@ final class PooledByteBuf extends AbstractByteBuf {
             try {
                 int copyLen = Math.min(this.writerIndex, this.target.capacity());
                 Buffer extTarget = allocateSmallOrPooled(evalSize(requestSize));
-                toFreeTarget = extTarget;// when try failed, free requestBuffer.
+                // Release the replacement on copy failure, or the old storage after the swap.
+                toFreeTarget = extTarget;
 
                 ByteBuffer targetBuf = extTarget.getTarget().duplicate();
                 ((java.nio.Buffer) targetBuf).clear();
@@ -403,6 +397,7 @@ final class PooledByteBuf extends AbstractByteBuf {
         if (arr != null) {
             return arr[this.heapOffset + idx];
         }
+
         return this.target.get(idx);
     }
 
@@ -416,6 +411,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             arr[this.heapOffset + idx] = n;
             return;
         }
+
         this.target.put(idx, n);
     }
 
@@ -429,6 +425,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
                 return UnsafeMemory.getInt16(arr, i, bigEndian);
             }
+
             if (bigEndian) {
                 return (short) ((arr[i] << 8) | (arr[i + 1] & 0xff));
             } else {
@@ -450,6 +447,7 @@ final class PooledByteBuf extends AbstractByteBuf {
                 UnsafeMemory.putInt16(arr, i, n, bigEndian);
                 return;
             }
+
             if (bigEndian) {
                 arr[i] = (byte) (n >> 8);
                 arr[i + 1] = (byte) n;
@@ -459,6 +457,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             }
             return;
         }
+
         Bits.encodeInt16(this, idx, n, bigEndian);
     }
 
@@ -472,6 +471,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
                 return UnsafeMemory.getInt32(arr, i, bigEndian);
             }
+
             if (bigEndian) {
                 return (arr[i] << 24) | ((arr[i + 1] & 0xff) << 16) | ((arr[i + 2] & 0xff) << 8) | (arr[i + 3] & 0xff);
             } else {
@@ -493,6 +493,7 @@ final class PooledByteBuf extends AbstractByteBuf {
                 UnsafeMemory.putInt32(arr, i, n, bigEndian);
                 return;
             }
+
             if (bigEndian) {
                 arr[i] = (byte) (n >> 24);
                 arr[i + 1] = (byte) (n >> 16);
@@ -506,6 +507,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             }
             return;
         }
+
         Bits.encodeInt32(this, idx, n, bigEndian);
     }
 
@@ -519,6 +521,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
                 return UnsafeMemory.getInt64(arr, i, bigEndian);
             }
+
             if (bigEndian) {
                 return ((long) arr[i] << 56) | ((long) (arr[i + 1] & 0xff) << 48) | ((long) (arr[i + 2] & 0xff) << 40) | ((long) (arr[i + 3] & 0xff) << 32) | ((long) (arr[i + 4] & 0xff) << 24) | ((long) (arr[i + 5] & 0xff) << 16) | ((long) (arr[i + 6] & 0xff) << 8) | ((long) (arr[i + 7] & 0xff));
             } else {
@@ -540,6 +543,7 @@ final class PooledByteBuf extends AbstractByteBuf {
                 UnsafeMemory.putInt64(arr, i, n, bigEndian);
                 return;
             }
+
             if (bigEndian) {
                 arr[i] = (byte) (n >> 56);
                 arr[i + 1] = (byte) (n >> 48);
@@ -561,6 +565,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             }
             return;
         }
+
         Bits.encodeInt64(this, idx, n, bigEndian);
     }
 
@@ -569,6 +574,7 @@ final class PooledByteBuf extends AbstractByteBuf {
         checkFree();
         ObjectUtils.checkPositiveOrZero(off, "off");
         ObjectUtils.checkPositiveOrZero(len, "len");
+
         int minLen = Math.min(len, this.markedWriterIndex - this.readerIndex);
         int idx = nextReadableN(minLen);
         byte[] arr = this.heapArray;
@@ -576,6 +582,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             System.arraycopy(arr, this.heapOffset + idx, dst, off, minLen);
             return minLen;
         }
+
         this.target.get(idx, dst, off, minLen);
         return minLen;
     }
@@ -584,6 +591,7 @@ final class PooledByteBuf extends AbstractByteBuf {
     public int writeBytes(byte[] src, int off, int len) {
         checkFree();
         ObjectUtils.checkPositiveOrZero(len, "len");
+
         int minLen = Math.min(len, this.getMaxCapacity() - (this.writerIndex - this.markedReaderIndex));
         int idx = nextWritableN(minLen);
         checkExtension(idx, minLen);
@@ -592,6 +600,7 @@ final class PooledByteBuf extends AbstractByteBuf {
             System.arraycopy(src, off, arr, this.heapOffset + idx, minLen);
             return minLen;
         }
+
         this.target.put(idx, src, off, minLen);
         return minLen;
     }
@@ -627,13 +636,13 @@ final class PooledByteBuf extends AbstractByteBuf {
         PooledByteBuf byteBuf = PooledByteBuf.RECYCLER.get();
         byteBuf.initBuffer(this.alloc, this.getMaxCapacity(), this.extensionSize, target, this.pool);
 
-        byteBuf.writerIndex = this.writerIndex;
-        byteBuf.markedWriterIndex = this.markedWriterIndex;
-        byteBuf.readerIndex = this.readerIndex;
-        byteBuf.markedReaderIndex = this.markedReaderIndex;
-        byteBuf.byteOrder = this.byteOrder;
-        byteBuf.bigEndian = this.bigEndian;
+        this.copyIndicesAndOrderTo(byteBuf);
         return byteBuf;
+    }
+
+    int matchingPrefix(ByteSet set, int offset, int length) {
+        checkFree();
+        return this.heapArray == null ? set.scanBuffer(this, offset, length) : set.matchingPrefix(this.heapArray, this.heapOffset + this.readerIndex + offset, length);
     }
 
     @Override
@@ -641,11 +650,13 @@ final class PooledByteBuf extends AbstractByteBuf {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int baseOffset = offsetReadable(offset, length);
         byte[] array = this.heapArray;
         if (array != null) {
             return ArraySliceByteBuf.newSlice(this, array, this.heapOffset + baseOffset, length);
         }
+
         return ArraySliceByteBuf.newSlice(this, baseOffset, length);
     }
 

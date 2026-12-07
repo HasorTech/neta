@@ -7,13 +7,8 @@
  */
 package net.hasor.neta.bytebuf;
 /**
- * Free-range descriptor used by the buddy allocator inside a
- * {@link PageChunkPool}.
- * <p>Each instance represents a contiguous <em>currently unallocated</em> page
- * range and participates in the doubly-linked free list for one tree level.
- * When a larger range is split, smaller {@code PageChunk} nodes are exposed;
- * when neighbouring buddies become free again, they can be merged back into a
- * larger free range.
+ * Descriptor for an aligned candidate range in a {@link PageChunkPool}.
+ * The pool scans the linked ranges of one size and checks their allocation bitmap.
  * <p>The page interval stored here is inclusive on both ends:
  * {@code [fromPage, toPage]}. The corresponding byte window therefore spans
  * from {@code fromPage * pageSize} through
@@ -28,22 +23,12 @@ class PageChunk implements PageRange {
     private final int           fromPage;
     private final int           toPage;
     private final PageChunkPool ownerPool;
-    PageChunk                   parent;
-    PageChunk                   prev;
-    PageChunk                   next;
+    PageChunk next;
 
-    public PageChunk(PageChunkPool ownerPool, int fromPage, int toPage, PageChunk prev, PageChunk parent) {
+    PageChunk(PageChunkPool ownerPool, int fromPage, int toPage) {
         this.ownerPool = ownerPool;
         this.fromPage = fromPage;
         this.toPage = toPage;
-
-        this.parent = parent;
-        if (prev != null) {
-            this.prev = prev;
-            this.prev.next = this;
-        } else {
-            this.prev = null;
-        }
     }
 
     @Override

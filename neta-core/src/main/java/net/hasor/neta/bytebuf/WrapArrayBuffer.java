@@ -50,8 +50,6 @@ final class WrapArrayBuffer extends AbstractByteBuf {
         return this.target;
     }
 
-    // ------------------------------------------------------------------------
-
     void initBuffer(byte[] initData, boolean asWrite) {
         super.initByteBuf(null, initData.length);
         this.target = initData;
@@ -193,8 +191,16 @@ final class WrapArrayBuffer extends AbstractByteBuf {
         if (len <= 0 || offset < 0 || offset > this.readableBytes() - len) {
             return super.getString(offset, len, charset);
         }
+
         checkFree();
         return ByteBufUtils.decodeString(this.target, this.readerIndex + offset, len, charset);
+    }
+
+    @Override
+    public long getInt64(int offset) {
+        int index = this.offsetReadable(offset, Long.BYTES);
+        this.checkFree();
+        return UnsafeMemory.getInt64(this.target, index, this.bigEndian);
     }
 
     @Override
@@ -219,12 +225,7 @@ final class WrapArrayBuffer extends AbstractByteBuf {
         WrapArrayBuffer byteBuf = WrapArrayBuffer.RECYCLER.get();
         byteBuf.initBuffer(copyArray, true);
 
-        byteBuf.writerIndex = this.writerIndex;
-        byteBuf.markedWriterIndex = this.markedWriterIndex;
-        byteBuf.readerIndex = this.readerIndex;
-        byteBuf.markedReaderIndex = this.markedReaderIndex;
-        byteBuf.byteOrder = this.byteOrder;
-        byteBuf.bigEndian = this.bigEndian;
+        this.copyIndicesAndOrderTo(byteBuf);
         return byteBuf;
     }
 
@@ -233,6 +234,8 @@ final class WrapArrayBuffer extends AbstractByteBuf {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
+        // The slice holds the supplied array even after the wrapper is recycled.
         int baseOffset = offsetReadable(offset, length);
         return ArraySliceByteBuf.newSlice(null, this.target, baseOffset, length);
     }

@@ -54,11 +54,13 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
         this.markedWriterIndex = 0;
         this.readerIndex = 0;
         this.writerIndex = 0;
+
         this.resetRefCnt();
         this.freed = false;
         this.leak = LeakDetectorHolder.leakDetector.open(this);
         this.byteOrder = ByteOrder.BIG_ENDIAN;
         this.bigEndian = true;
+
         this.metric = null;
         this.metricDirect = false;
         this.metricCapacity = 0;
@@ -150,11 +152,11 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
     protected final void deallocate() {
         this.freed = true;
         closeLeak();
-        try {
-            this._free();
-        } finally {
-            this.releaseMetricTracking();
-        }
+
+        // _free() may publish this instance to its pool for immediate reuse by another thread.
+        // Finish this allocation's accounting before that thread installs its own metric state.
+        this.releaseMetricTracking();
+        this._free();
     }
 
     @Override
@@ -197,11 +199,22 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
 
     protected abstract void _free();
 
+    // Full storage copies preserve pending reads and writes as well as the published positions.
+    final void copyIndicesAndOrderTo(AbstractByteBuf copy) {
+        copy.writerIndex = this.writerIndex;
+        copy.markedWriterIndex = this.markedWriterIndex;
+        copy.readerIndex = this.readerIndex;
+        copy.markedReaderIndex = this.markedReaderIndex;
+        copy.byteOrder = this.byteOrder;
+        copy.bigEndian = this.bigEndian;
+    }
+
     @Override
     public ByteBuf copy(int offset, int length) {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int baseOffset = offsetReadable(offset, length);
         byte[] copy = new byte[length];
         this._getBytes(baseOffset, copy, 0, length);
@@ -213,6 +226,7 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int baseOffset = offsetReadable(offset, length);
         return ArraySliceByteBuf.newSlice(this, baseOffset, length);
     }
@@ -249,6 +263,7 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
         if (writableBytes > this.maxCapacity - (ori - this.markedReaderIndex)) {
             throw new BufferOverflowException();
         }
+
         this.writerIndex = ori + writableBytes;
         return ori;
     }
@@ -268,6 +283,7 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
         if (n > this.maxCapacity - (ori - this.markedReaderIndex)) {
             throw new BufferOverflowException();
         }
+
         this.writerIndex = ori + n;
         return ori;
     }
@@ -280,6 +296,7 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
         if ((ri + n) > this.markedWriterIndex) {
             throw new IndexOutOfBoundsException("read out of range. length: " + n + " (expected: 0 ~ " + (this.markedWriterIndex - ri) + ")");
         }
+
         this.readerIndex = ri + n;
         return ri;
     }
@@ -717,7 +734,7 @@ public abstract class AbstractByteBuf extends AbstractReferenceHolder implements
 
     protected abstract String getSimpleName();
 
-    private static class LeakDetectorHolder {
-        static final ResourceLeakDetector<ByteBuf> leakDetector = new ResourceLeakDetector<>(ByteBuf.class);
+    private static final class LeakDetectorHolder {
+        private static final ResourceLeakDetector<ByteBuf> leakDetector = new ResourceLeakDetector<>(ByteBuf.class);
     }
 }

@@ -16,6 +16,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import net.hasor.cobble.StringUtils;
 
 /**
  * Mutable byte buffer abstraction used throughout Neta codecs and transports.
@@ -39,40 +40,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
     int                 DEFAULT_EXPECT_SCAN_SIZE = 8192;
     ThreadLocal<byte[]> EXPECT_SCAN_BUF          = ThreadLocal.withInitial(() -> new byte[DEFAULT_EXPECT_SCAN_SIZE]);
 
-    ByteBuf EMPTY = new ByteBufProxy(ByteBuf.wrap(new byte[0])) {
-        @Override
-        public void free() {
-        }
-
-        @Override
-        public void close() {
-        }
-
-        @Override
-        public ByteBuf retain() {
-            return this;
-        }
-
-        @Override
-        public ByteBuf retain(int increment) {
-            return this;
-        }
-
-        @Override
-        public boolean release() {
-            return false;
-        }
-
-        @Override
-        public boolean release(int decrement) {
-            return false;
-        }
-
-        @Override
-        public ByteBuf asReadOnly() {
-            return this;
-        }
-    };
+    ByteBuf EMPTY = new EmptyByteBuf();
 
     /** Wraps a byte array as a ByteBuf. */
     static ByteBuf wrap(byte[] bytes) {
@@ -304,7 +272,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
      * Encodes a string with the given charset and writes the bytes.
      */
     default int writeString(String string, Charset charset) {
-        if (string != null && !string.equals("")) {
+        if (StringUtils.isNotEmpty(string)) {
             byte[] bytes = string.getBytes(charset);
             writeBytes(bytes);
             return bytes.length;
@@ -360,7 +328,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
      * Encodes a string with the given charset and overwrites bytes at the offset.
      */
     default int setString(int offset, String string, Charset charset) {
-        if (string != null && !string.equals("")) {
+        if (StringUtils.isNotEmpty(string)) {
             byte[] bytes = string.getBytes(charset);
             setBytes(offset, bytes);
             return bytes.length;
@@ -562,10 +530,12 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
                 break;
             }
 
+            // A match can start in this window and end in the next.
             carryLength = Math.min(expectedLength - 1, totalLength);
             System.arraycopy(scratch, totalLength - carryLength, scratch, 0, carryLength);
             scanned += copyLength;
         }
+
         return -1;
     }
 
@@ -580,6 +550,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
         if (lineFeedIndex < 0) {
             return -1;
         }
+
         return lineFeedIndex > 0 && this.getUInt8(lineFeedIndex - 1) == '\r' ? lineFeedIndex - 1 : lineFeedIndex;
     }
 
@@ -655,6 +626,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
 
         byte[] scratch = expectScratch(DEFAULT_EXPECT_SCAN_SIZE);
         int scanned = 0;
+
         while (scanned < scanLength) {
             int copyLength = Math.min(scanLength - scanned, scratch.length);
             this.getBytes(scanned, scratch, 0, copyLength);
@@ -665,6 +637,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
             }
             scanned += copyLength;
         }
+
         return -1;
     }
 
@@ -673,14 +646,14 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
      */
     default String readExpect(String expect, Charset charset) {
         byte[] expected = expect.getBytes(charset);
-        int readLen;
-        if ((readLen = this.expect(expected)) >= 0) {
-            String str = readString(readLen, charset);
-            this.skipReadableBytes(expected.length);
-            return str;
-        } else {
+        int readLen = this.expect(expected);
+        if (readLen < 0) {
             return null;
         }
+
+        String str = readString(readLen, charset);
+        this.skipReadableBytes(expected.length);
+        return str;
     }
 
     /** Reads from the current position until the first expected byte sequence is reached. */
@@ -749,10 +722,12 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
                 break;
             }
 
+            // A match can start in this window and end in the next.
             carryLength = Math.min(expectedLength - 1, totalLength);
             System.arraycopy(scratch, totalLength - carryLength, scratch, 0, carryLength);
             scanned += copyLength;
         }
+
         return lastMatch;
     }
 
@@ -776,6 +751,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
         byte[] scratch = expectScratch(DEFAULT_EXPECT_SCAN_SIZE);
         int scanned = 0;
         int lastMatch = -1;
+
         while (scanned < scanLength) {
             int copyLength = Math.min(scanLength - scanned, scratch.length);
             this.getBytes(scanned, scratch, 0, copyLength);
@@ -786,6 +762,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
             }
             scanned += copyLength;
         }
+
         return lastMatch;
     }
 
@@ -793,15 +770,15 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
      * Reads from the current position until the last expected string is reached.
      */
     default String readExpectLast(String expect, Charset charset) {
-        int readLen = -1;
         byte[] expected = expect.getBytes(charset);
-        if ((readLen = this.expectLast(expected)) >= 0) {
-            String str = readString(readLen, charset);
-            this.skipReadableBytes(expected.length);
-            return str;
-        } else {
+        int readLen = this.expectLast(expected);
+        if (readLen < 0) {
             return null;
         }
+
+        String str = readString(readLen, charset);
+        this.skipReadableBytes(expected.length);
+        return str;
     }
 
     /** Reads from the current position until the last expected byte sequence is reached. */
@@ -833,6 +810,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
         int expectedLength = expected.length;
         int limit = sourceLength - expectedLength;
         byte first = expected[0];
+
         for (int i = 0; i <= limit; i++) {
             if (source[i] != first) {
                 continue;
@@ -849,6 +827,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
                 return i;
             }
         }
+
         return -1;
     }
 
@@ -856,6 +835,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
         int expectedLength = expected.length;
         int limit = sourceLength - expectedLength;
         byte first = expected[0];
+
         for (int i = limit; i >= 0; i--) {
             if (source[i] != first) {
                 continue;
@@ -872,6 +852,7 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
                 return i;
             }
         }
+
         return -1;
     }
 

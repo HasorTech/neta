@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileChannel.MapMode;
+
 /**
  * {@link SwapSegment} implementation backed by a {@link MappedByteBuffer} (memory-mapped file).
  * <p>The entire {@code segmentSize} region is pre-mapped into <em>native (off-heap)</em> memory
@@ -45,11 +46,20 @@ final class SwapSegmentByDirect implements SwapSegment {
 
     SwapSegmentByDirect(File file, int segmentSize) throws IOException {
         this.raf = new RandomAccessFile(file, "rw");
-        this.channel = this.raf.getChannel();
-        // Pre-extend the file so that the mmap can cover the full segment region.
-        // Without this, channel.map() will throw IOException on most OS.
-        this.raf.setLength(segmentSize);
-        this.mmap = this.channel.map(MapMode.READ_WRITE, 0, segmentSize);
+        try {
+            this.channel = this.raf.getChannel();
+
+            // Reserve the full segment before mapping it.
+            this.raf.setLength(segmentSize);
+            this.mmap = this.channel.map(MapMode.READ_WRITE, 0, segmentSize);
+        } catch (IOException | RuntimeException | Error failure) {
+            try {
+                this.raf.close();
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     @Override
@@ -78,13 +88,15 @@ final class SwapSegmentByDirect implements SwapSegment {
 
     @Override
     public int readFully(long physPos, ByteBuffer dst, int len) {
-        // Slice mmap to [physPos, physPos+len) so dst.put(view) transfers exactly len bytes.
+        // Bound both buffers to the requested range for the duration of the transfer.
         this.mmap.position((int) physPos);
         this.mmap.limit((int) physPos + len);
         int origLim = dst.limit();
         dst.limit(dst.position() + len);
-        dst.put(this.mmap);                  // both positions advance by len
-        this.mmap.limit(this.mmap.capacity()); // restore mmap limit
+
+        dst.put(this.mmap);
+
+        this.mmap.limit(this.mmap.capacity());
         dst.limit(origLim);
         return len;
     }

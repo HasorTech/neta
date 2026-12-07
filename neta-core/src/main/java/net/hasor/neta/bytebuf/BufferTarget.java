@@ -28,16 +28,13 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  * @see PooledByteBuf
  */
 class BufferTarget implements Buffer {
-    static final RecycleObjectPool<BufferTarget> RECYCLER = new RecycleObjectPool<>(//
+    private static final RecycleObjectPool<BufferTarget> RECYCLER = new RecycleObjectPool<>(//
             BufferTarget::new, BufferTarget::resetState, BufferTarget::onRecycle);
-    private      Buffer                          memory;
-    private      PageChunkSplit                  pages;
-    private      int                             pageSize;
+    private              Buffer                          memory;
+    private              PageChunkSplit                  pages;
 
-    // ------------------------------------------------------------------------
     private boolean readOnly;
     private int     offset;
-    private int     limit;
     private int     capacity;
 
     private BufferTarget() {
@@ -46,10 +43,8 @@ class BufferTarget implements Buffer {
     private void resetState() {
         this.memory = null;
         this.pages = null;
-        this.pageSize = 0;
         this.readOnly = false;
         this.offset = 0;
-        this.limit = 0;
         this.capacity = 0;
     }
 
@@ -60,25 +55,18 @@ class BufferTarget implements Buffer {
         this.resetState();
     }
 
-    void initBuffer(int pageSize, PageChunkSplit pages, Buffer memory) {
-        this.memory = memory;
-        this.pages = pages;
-        this.pageSize = pageSize;
-        this.readOnly = false;
-
-        this.offset = pageSize * pages.getFromPage();
-        this.limit = pageSize * (pages.getToPage() + 1) - 1;
-        this.capacity = this.limit - this.offset + 1;
+    static BufferTarget forPages(PageChunkSplit pages, Buffer memory) {
+        return newView(pages, memory, pages.getPageSize() * pages.getFromPage(), pages.capacity());
     }
 
-    void initBuffer(int pageSize, PageChunkSplit pages, Buffer memory, int offset, int limit, int capacity) {
-        this.memory = memory;
-        this.pages = pages;
-        this.pageSize = pageSize;
-        this.readOnly = false;
-        this.offset = offset;
-        this.limit = limit;
-        this.capacity = capacity;
+    private static BufferTarget newView(PageChunkSplit pages, Buffer memory, int offset, int capacity) {
+        BufferTarget view = RECYCLER.get();
+        view.memory = memory;
+        view.pages = pages;
+        view.readOnly = false;
+        view.offset = offset;
+        view.capacity = capacity;
+        return view;
     }
 
     @Override
@@ -129,6 +117,7 @@ class BufferTarget implements Buffer {
         if (!this.pages.isAvailable()) {
             throw new IllegalStateException("buffer is not Available.");
         }
+
         this.readOnly = true;
         return this;
     }
@@ -165,25 +154,21 @@ class BufferTarget implements Buffer {
         int newOffset = this.offset + splitOffset;
         int newCapacity = splitOffset + 1;
 
-        // try physical split optimization
+        // Page-aligned heads can return their pages independently of the tail.
         PageChunkSplit headPages = null;
         int absoluteSplitEnd = newOffset + 1;
-        if (absoluteSplitEnd % this.pageSize == 0) {
-            int pagesForHead = (absoluteSplitEnd / this.pageSize) - this.pages.getFromPage();
-            // Try to split logic
+        int pageSize = this.pages.getPageSize();
+        if (absoluteSplitEnd % pageSize == 0) {
+            int pagesForHead = (absoluteSplitEnd / pageSize) - this.pages.getFromPage();
             headPages = this.pages.split(pagesForHead);
         }
 
         if (headPages == null) {
-            // Fallback to shared view
+            // A split within a page keeps a shared claim on the original page range.
             headPages = this.pages.duplicate();
         }
 
-        // build new Buffer
-        BufferTarget splitBuffer = BufferTarget.RECYCLER.get();
-        splitBuffer.initBuffer(this.pageSize, headPages, this.memory, this.offset, newOffset, newCapacity);
-
-        // update self
+        BufferTarget splitBuffer = newView(headPages, this.memory, this.offset, newCapacity);
         this.offset = newOffset + 1;
         this.capacity = this.capacity - newCapacity;
 

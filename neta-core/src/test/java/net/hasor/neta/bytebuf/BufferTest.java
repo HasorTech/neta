@@ -7,7 +7,8 @@
  */
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
-import org.junit.Test;
+import net.hasor.cobble.StringUtils;
+import org.junit.jupiter.api.Test;
 
 public class BufferTest {
     @Test
@@ -16,12 +17,12 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
 
         PageChunkSplit pageList1 = allocator.requestPages(4);
-        BufferTarget buffer1 = (BufferTarget) pool.requestBuffer(pageList1);
+        BufferTarget buffer1 = pool.requestBuffer(pageList1);
         assert pageList1.capacity() == 4;
         assert buffer1.capacity() == 4;
 
         PageChunkSplit pageList2 = allocator.requestPages(8);
-        BufferTarget buffer2 = (BufferTarget) pool.requestBuffer(pageList2);
+        BufferTarget buffer2 = pool.requestBuffer(pageList2);
         assert pageList2.capacity() == 8;
         assert buffer2.capacity() == 8;
     }
@@ -34,8 +35,8 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(c -> ByteBuffer.wrap(bytes));
         PageChunkSplit pageList1 = allocator.requestPages(4);
         PageChunkSplit pageList2 = allocator.requestPages(4);
-        BufferTarget buffer1 = (BufferTarget) pool.requestBuffer(pageList1);
-        BufferTarget buffer2 = (BufferTarget) pool.requestBuffer(pageList2);
+        BufferTarget buffer1 = pool.requestBuffer(pageList1);
+        BufferTarget buffer2 = pool.requestBuffer(pageList2);
 
         buffer1.put(0, (byte) 1);
         assert buffer1.get(0) == 1;
@@ -57,13 +58,13 @@ public class BufferTest {
             buffer1.put(4, (byte) 5);
             assert false;
         } catch (IndexOutOfBoundsException e) {
-            assert e.getMessage().equals("Buffer index out of range, expect 0 ~ 3, encounter 4");
+            assert StringUtils.equals(e.getMessage(), "Buffer index out of range, expect 0 ~ 3, encounter 4");
         }
         try {
             buffer1.get(4);
             assert false;
         } catch (IndexOutOfBoundsException e) {
-            assert e.getMessage().equals("Buffer index out of range, expect 0 ~ 3, encounter 4");
+            assert StringUtils.equals(e.getMessage(), "Buffer index out of range, expect 0 ~ 3, encounter 4");
         }
 
         //
@@ -89,13 +90,13 @@ public class BufferTest {
             buffer2.put(4, (byte) 14);
             assert false;
         } catch (IndexOutOfBoundsException e) {
-            assert e.getMessage().equals("Buffer index out of range, expect 0 ~ 3, encounter 4");
+            assert StringUtils.equals(e.getMessage(), "Buffer index out of range, expect 0 ~ 3, encounter 4");
         }
         try {
             buffer2.get(4);
             assert false;
         } catch (IndexOutOfBoundsException e) {
-            assert e.getMessage().equals("Buffer index out of range, expect 0 ~ 3, encounter 4");
+            assert StringUtils.equals(e.getMessage(), "Buffer index out of range, expect 0 ~ 3, encounter 4");
         }
     }
 
@@ -107,7 +108,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(c -> ByteBuffer.wrap(bytes));
 
         PageChunkSplit pageList = allocator.requestPages(8);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, 0, 8);
         assert bytes[0] == 1;
@@ -157,7 +158,7 @@ public class BufferTest {
 
         PageChunkSplit keep = allocator.requestPages(8);
         PageChunkSplit pageList = allocator.requestPages(8);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }, 0, 8);
         assert bytes[8] == 1;
@@ -204,20 +205,20 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
 
         PageChunkSplit pageList = allocator.requestPages(4);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         try {
             buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, 1, 8);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 4, encounter 8");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 4, encounter 8");
         }
 
         try {
             buffer.put(3, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, 1, 2);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 1, encounter 2");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 1, encounter 2");
         }
     }
 
@@ -226,7 +227,7 @@ public class BufferTest {
         BufferPool pool = new BufferPool(1);
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
         PageChunkSplit pageList = allocator.requestPages(16);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, 0, 16);
 
@@ -282,7 +283,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
         PageChunkSplit keep = allocator.requestPages(8);
         PageChunkSplit pageList = allocator.requestPages(16);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, 0, 16);
 
@@ -338,20 +339,20 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
 
         PageChunkSplit pageList = allocator.requestPages(4);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         try {
             buffer.get(0, new byte[8], 0, 8);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 4, encounter 8");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 4, encounter 8");
         }
 
         try {
             buffer.get(3, new byte[8], 1, 2);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 1, encounter 2");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 1, encounter 2");
         }
     }
 
@@ -363,7 +364,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(c -> ByteBuffer.wrap(bytes));
 
         PageChunkSplit pageList = allocator.requestPages(8);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         ByteBuffer wrap1 = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
         buffer.put(0, wrap1, 0, 8);
@@ -416,7 +417,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(c -> ByteBuffer.wrap(bytes));
         PageChunkSplit keep = allocator.requestPages(8);
         PageChunkSplit pageList = allocator.requestPages(8);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         ByteBuffer wrap1 = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
         buffer.put(0, wrap1, 0, 8);
@@ -467,7 +468,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
 
         PageChunkSplit pageList = allocator.requestPages(4);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         try {
             ByteBuffer wrap = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
@@ -475,7 +476,7 @@ public class BufferTest {
             buffer.put(0, wrap, 1, 8);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 4, encounter 8");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 4, encounter 8");
         }
 
         try {
@@ -484,7 +485,7 @@ public class BufferTest {
             buffer.put(3, wrap, 1, 2);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 1, encounter 2");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 1, encounter 2");
         }
     }
 
@@ -493,7 +494,7 @@ public class BufferTest {
         BufferPool pool = new BufferPool(1);
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
         PageChunkSplit pageList = allocator.requestPages(16);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, 0, 16);
 
@@ -549,7 +550,7 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
         PageChunkSplit keep = allocator.requestPages(8);
         PageChunkSplit pageList = allocator.requestPages(16);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         buffer.put(0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, 0, 16);
 
@@ -605,20 +606,20 @@ public class BufferTest {
         PageChunkPool allocator = pool.newAllocator(ByteBuffer::allocate);
 
         PageChunkSplit pageList = allocator.requestPages(4);
-        BufferTarget buffer = (BufferTarget) pool.requestBuffer(pageList);
+        BufferTarget buffer = pool.requestBuffer(pageList);
 
         try {
             buffer.get(0, new byte[8], 0, 8);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 4, encounter 8");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 4, encounter 8");
         }
 
         try {
             buffer.get(3, new byte[8], 1, 2);
             assert false;
         } catch (Exception e) {
-            assert e.getMessage().equals("Buffer length out of range, expect 0 ~ 1, encounter 2");
+            assert StringUtils.equals(e.getMessage(), "Buffer length out of range, expect 0 ~ 1, encounter 2");
         }
     }
 }

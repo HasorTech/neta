@@ -52,8 +52,6 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
     /** Cached effective write limit = Math.min(target.length, maxCapacity). */
     private int writeLimit;
 
-    // ------------------------------------------------------------------------
-
     private AutoArrayByteBuf() {
     }
 
@@ -108,6 +106,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
             byte[] oldTarget = this.target;
             int newSize = evalSize(requestSize);
             byte[] extension = SmallBufferCache.allocHeap(newSize);
+
             try {
                 System.arraycopy(oldTarget, 0, extension, 0, currentCap);
                 this.target = extension;
@@ -128,6 +127,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         byte[] oldTarget = this.target;
         int newSize = evalSize(requestSize);
         byte[] recycle = SmallBufferCache.allocHeap(newSize);
+
         try {
             System.arraycopy(oldTarget, this.markedReaderIndex, recycle, 0, requestSize);
 
@@ -218,10 +218,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         return dstLen;
     }
 
-    // ==========================================================================
-    // Optimized hot-path overrides: eliminate checkFree (AtomicInteger.get),
-    // ThreadLocal.get for TMP8, intermediate byte[] copy, and virtual dispatch.
-    // ==========================================================================
+    // Primitive reads and writes use the array directly after reserving their index range.
 
     @Override
     public byte readByte() {
@@ -237,6 +234,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
             this.target[idx] = n;
             return;
         }
+
         checkFree();
         idx = nextWritableN(1);
         checkExtension(idx, 1);
@@ -250,6 +248,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt16(this.target, idx, bigEndian);
         }
+
         byte[] t = this.target;
         if (bigEndian) {
             return (short) ((t[idx] << 8) | (t[idx + 1] & 0xff));
@@ -272,10 +271,12 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
                 t = this.target;
             }
         }
+
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             UnsafeMemory.putInt16(t, idx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx] = (byte) (n >> 8);
             t[idx + 1] = (byte) n;
@@ -292,6 +293,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt32(this.target, idx, bigEndian);
         }
+
         byte[] t = this.target;
         if (bigEndian) {
             return (t[idx] << 24) | ((t[idx + 1] & 0xff) << 16) | ((t[idx + 2] & 0xff) << 8) | (t[idx + 3] & 0xff);
@@ -305,6 +307,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (this.freed) {
             throw new IllegalStateException("has been released.");
         }
+
         int idx = this.writerIndex;
         byte[] t = this.target;
         if (idx + 4 <= this.writeLimit) {
@@ -316,10 +319,12 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
                 t = this.target;
             }
         }
+
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             UnsafeMemory.putInt32(t, idx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx] = (byte) (n >> 24);
             t[idx + 1] = (byte) (n >> 16);
@@ -347,10 +352,12 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
                 t = this.target;
             }
         }
+
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             UnsafeMemory.putUInt32(t, idx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx] = (byte) (n >> 24);
             t[idx + 1] = (byte) (n >> 16);
@@ -371,6 +378,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             return UnsafeMemory.getInt64(this.target, idx, bigEndian);
         }
+
         byte[] t = this.target;
         if (bigEndian) {
             return ((long) t[idx] << 56) | ((long) (t[idx + 1] & 0xff) << 48) | ((long) (t[idx + 2] & 0xff) << 40) | ((long) (t[idx + 3] & 0xff) << 32) | ((long) (t[idx + 4] & 0xff) << 24) | ((long) (t[idx + 5] & 0xff) << 16) | ((long) (t[idx + 6] & 0xff) << 8) | ((long) (t[idx + 7] & 0xff));
@@ -393,10 +401,12 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
                 t = this.target;
             }
         }
+
         if (UnsafeMemory.HAS_FAST_ARRAY_ACCESS) {
             UnsafeMemory.putInt64(t, idx, n, bigEndian);
             return;
         }
+
         if (bigEndian) {
             t[idx] = (byte) (n >> 56);
             t[idx + 1] = (byte) (n >> 48);
@@ -558,6 +568,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (len <= 0 || offset < 0 || offset > this.readableBytes() - len) {
             return super.getString(offset, len, charset);
         }
+
         checkFree();
         return ByteBufUtils.decodeString(this.target, this.readerIndex + offset, len, charset);
     }
@@ -584,12 +595,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         AutoArrayByteBuf byteBuf = AutoArrayByteBuf.RECYCLER.get();
         byteBuf.initBuffer(this.alloc, this.getMaxCapacity(), this.extensionSize, copyArray);
 
-        byteBuf.writerIndex = this.writerIndex;
-        byteBuf.markedWriterIndex = this.markedWriterIndex;
-        byteBuf.readerIndex = this.readerIndex;
-        byteBuf.markedReaderIndex = this.markedReaderIndex;
-        byteBuf.byteOrder = this.byteOrder;
-        byteBuf.bigEndian = this.bigEndian;
+        this.copyIndicesAndOrderTo(byteBuf);
         return byteBuf;
     }
 
@@ -598,6 +604,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int baseOffset = offsetReadable(offset, length);
         return ArraySliceByteBuf.newSlice(this, this.target, baseOffset, length);
     }

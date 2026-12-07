@@ -24,15 +24,15 @@ package net.hasor.neta.bytebuf;
  * @see PageChunkPool
  */
 interface PageRange {
-    /** The memory address used to mark memory blocks */
+    /** Identifies the backing chunk in its pool. */
     int getMemAddress();
 
-    /** The allocated start page */
+    /** First page in the range, inclusive. */
     int getFromPage();
 
-    /** The allocated eof page */
+    /** Last page in the range, inclusive. */
     int getToPage();
 
-    /** The pageSize of this buffer. */
+    /** Number of bytes per page. */
     int getPageSize();
 }

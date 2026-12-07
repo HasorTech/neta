@@ -9,6 +9,7 @@ package net.hasor.neta.bytebuf;
 import java.io.*;
 import java.nio.charset.Charset;
 import java.util.Objects;
+
 /**
  * Sequential {@link InputStream}/{@link DataInput} view over a {@link ByteBuf}.
  * <p>The stream reads from the buffer's current readable region and advances the
@@ -22,7 +23,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
     private final ByteBuf buffer;
     /** Releases the wrapped buffer when the stream is closed. */
     private final boolean releaseOnClose;
-    private boolean       closed;
+    private       boolean closed;
 
     /**
      * Creates a new stream which reads data from the specified {@code buffer}
@@ -59,7 +60,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         try {
             super.close();
         } finally {
-            // The Closable interface says "If the stream is already closed then invoking this method has no effect."
+            // An owning stream releases its buffer once, even when close is repeated.
             if (this.releaseOnClose && !this.closed) {
                 this.closed = true;
                 this.buffer.free();
@@ -99,9 +100,9 @@ public class ByteBufInputStream extends InputStream implements DataInput {
             return -1;
         }
 
-        int len = this.buffer.readByte() & 0xff;
+        int value = this.buffer.readByte() & 0xff;
         this.buffer.markReader();
-        return len;
+        return value;
     }
 
     /** Reads up to {@code len} bytes into the target array. */
@@ -137,6 +138,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 1) {
             throw new EOFException();
         }
+
         int res = this.read();
         this.buffer.markReader();
         return res != 0;
@@ -149,6 +151,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available == 0) {
             throw new EOFException();
         }
+
         byte res = this.buffer.readByte();
         this.buffer.markReader();
         return res;
@@ -160,6 +163,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 2) {
             throw new EOFException();
         }
+
         char res = (char) this.readShort();
         this.buffer.markReader();
         return res;
@@ -171,6 +175,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 8) {
             throw new EOFException();
         }
+
         double res = this.buffer.readFloat64();
         this.buffer.markReader();
         return res;
@@ -182,6 +187,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 4) {
             throw new EOFException();
         }
+
         float res = this.buffer.readFloat32();
         this.buffer.markReader();
         return res;
@@ -199,6 +205,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < len) {
             throw new EOFException();
         }
+
         this.buffer.readBytes(b, off, len);
         this.buffer.markReader();
     }
@@ -209,6 +216,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 4) {
             throw new EOFException();
         }
+
         int res = this.buffer.readInt32();
         this.buffer.markReader();
         return res;
@@ -235,6 +243,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 8) {
             throw new EOFException();
         }
+
         long res = this.buffer.readInt64();
         this.buffer.markReader();
         return res;
@@ -246,6 +255,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 2) {
             throw new EOFException();
         }
+
         short res = this.buffer.readInt16();
         this.buffer.markReader();
         return res;
@@ -256,6 +266,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 3) {
             throw new EOFException();
         }
+
         int res = this.buffer.readInt24();
         this.buffer.markReader();
         return res;
@@ -275,6 +286,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 1) {
             throw new EOFException();
         }
+
         int res = this.buffer.readUInt8();
         this.buffer.markReader();
         return res;
@@ -286,6 +298,7 @@ public class ByteBufInputStream extends InputStream implements DataInput {
         if (available() < 2) {
             throw new EOFException();
         }
+
         int res = this.buffer.readUInt16();
         this.buffer.markReader();
         return res;

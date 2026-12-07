@@ -6,14 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class AutoTypeSliceTest {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final ByteBufTestResources resources = new ByteBufTestResources();
+
     @Test
     public void testAutoArrayByteBufSliceType() {
         try {
-            ByteBuf buf = ByteBufAllocator.DEFAULT.heapBuffer();
+            ByteBuf buf = resources.own(ByteBufAllocator.DEFAULT.heapBuffer());
             if (!(buf instanceof AutoArrayByteBuf)) {
                 System.err.println("buf is not AutoArrayByteBuf: " + buf.getClass().getName());
                 return;
@@ -22,7 +24,7 @@ public class AutoTypeSliceTest {
             buf.writeBytes(new byte[] { 1, 2, 3, 4, 5 });
             buf.markWriter();
 
-            ByteBuf sliced = buf.sliceOff(2);
+            ByteBuf sliced = resources.own(buf.sliceOff(2));
 
             // sliceOff returns WrapByteBuffer (non-expandable snapshot), heap/direct follows source
             if (!(sliced instanceof WrapByteBuffer)) {
@@ -46,7 +48,7 @@ public class AutoTypeSliceTest {
     @Test
     public void testAutoByteBufferSliceType() {
         try {
-            ByteBuf buf = ByteBufAllocator.DEFAULT.directBuffer();
+            ByteBuf buf = resources.own(ByteBufAllocator.DEFAULT.directBuffer());
             if (!(buf instanceof AutoByteBuffer)) {
                 System.err.println("buf is not AutoByteBuffer: " + buf.getClass().getName());
                 return;
@@ -54,7 +56,7 @@ public class AutoTypeSliceTest {
 
             buf.writeBytes(new byte[] { 1, 2, 3, 4, 5 });
             buf.markWriter();
-            ByteBuf sliced = buf.sliceOff(2);
+            ByteBuf sliced = resources.own(buf.sliceOff(2));
 
             // sliceOff returns WrapByteBuffer (non-expandable snapshot), heap/direct follows source
             if (!(sliced instanceof WrapByteBuffer)) {

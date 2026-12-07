@@ -12,6 +12,8 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.SystemUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -33,7 +35,7 @@ import net.hasor.neta.channel.data.ProtoSndData;
  * <ul>
  *   <li>{@code neta.bytebuf.type} — {@code pooled} (default) or {@code unpooled}.</li>
  *   <li>{@code neta.bytebuf.mem} — {@code heap} (default) or {@code direct}.</li>
- *   <li>{@code neta.bytebuf.sliceSize} — growth-step size in bytes (default 1024).</li>
+ *   <li>{@code neta.bytebuf.sliceSize} — growth-step size in bytes (default 4096).</li>
  * </ul>
  * <p>{@link #CLEANER} is wired at class-load time to either
  * {@code BufferCleanerJava9} or {@code BufferCleanerJava6} depending on the
@@ -56,7 +58,6 @@ public class ByteBufUtils {
     static final         String           NEWLINE = SystemUtils.getSystemProperty("line.separator", "\n");
     private static final Logger           logger  = Logger.getLogger(ByteBufUtils.class);
 
-    // ensure DEFAULT
     static {
         if (SystemUtils.getJavaVersion() >= 9) {
             CLEANER = BufferCleanerJava9.isSupported() ? new BufferCleanerJava9() : null;
@@ -117,25 +118,25 @@ public class ByteBufUtils {
             }
         };
 
-        allocType = allocType.toLowerCase().trim();
-        memType = memType.toLowerCase().trim();
+        allocType = StringUtils.trim(allocType);
+        memType = StringUtils.trim(memType);
 
-        if ("unpooled".equals(allocType)) {
-            if ("heap".equals(memType)) {
+        if (StringUtils.equalsIgnoreCase("unpooled", allocType)) {
+            if (StringUtils.equalsIgnoreCase("heap", memType)) {
                 logger.debug("-Dneta.bytebuf.type: unpooled -Dneta.bytebuf.mem: heap");
                 DEFAULT_ALLOCATOR = UNPOOLED_HEAP_ALLOCATOR;
-            } else if ("direct".equals(memType)) {
+            } else if (StringUtils.equalsIgnoreCase("direct", memType)) {
                 logger.debug("-Dneta.bytebuf.type: unpooled -Dneta.bytebuf.mem: direct");
                 DEFAULT_ALLOCATOR = UNPOOLED_DIRECT_ALLOCATOR;
             } else {
                 logger.debug(String.format("-Dneta.bytebuf.type: unpooled -Dneta.bytebuf.mem: heap (unknown: %s)", memType));
                 DEFAULT_ALLOCATOR = UNPOOLED_HEAP_ALLOCATOR;
             }
-        } else if ("pooled".equals(allocType)) {
-            if ("heap".equals(memType)) {
+        } else if (StringUtils.equalsIgnoreCase("pooled", allocType)) {
+            if (StringUtils.equalsIgnoreCase("heap", memType)) {
                 logger.debug("-Dneta.bytebuf.type: pooled -Dneta.bytebuf.mem: heap");
                 DEFAULT_ALLOCATOR = POOLED_HEAP_ALLOCATOR;
-            } else if ("direct".equals(memType)) {
+            } else if (StringUtils.equalsIgnoreCase("direct", memType)) {
                 logger.debug("-Dneta.bytebuf.type: pooled -Dneta.bytebuf.mem: direct");
                 DEFAULT_ALLOCATOR = POOLED_DIRECT_ALLOCATOR;
             } else {
@@ -143,10 +144,10 @@ public class ByteBufUtils {
                 DEFAULT_ALLOCATOR = POOLED_HEAP_ALLOCATOR;
             }
         } else {
-            if ("heap".equals(memType)) {
+            if (StringUtils.equalsIgnoreCase("heap", memType)) {
                 logger.debug(String.format("-Dneta.bytebuf.type: pooled (unknown: %s) -Dneta.bytebuf.mem: heap", allocType));
                 DEFAULT_ALLOCATOR = UNPOOLED_HEAP_ALLOCATOR;
-            } else if ("direct".equals(memType)) {
+            } else if (StringUtils.equalsIgnoreCase("direct", memType)) {
                 logger.debug(String.format("-Dneta.bytebuf.type: pooled (unknown: %s) -Dneta.bytebuf.mem: direct", allocType));
                 DEFAULT_ALLOCATOR = UNPOOLED_DIRECT_ALLOCATOR;
             } else {
@@ -162,8 +163,48 @@ public class ByteBufUtils {
         if (effective == StandardCharsets.UTF_8 || effective == StandardCharsets.ISO_8859_1 || effective == StandardCharsets.US_ASCII || effective == StandardCharsets.UTF_16 || effective == StandardCharsets.UTF_16BE || effective == StandardCharsets.UTF_16LE) {
             return new String(array, offset, length, effective);
         }
+
         // A custom decoder must not receive the buffer's backing storage.
         return new String(Arrays.copyOfRange(array, offset, offset + length), effective);
+    }
+
+    /** Compares a readable region to text without moving the reader index. Only ASCII letters fold. */
+    public static boolean equalsAsciiIgnoreCase(ByteBuf source, int offset, CharSequence text) {
+        int length = text.length();
+        // Keep short-circuit reads for live text and ranges that may end at a mismatch.
+        // Use the string fast path only for a nonempty, readable source range.
+        if (text instanceof String string && length > 0 && offset >= 0 && offset <= source.readableBytes() - length) {
+            if (source instanceof ArraySliceByteBuf slice) {
+                return slice.equalsAsciiIgnoreCase(offset, string);
+            }
+            if (source instanceof WrapArrayBuffer wrapped) {
+                wrapped.checkFree();
+                return equalsAsciiIgnoreCase(wrapped.backingArray(), wrapped.readerIndex() + offset, string);
+            }
+        }
+        return matchesBufferText(source, offset, text, length);
+    }
+
+    static boolean matchesBufferText(ByteBuf source, int offset, CharSequence text, int length) {
+        for (int i = 0; i < length; i++) {
+            if (!sameAscii(source.getByte(offset + i) & 0xff, text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean equalsAsciiIgnoreCase(byte[] bytes, int offset, String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (!sameAscii(bytes[offset + i] & 0xff, text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameAscii(int a, int b) {
+        return a == b || ((a ^ b) == 32 && (a | 32) >= 'a' && (a | 32) <= 'z');
     }
 
     static int indexOf(byte[] array, int start, int end, byte expected) {
@@ -177,6 +218,7 @@ public class ByteBufUtils {
             if (matches != 0) {
                 return offset + (Long.numberOfTrailingZeros(matches) >>> 3);
             }
+
             offset += Long.BYTES;
         }
 
@@ -186,6 +228,7 @@ public class ByteBufUtils {
             }
             offset++;
         }
+
         return -1;
     }
 
@@ -195,11 +238,13 @@ public class ByteBufUtils {
         if (alloc != null) {
             return alloc;
         }
+
         alloc = UNPOOLED_HEAP_ALLOCATOR;
         if (alloc != null) {
             return alloc;
         }
-        // emergency: static init has not assigned any allocators yet
+
+        // ByteBufAllocator.DEFAULT can be requested while the allocator constants are initializing.
         return new BasicByteBufAllocator(false, 4096, 4096) {
             @Override
             public boolean isDirect() {
@@ -310,7 +355,7 @@ public class ByteBufUtils {
 
     /** Releases every non-null buffer in the list. */
     public static void releaseAll(List<ByteBuf> buffers) {
-        if (buffers == null || buffers.isEmpty()) {
+        if (CollectionUtils.isEmpty(buffers)) {
             return;
         }
         for (ByteBuf buffer : buffers) {
@@ -326,6 +371,7 @@ public class ByteBufUtils {
         for (ByteBuf peek : buffers) {
             readableBytes += peek.readableBytes();
         }
+
         return readableBytes;
     }
 
@@ -344,6 +390,7 @@ public class ByteBufUtils {
                 return true;
             }
         }
+
         return readableBytes >= readLength;
     }
 

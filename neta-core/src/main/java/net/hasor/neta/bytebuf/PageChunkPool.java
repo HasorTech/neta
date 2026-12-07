@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import net.hasor.cobble.ObjectUtils;
+
 /**
  * Buddy-tree allocator for one contiguous chunk of pages.
  * <p>A {@code PageChunkPool} owns {@code 2^treeHeight} pages and keeps two
@@ -19,13 +20,13 @@ import net.hasor.cobble.ObjectUtils;
  *     Bitmap of page usage. A set bit means the page is currently allocated.
  *     The bitmap is split into byte-sized regions guarded by individual locks.
  *  2. chunksHeads[level]
- *     Free lists for buddy ranges at each tree level.
+ *     Lists of aligned candidate ranges for each allocation size.
  *     level 0           = one range covering the whole chunk
  *     level treeHeight  = single-page ranges
  * </pre>
  * <p>Allocation chooses the smallest free range that can satisfy the request,
- * then marks the covered pages in the bitmap. Freeing does the reverse and may
- * merge buddies back into a larger free range.
+ * then marks the covered pages in the bitmap. Releasing adjacent ranges clears
+ * their bits, allowing a larger aligned range to be claimed on the next search.
  * <p>The {@code memAddress} stored by this class is a logical memory-block ID
  * used to find the actual {@link Buffer} in the owning {@link BufferPool}; it
  * is not a raw native pointer.
@@ -36,17 +37,15 @@ import net.hasor.cobble.ObjectUtils;
  * @see BufferArena
  */
 class PageChunkPool {
-    protected final byte[]        chunksMap;
-    private final int             memAddress;
-    private final int             pageSize;
-    private final int             pageCount;
-    private final int             capacity;
-    private final int             height;
-    private final PageChunk[]     chunksHeads;
-    private final ReentrantLock[] chunksLock;
-    //
-    private final AtomicInteger used;
-    //
+    protected final  byte[]                  chunksMap;
+    private final    int                     memAddress;
+    private final    int                     pageSize;
+    private final    int                     pageCount;
+    private final    int                     capacity;
+    private final    int                     height;
+    private final    PageChunk[]             chunksHeads;
+    private final    ReentrantLock[]         chunksLock;
+    private final    AtomicInteger           used; // -1 permanently retires an empty chunk
     private volatile Object                  owner;
     private volatile Consumer<PageChunkPool> notify;
 
@@ -54,9 +53,10 @@ class PageChunkPool {
         this.memAddress = memAddress;
         this.pageSize = pageSize;
         this.pageCount = (int) Math.pow(2, treeHeight);
-        this.height = treeHeight;
-        this.chunksHeads = initPageChunks(ObjectUtils.checkPositive(treeHeight, "tree Height"));
-        this.capacity = pageSize * (this.chunksHeads[0].getToPage() + 1);
+        this.height = ObjectUtils.checkPositive(treeHeight, "tree Height");
+
+        this.chunksHeads = initPageChunks();
+        this.capacity = pageSize * this.pageCount;
         this.chunksMap = new byte[Math.max(1, this.pageCount / 8)];
         this.chunksLock = new ReentrantLock[this.chunksMap.length];
         for (int i = 0; i < this.chunksLock.length; i++) {
@@ -80,7 +80,7 @@ class PageChunkPool {
         return 31 - Integer.numberOfLeadingZeros(value);
     }
 
-    protected static byte checkMask(int form, int to) {
+    private static byte checkMask(int form, int to) {
         byte m1 = (byte) (0b11111111 >>> to + 1);
         if (form > 0) {
             byte m2 = (byte) ((byte) 0b10000000 >>> (form - 1));
@@ -90,7 +90,7 @@ class PageChunkPool {
         }
     }
 
-    protected static byte useMask(int form, int to) {
+    private static byte useMask(int form, int to) {
         byte m1 = (byte) ((byte) 0b10000000 >> to);
         if (form > 0) {
             byte m2 = (byte) (0b11111111 >>> form);
@@ -114,14 +114,33 @@ class PageChunkPool {
 
     private void updateUsage(int addon) {
         this.used.addAndGet(addon);
+        this.notifyUsage();
+    }
 
+    private void notifyUsage() {
         if (this.notify != null) {
             this.notify.accept(this);
         }
     }
 
     public double getUsage() {
-        return ((double) this.used.get() / (double) this.pageCount) * 100;
+        return ((double) Math.max(0, this.used.get()) / (double) this.pageCount) * 100;
+    }
+
+    boolean tryRetire() {
+        return this.used.compareAndSet(0, -1);
+    }
+
+    private boolean reservePages(int count) {
+        for (; ; ) {
+            int current = this.used.get();
+            if (current < 0) {
+                return false;
+            }
+            if (this.used.compareAndSet(current, current + count)) {
+                return true;
+            }
+        }
     }
 
     /** The memory address used to mark memory blocks */
@@ -144,31 +163,22 @@ class PageChunkPool {
         return this.pageCount;
     }
 
-    private PageChunk[] initPageChunks(int treeHeight) {
-        int pageCount = (int) Math.pow(2, treeHeight);
-        PageChunk[] chunksHeads = new PageChunk[treeHeight + 1];
+    private PageChunk[] initPageChunks() {
+        PageChunk[] heads = new PageChunk[this.height + 1];
 
-        PageChunk parent = null;
-        for (int i = 0; i <= treeHeight; i++) {
-            int pageFrom = 0;
-            int pageTo = pageCount / (int) Math.pow(2, i);
-            int chunkList = pageCount / pageTo;
-
-            // first chunks
-            chunksHeads[i] = new PageChunk(this, pageFrom, pageTo - 1, null, parent);
-
-            // chunk links
-            PageChunk chunk = chunksHeads[i];
-            for (int j = 1; j < chunkList; j++) {
+        // Each level has its own list of equally sized, aligned candidate ranges.
+        for (int level = 0; level <= this.height; level++) {
+            int pages = this.pageCount / (int) Math.pow(2, level);
+            PageChunk chunk = new PageChunk(this, 0, pages - 1);
+            heads[level] = chunk;
+            for (int index = 1; index < this.pageCount / pages; index++) {
                 int from = chunk.getToPage() + 1;
-                int to = from + pageTo - 1;
-                chunk = new PageChunk(this, from, to, chunk, parent);
+                chunk.next = new PageChunk(this, from, from + pages - 1);
+                chunk = chunk.next;
             }
-
-            parent = chunksHeads[i];
         }
 
-        return chunksHeads;
+        return heads;
     }
 
     /** Requests memory allocation and returns null if allocation fails. */
@@ -176,8 +186,12 @@ class PageChunkPool {
         if (capacity > this.capacity) {
             throw new OutOfMemoryPoolException("OutOfMemoryPool " + capacity + " (expected: 0-" + this.capacity + ")");
         }
-        // n =  ?, 2 ^ (n-1) < reqCap < 2 ^ n <<< fmtSize
-        // depth = height - log2(n) / pageSize
+
+        if (this.used.get() < 0) {
+            return null;
+        }
+
+        // Pick the level whose page range fits the requested power-of-two allocation.
         int fmtSize = tableSizeFor(capacity, this.capacity) / pageSize;
         int usingHeight = this.height - (fmtSize == 0 ? 0 : log2(fmtSize));
 
@@ -192,10 +206,10 @@ class PageChunkPool {
                     try {
                         // Re-check after lock acquisition to prevent TOCTOU race condition.
                         if (isFree(look)) {
-                            this.used(look);
-                            PageChunkSplit chunk = PageChunkSplit.RECYCLER.get();
-                            chunk.initPageChunk(this, look.getFromPage(), look.getToPage(), new AtomicInteger(1));
-                            return chunk;
+                            if (!this.used(look)) {
+                                return null;
+                            }
+                            return PageChunkSplit.newAllocation(this, look.getFromPage(), look.getToPage());
                         }
                     } finally {
                         this.unLock(look);
@@ -204,6 +218,7 @@ class PageChunkPool {
             }
             look = look.next;
         }
+
         return null;
     }
 
@@ -227,16 +242,20 @@ class PageChunkPool {
                     return false;
                 }
             }
+
             return (this.chunksMap[formByte] & mask1) == 0 && (this.chunksMap[toByte] & mask2) == 0;
         }
     }
 
-    private void used(PageRange look) {
+    private boolean used(PageRange look) {
         int formByte = look.getFromPage() / 8;
         int formMask = look.getFromPage() % 8;
         int toByte = look.getToPage() / 8;
         int toMask = look.getToPage() % 8;
         int pageCnt = look.getToPage() - look.getFromPage() + 1;
+        if (!this.reservePages(pageCnt)) {
+            return false;
+        }
 
         if (formByte == toByte) {
             byte mask = useMask(formMask, toMask);
@@ -252,7 +271,8 @@ class PageChunkPool {
             this.chunksMap[toByte] = (byte) (this.chunksMap[toByte] | mask2);
         }
 
-        this.updateUsage(pageCnt);
+        this.notifyUsage();
+        return true;
     }
 
     void free(PageRange chunk) {
@@ -291,6 +311,7 @@ class PageChunkPool {
 
         boolean isFailed = false;
         int getLock = -1;
+
         for (int i = formByte; i <= toByte; i++) {
             boolean locked;
             if (tryLock) {
@@ -321,6 +342,7 @@ class PageChunkPool {
     private void unLock(PageRange look) {
         int formByte = look.getFromPage() / 8;
         int toByte = look.getToPage() / 8;
+
         for (int i = formByte; i <= toByte; i++) {
             this.chunksLock[i].unlock();
         }

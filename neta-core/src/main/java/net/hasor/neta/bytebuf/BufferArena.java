@@ -70,9 +70,7 @@ class BufferArena {
             return null;
         }
 
-        // Use per-iteration next() instead of scan() to avoid readLock-writeLock self-deadlock:
-        // requestPages() can trigger triggerUsage() -> bufferRing.remove() which needs writeLock,
-        // but scan() holds the readLock for the entire iteration, causing self-deadlock.
+        // Allocation can move a chunk between arenas, so release the ring lock before requesting pages.
         for (int i = 0; i < cnt; i++) {
             PageChunkPool chunkPool = this.bufferRing.next();
             if (chunkPool == null) {
@@ -85,21 +83,24 @@ class BufferArena {
             }
 
             try {
-                Buffer memory = this.bufferPool.getMemory(pages.getMemAddress());
-                BufferTarget buffer = BufferTarget.RECYCLER.get();
-                buffer.initBuffer(this.bufferPool.getMemPageSize(), pages, memory);
-                return buffer;
+                return this.bufferPool.requestBuffer(pages);
             } catch (Exception e) {
-                pages.free(); // Prevent buddy allocator page leak
-                continue;
+                // A failed view still owns the reserved page range.
+                pages.free();
             }
         }
 
-        // from next BufferArena to request.
         return null;
     }
 
-    // this method for BufferPool.
+    BufferTarget allocateNewChunk(int capacity, BufferAllocator alloc) {
+        PageChunkPool pool = this.bufferPool.newAllocator(alloc);
+        // Reserve the first allocation before the arena can observe and retire an empty chunk.
+        PageChunkSplit pages = pool.requestPages(capacity);
+        this.lockOffer(pool);
+        return this.bufferPool.requestBuffer(pages);
+    }
+
     public void lockOffer(PageChunkPool pool) {
         try {
             this.shareLock.lock();
@@ -112,9 +113,7 @@ class BufferArena {
     private void normalOffer(PageChunkPool pool) {
         pool.setOwner(this);
         pool.setNotify(cbPool -> {
-            // When checkUsage returns 0, it means no movement is needed, normally we return directly.
-            // But if it is in the qInit area (this.prev == null) and usage is close to 0, we need to pass through to triggerUsage to execute the free logic.
-            // Only qInit is eligible to execute the "return to operating system" operation.
+            // The initial arena also retires idle chunks whose usage did not cross a threshold.
             if (checkUsage(cbPool) == 0 && (this.prev != null || cbPool.getUsage() > 0.000001d)) {
                 return;
             }
@@ -139,9 +138,8 @@ class BufferArena {
             if (this.prev == null && pool.getUsage() <= 0.000001d) {
                 // Keep at least one chunk in qInit as warm cache to avoid
                 // costly re-allocation on rapid alloc+free cycles.
-                if (this.bufferRing.size() > 1) {
+                if (this.bufferRing.size() > 1 && this.bufferPool.freeAllocator(pool)) {
                     this.bufferRing.remove(pool);
-                    this.bufferPool.freeAllocator(pool);
                 }
             }
             return;
@@ -175,6 +173,7 @@ class BufferArena {
             PageChunkPool chunkPool = this.bufferRing.find(i);
             buf.append(chunkPool);
         }
+
         return buf.toString();
     }
 }

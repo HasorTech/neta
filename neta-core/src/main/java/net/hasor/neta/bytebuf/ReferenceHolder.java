@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
+
 /**
  * Contract for objects whose lifetime is managed through explicit reference
  * counting.

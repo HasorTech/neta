@@ -6,7 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-import org.junit.Test;
+import net.hasor.cobble.StringUtils;
+import org.junit.jupiter.api.Test;
 
 /**
  * Edge case tests for BufferRing: null handling, remove non-existent,
@@ -24,7 +25,7 @@ public class RingBufferEdgeCaseTest {
         ring.add("a");
         ring.remove(null);
         assert ring.size() == 1;
-        assert ring.next().equals("a");
+        assert StringUtils.equals(ring.next(), "a");
     }
 
     @Test
@@ -52,7 +53,7 @@ public class RingBufferEdgeCaseTest {
         BufferRing<String> ring = new BufferRing<>();
         ring.add("x");
         assert ring.size() == 1;
-        assert ring.find(0).equals("x");
+        assert StringUtils.equals(ring.find(0), "x");
 
         ring.remove("x");
         assert ring.size() == 0;
@@ -67,8 +68,8 @@ public class RingBufferEdgeCaseTest {
         ring.add("b");
         ring.remove("a");
         assert ring.size() == 1;
-        assert ring.next().equals("b");
-        assert ring.next().equals("b");
+        assert StringUtils.equals(ring.next(), "b");
+        assert StringUtils.equals(ring.next(), "b");
     }
 
     @Test
@@ -78,8 +79,8 @@ public class RingBufferEdgeCaseTest {
         ring.add("b");
         ring.remove("b");
         assert ring.size() == 1;
-        assert ring.next().equals("a");
-        assert ring.next().equals("a");
+        assert StringUtils.equals(ring.next(), "a");
+        assert StringUtils.equals(ring.next(), "a");
     }
 
     // ========================================================================
@@ -114,7 +115,7 @@ public class RingBufferEdgeCaseTest {
     public void find_skipZero_returnsCurrent() {
         BufferRing<String> ring = new BufferRing<>();
         ring.add("a");
-        assert ring.find(0).equals("a");
+        assert StringUtils.equals(ring.find(0), "a");
     }
 
     // ========================================================================
@@ -133,7 +134,7 @@ public class RingBufferEdgeCaseTest {
         String third = ring.next();
         String fourth = ring.next(); // should wrap around
 
-        assert fourth.equals(first);
+        assert StringUtils.equals(fourth, first);
     }
 
     @Test
@@ -165,7 +166,7 @@ public class RingBufferEdgeCaseTest {
 
         ring.add("c");
         assert ring.size() == 1;
-        assert ring.next().equals("c");
+        assert StringUtils.equals(ring.next(), "c");
     }
 
     @Test
@@ -182,9 +183,9 @@ public class RingBufferEdgeCaseTest {
         // remaining: 3, 4
         String n1 = ring.next();
         String n2 = ring.next();
-        assert (n1.equals("3") || n1.equals("4"));
-        assert (n2.equals("3") || n2.equals("4"));
-        assert !n1.equals(n2);
+        assert (StringUtils.equals(n1, "3") || StringUtils.equals(n1, "4"));
+        assert (StringUtils.equals(n2, "3") || StringUtils.equals(n2, "4"));
+        assert !StringUtils.equals(n1, n2);
     }
 
     // ========================================================================
@@ -251,7 +252,7 @@ public class RingBufferEdgeCaseTest {
 
         ring.remove("hello"); // different instance, same value
         assert ring.size() == 1;
-        assert ring.next().equals("world");
+        assert StringUtils.equals(ring.next(), "world");
     }
 
     // ========================================================================

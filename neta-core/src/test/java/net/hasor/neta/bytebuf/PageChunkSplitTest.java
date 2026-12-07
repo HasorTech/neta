@@ -6,7 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for PageChunkSplit: split, duplicate, free, and lifecycle edge cases.

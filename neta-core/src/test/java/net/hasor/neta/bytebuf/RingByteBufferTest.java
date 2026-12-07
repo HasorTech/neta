@@ -6,20 +6,20 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.NoSuchAlgorithmException;
-
-import org.junit.Test;
-
+import java.util.Arrays;
 import net.hasor.cobble.RandomUtils;
-import net.hasor.cobble.codec.MD5;
+import net.hasor.cobble.StringUtils;
+import org.junit.jupiter.api.Test;
 
 public class RingByteBufferTest {
-    public static ByteBuf defaultWrap(byte[] data) {
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final ByteBufTestResources resources = new ByteBufTestResources();
+
+    private static ByteBuf defaultWrap(byte[] data) {
         ByteBuf data2 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
         data2.writeBytes(data);
         data2.markWriter();
@@ -28,7 +28,7 @@ public class RingByteBufferTest {
 
     @Test
     public void basicTest01() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(111);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(111));
         assert byteBuf.capacity() == 128; // 111 rounds up to next power-of-2
         assert byteBuf.isDirect();
         assert byteBuf.toString().startsWith("RingByteBuffer[rMark=");
@@ -36,7 +36,7 @@ public class RingByteBufferTest {
 
     @Test
     public void basicTest02() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
         byteBuf.markWriter();
 
@@ -53,13 +53,13 @@ public class RingByteBufferTest {
     @Test
     public void basicTest03() {
         byte[] cacheData = RandomUtils.nextBytes(8192);
-        ByteBuf srcBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(1024);
+        ByteBuf srcBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(1024));
         assert srcBuf.writeBytes(cacheData) == 1024;
     }
 
     @Test
     public void basicTest04() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         ByteBuffer data = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4 });
         data.flip();
 
@@ -75,7 +75,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeByte_1_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
 
         byteBuf.writeByte((byte) 1);
         byteBuf.writeByte((byte) 2);
@@ -118,7 +118,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeByte_1_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -165,7 +165,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBytes_1_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
 
@@ -206,7 +206,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBytes_1_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -252,7 +252,7 @@ public class RingByteBufferTest {
     @Test
     public void writeBytes_2_1() {
         byte[] arrayRead = new byte[6];
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3 });
         byteBuf.markWriter();
@@ -285,7 +285,7 @@ public class RingByteBufferTest {
     @Test
     public void writeBytes_2_2() {
         byte[] arrayRead = new byte[6];
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -321,7 +321,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBytes_3_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
 
         assert byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 }, 1, 2) == 2;
         byteBuf.markWriter();
@@ -349,7 +349,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBytes_3_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -382,7 +382,7 @@ public class RingByteBufferTest {
     @Test
     public void writeBytes_4_1() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
 
         byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
         byteBuf.markWriter();
@@ -411,7 +411,7 @@ public class RingByteBufferTest {
     @Test
     public void writeBytes_4_2() {
         byte[] array = new byte[4];
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -443,7 +443,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_1_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         ByteBuffer data = ByteBuffer.wrap(new byte[] { 1, 2, 3, 4 });
 
         assert data.position() == 0;
@@ -451,6 +451,7 @@ public class RingByteBufferTest {
         assert data.capacity() == 4;
         byteBuf.writeBuffer(data);
         byteBuf.markWriter();
+
         assert data.position() == 4;
         assert data.limit() == 4;
         assert data.capacity() == 4;
@@ -474,7 +475,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_1_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -486,6 +487,7 @@ public class RingByteBufferTest {
         assert data.capacity() == 4;
         byteBuf.writeBuffer(data);
         byteBuf.markWriter();
+
         assert data.position() == 4;
         assert data.limit() == 4;
         assert data.capacity() == 4;
@@ -509,7 +511,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_2_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.writeBuffer(ByteBuffer.wrap(new byte[] { 1, 2, 3, 4 }));
         byteBuf.markWriter();
 
@@ -580,7 +582,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_2_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -656,7 +658,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_3_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.writeBuffer(ByteBuffer.wrap(new byte[] { 1, 2, 3, 4 }));
         byteBuf.markWriter();
 
@@ -673,7 +675,7 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuffer_3_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
@@ -695,8 +697,8 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuf_1_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
-        ByteBuf data = defaultWrap(new byte[] { 1, 2, 3, 4 });
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
+        ByteBuf data = resources.own(defaultWrap(new byte[] { 1, 2, 3, 4 }));
 
         assert data.readableBytes() == 4;
         assert data.writableBytes() == 0;
@@ -730,13 +732,13 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuf_1_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
         byteBuf.markReader();
 
-        ByteBuf data = defaultWrap(new byte[] { 1, 2, 3, 4 });
+        ByteBuf data = resources.own(defaultWrap(new byte[] { 1, 2, 3, 4 }));
 
         assert data.readableBytes() == 4;
         assert data.writableBytes() == 0;
@@ -770,22 +772,23 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuf_2_1() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
         byteBuf.markReader();
 
-        byteBuf.writeBuffer(defaultWrap(new byte[] { 1, 2, 3, 4 }));
+        byteBuf.writeBuffer(resources.own(defaultWrap(new byte[] { 1, 2, 3, 4 })));
         byteBuf.markWriter();
 
-        ByteBuf alloc1 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc1 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
         assert byteBuf.getBuffer(0, alloc1) == 4;
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markWriter();
+
         assert alloc1.readableBytes() == 4;
         assert alloc1.writableBytes() == 0;
 
@@ -804,6 +807,7 @@ public class RingByteBufferTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markReader();
+
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
 
@@ -812,16 +816,17 @@ public class RingByteBufferTest {
         assert byteBuf.asByteArray()[2] == 3;
         assert byteBuf.asByteArray()[3] == 4;
 
-        ByteBuf alloc2 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc2 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert byteBuf.readBuffer(alloc2) == 4;
         alloc2.markWriter();
+
         assert alloc2.asByteArray()[0] == 1;
         assert alloc2.asByteArray()[1] == 2;
         assert alloc2.asByteArray()[2] == 3;
         assert alloc2.asByteArray()[3] == 4;
 
         byteBuf.resetReader();
-        ByteBuf alloc3 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc3 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 4;
         alloc3.skipWritableBytes(1);
@@ -829,6 +834,7 @@ public class RingByteBufferTest {
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 1;
         alloc3.markWriter();
+
         assert alloc3.readableBytes() == 3;
         assert alloc3.writableBytes() == 1;
 
@@ -845,22 +851,23 @@ public class RingByteBufferTest {
 
     @Test
     public void writeBuf_2_2() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         byteBuf.skipWritableBytes(2);
         byteBuf.markWriter();
         byteBuf.skipReadableBytes(2);
         byteBuf.markReader();
 
-        byteBuf.writeBuffer(defaultWrap(new byte[] { 1, 2, 3, 4 }));
+        byteBuf.writeBuffer(resources.own(defaultWrap(new byte[] { 1, 2, 3, 4 })));
         byteBuf.markWriter();
 
-        ByteBuf alloc1 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc1 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
         assert byteBuf.getBuffer(0, alloc1) == 4;
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markWriter();
+
         assert alloc1.readableBytes() == 4;
         assert alloc1.writableBytes() == 0;
 
@@ -879,6 +886,7 @@ public class RingByteBufferTest {
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 0;
         alloc1.markReader();
+
         assert alloc1.readableBytes() == 0;
         assert alloc1.writableBytes() == 4;
 
@@ -887,16 +895,17 @@ public class RingByteBufferTest {
         assert byteBuf.asByteArray()[2] == 3;
         assert byteBuf.asByteArray()[3] == 4;
 
-        ByteBuf alloc2 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc2 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert byteBuf.readBuffer(alloc2) == 4;
         alloc2.markWriter();
+
         assert alloc2.asByteArray()[0] == 1;
         assert alloc2.asByteArray()[1] == 2;
         assert alloc2.asByteArray()[2] == 3;
         assert alloc2.asByteArray()[3] == 4;
 
         byteBuf.resetReader();
-        ByteBuf alloc3 = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+        ByteBuf alloc3 = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 4;
         alloc3.skipWritableBytes(1);
@@ -904,6 +913,7 @@ public class RingByteBufferTest {
         assert alloc3.readableBytes() == 0;
         assert alloc3.writableBytes() == 1;
         alloc3.markWriter();
+
         assert alloc3.readableBytes() == 3;
         assert alloc3.writableBytes() == 1;
 
@@ -927,42 +937,45 @@ public class RingByteBufferTest {
             assert byteBuf.asByteArray() == null;
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
 
         try {
             byteBuf.writeByte((byte) 5);
             assert false;
         } catch (IllegalStateException e) {
-            assert e.getMessage().equals("has been released.");
+            assert StringUtils.equals(e.getMessage(), "has been released.");
         }
     }
 
     @Test
-    public void copyTest01() throws NoSuchAlgorithmException {
-        RingByteBuffer byteBuf1 = (RingByteBuffer) ByteBufAllocator.DEFAULT.ringDirectBuffer(12);
+    public void copyTest01() {
+        RingByteBuffer byteBuf1 = resources.own((RingByteBuffer) ByteBufAllocator.DEFAULT.ringDirectBuffer(12));
         byteBuf1.writeBytes(new byte[] { 1, 2, 3, 4 });
 
-        RingByteBuffer byteBuf2 = byteBuf1.copy();
+        RingByteBuffer byteBuf2 = resources.own(byteBuf1.copy());
 
-        assert byteBuf1.target != byteBuf2.target;
-        assert byteBuf1.target.capacity() == byteBuf2.target.capacity();
+        assert byteBuf1.capacity() == byteBuf2.capacity();
+        byteBuf1.setByte(0, (byte) 9);
+        byteBuf1.markWriter();
+        byteBuf2.markWriter();
 
-        String hash1 = MD5.encodeMD5(byteBuf1.asByteArray());
-        String hash2 = MD5.encodeMD5(byteBuf2.asByteArray());
-        assert hash1.equals(hash2);
+        assert byteBuf1.getByte(0) == 9;
+        assert byteBuf2.getByte(0) == 1;
+        assert Arrays.equals(byteBuf2.asByteArray(), new byte[] { 1, 2, 3, 4 });
     }
 
     @Test
     public void copyTest02() {
-        RingByteBuffer byteBuf1 = (RingByteBuffer) ByteBufAllocator.DEFAULT.ringDirectBuffer(12);
+        RingByteBuffer byteBuf1 = resources.own((RingByteBuffer) ByteBufAllocator.DEFAULT.ringDirectBuffer(12));
         byteBuf1.writeBytes(new byte[] { 1, 2, 3, 4 });
         byteBuf1.markWriter();
 
         assert byteBuf1.readByte() == 1;
         assert byteBuf1.readByte() == 2;
 
-        RingByteBuffer byteBuf2 = byteBuf1.copy();
+        RingByteBuffer byteBuf2 = resources.own(byteBuf1.copy());
+
         assert byteBuf2.readByte() == 3;
         assert byteBuf2.readByte() == 4;
 
@@ -976,14 +989,14 @@ public class RingByteBufferTest {
             ByteBufAllocator.DEFAULT.ringDirectBuffer(-1);
             assert false;
         } catch (IllegalArgumentException e) {
-            assert e.getMessage().equals("capacity: -1 (expected: >= 0)");
+            assert StringUtils.equals(e.getMessage(), "capacity: -1 (expected: >= 0)");
         }
     }
 
     @Test
     public void errorTest02() {
         try {
-            ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+            ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
             byteBuf.getByte(0);
             assert false;
         } catch (IndexOutOfBoundsException e) {
@@ -991,7 +1004,7 @@ public class RingByteBufferTest {
         }
 
         try {
-            ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+            ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
             byteBuf.writeByte((byte) 1);
             byteBuf.getByte(0);
             assert false;
@@ -1003,7 +1016,7 @@ public class RingByteBufferTest {
     @Test
     public void errorTest03() {
         try {
-            ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(4);
+            ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(4));
             byteBuf.writeBytes(new byte[] { 1, 2, 3, 4 });
             byteBuf.markWriter();
             byteBuf.readInt64();
@@ -1017,7 +1030,7 @@ public class RingByteBufferTest {
     public void writeStringTest01() {
         byte[] date = "aaa\nbbb\nccc\n".getBytes(StandardCharsets.US_ASCII);
 
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(1024);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(1024));
         byteBuf.writeBytes(date);
         byteBuf.markWriter();
 
@@ -1025,14 +1038,14 @@ public class RingByteBufferTest {
         String line2 = byteBuf.readExpect("\n", StandardCharsets.US_ASCII);
         String line3 = byteBuf.readExpect("\n", StandardCharsets.US_ASCII);
 
-        assert line1.equals("aaa");
-        assert line2.equals("bbb");
-        assert line3.equals("ccc");
+        assert StringUtils.equals(line1, "aaa");
+        assert StringUtils.equals(line2, "bbb");
+        assert StringUtils.equals(line3, "ccc");
     }
 
     @Test
     public void writeStringTest02() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(1024);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(1024));
 
         byteBuf.writeBytes("abc1\r\n".getBytes());
         byteBuf.markWriter();
@@ -1052,14 +1065,14 @@ public class RingByteBufferTest {
         String line3 = byteBuf.readExpect("\r\n", StandardCharsets.US_ASCII);
         byteBuf.markReader();
 
-        assert line1.equals("abc1");
-        assert line2.equals("abc2");
-        assert line3.equals("abc3");
+        assert StringUtils.equals(line1, "abc1");
+        assert StringUtils.equals(line2, "abc2");
+        assert StringUtils.equals(line3, "abc3");
     }
 
     @Test
     public void writeStringTest03() {
-        ByteBuf byteBuf = ByteBufAllocator.DEFAULT.ringDirectBuffer(10);
+        ByteBuf byteBuf = resources.own(ByteBufAllocator.DEFAULT.ringDirectBuffer(10));
 
         byteBuf.writeBytes("1234\r\n".getBytes());
         byteBuf.markWriter();
@@ -1082,7 +1095,7 @@ public class RingByteBufferTest {
         if (byteBuf.expect("\r\n", StandardCharsets.US_ASCII) >= 0) {
             String str = byteBuf.readExpect("\r\n", StandardCharsets.US_ASCII);
             byteBuf.markReader();
-            assert str.equals("1234");
+            assert StringUtils.equals(str, "1234");
         }
     }
 }

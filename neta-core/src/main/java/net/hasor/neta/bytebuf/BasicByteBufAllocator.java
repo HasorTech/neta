@@ -7,8 +7,6 @@
  */
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
-import java.util.Iterator;
 import net.hasor.cobble.ObjectUtils;
 
 /**
@@ -75,19 +73,16 @@ public abstract class BasicByteBufAllocator implements ByteBufAllocator {
         if (initCapacity > maxCapacity) {
             throw new IllegalArgumentException("initCapacity(" + initCapacity + ") > maxCapacity(" + maxCapacity + ")");
         }
+
         if (this.defaultUsingPooled) {
             // For small allocations, use unpooled with SmallBufferCache to avoid buddy algorithm overhead
             if (SmallBufferCache.isSmallSize(maxCapacity)) {
                 return this.bufferByAllocator(this, initCapacity, maxCapacity);
             }
             return this.pooledBuffer(initCapacity, maxCapacity);
-        } else {
-            if (this.isDirect()) {
-                return this.directBuffer(initCapacity, maxCapacity);
-            } else {
-                return this.heapBuffer(initCapacity, maxCapacity);
-            }
         }
+
+        return this.isDirect() ? this.directBuffer(initCapacity, maxCapacity) : this.heapBuffer(initCapacity, maxCapacity);
     }
 
     @Override
@@ -202,7 +197,10 @@ public abstract class BasicByteBufAllocator implements ByteBufAllocator {
 
     private ByteBuf pooledByAllocator(ByteBufAllocator alloc, int initCapacity, int maxCapacity) {
         int fmtMaxCap = PageChunkPool.tableSizeFor(maxCapacity, Integer.MAX_VALUE);
-        BufferPool pool = BufferPoolUtils.getPool(fmtMaxCap, alloc);
+        BufferPool pool = BufferPoolUtils.getPool(alloc);
+        if (pool == null) {
+            return this.bufferByAllocator(alloc, initCapacity, maxCapacity);
+        }
 
         // For small initial capacity, use SmallBufferCache to avoid buddy algorithm overhead.
         // PooledByteBuf will naturally transition to BufferPool when the buffer grows beyond MAX_SMALL_SIZE.
@@ -210,23 +208,7 @@ public abstract class BasicByteBufAllocator implements ByteBufAllocator {
         if (SmallBufferCache.isSmallSize(initCapacity)) {
             target = SmallBufferCache.allocSmallBuffer(alloc.isDirect(), initCapacity);
         } else {
-            // Check thread-local pooled buffer cache first (skips buddy tree search)
-            target = null;
-            ArrayDeque<Buffer> cache = PooledByteBuf.BUFFER_CACHE.get();
-            if (!cache.isEmpty()) {
-                Iterator<Buffer> it = cache.iterator();
-                while (it.hasNext()) {
-                    Buffer candidate = it.next();
-                    if (candidate.capacity() >= initCapacity && candidate.isDirect() == alloc.isDirect()) {
-                        it.remove();
-                        target = candidate;
-                        break;
-                    }
-                }
-            }
-            if (target == null) {
-                target = pool.requestBuffer(initCapacity, this);
-            }
+            target = pool.requestBuffer(initCapacity, alloc);
         }
 
         try {

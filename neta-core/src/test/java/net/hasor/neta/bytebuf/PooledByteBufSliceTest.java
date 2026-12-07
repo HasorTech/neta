@@ -6,19 +6,23 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.bytebuf;
-
-import org.junit.Test;
-
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for sliceOff and discardReadBytes with Zero-Copy/Split logic
  */
 public class PooledByteBufSliceTest {
     // PageSize = 16 bytes for testing
-    private static final int        PAGE_SIZE = 16;
-    private static final BufferPool POOL      = new BufferPool(PAGE_SIZE);
+    private static final int                  PAGE_SIZE = 16;
+    private static final BufferPool           POOL      = new BufferPool(PAGE_SIZE);
+    @org.junit.jupiter.api.extension.RegisterExtension
+    public final         ByteBufTestResources resources = new ByteBufTestResources();
 
     private PooledByteBuf pooledBuffer(int initCapacity) {
+        return this.resources.own(createBuffer(initCapacity));
+    }
+
+    private PooledByteBuf createBuffer(int initCapacity) {
         int fmtMaxCap = PageChunkPool.tableSizeFor(initCapacity, Integer.MAX_VALUE);
         Buffer target = POOL.requestBuffer(initCapacity, ByteBufAllocator.DEFAULT);
 
@@ -35,6 +39,7 @@ public class PooledByteBufSliceTest {
 
         // Fill data
         byte[] data = new byte[cap];
+
         for (int i = 0; i < cap; i++) {
             data[i] = (byte) i;
         }
@@ -43,7 +48,7 @@ public class PooledByteBufSliceTest {
 
         // 2. Perform aligned sliceOff
         int splitAmount = PAGE_SIZE * 2; // 32 bytes (Aligned)
-        ByteBuf sliced = buf.sliceOff(splitAmount);
+        ByteBuf sliced = this.resources.own(buf.sliceOff(splitAmount));
 
         // 3. Verify Sliced Buffer - now returns WrapByteBuffer
         assert sliced instanceof WrapByteBuffer : "sliced should be WrapByteBuffer but was " + sliced.getClass().getName();
@@ -76,7 +81,7 @@ public class PooledByteBufSliceTest {
 
         // 2. Unaligned Split (e.g., 20 bytes = 1 page + 4 bytes)
         int splitAmount = 20;
-        ByteBuf sliced = buf.sliceOff(splitAmount);
+        ByteBuf sliced = this.resources.own(buf.sliceOff(splitAmount));
 
         // 3. Verify Sliced - now returns WrapByteBuffer
         assert sliced instanceof WrapByteBuffer : "sliced should be WrapByteBuffer but was " + sliced.getClass().getName();
@@ -98,6 +103,7 @@ public class PooledByteBufSliceTest {
     public void testDiscardReadBytes_Aligned() throws java.io.IOException {
         int cap = PAGE_SIZE * 4;
         PooledByteBuf buf = pooledBuffer(cap);
+
         for (int i = 0; i < cap; i++)
             buf.writeByte((byte) i);
         buf.flush();
@@ -125,6 +131,7 @@ public class PooledByteBufSliceTest {
     public void testDiscardReadBytes_Unaligned() throws java.io.IOException {
         int cap = PAGE_SIZE * 4;
         PooledByteBuf buf = pooledBuffer(cap);
+
         for (int i = 0; i < cap; i++)
             buf.writeByte((byte) i);
         buf.flush();
@@ -171,13 +178,19 @@ public class PooledByteBufSliceTest {
         // Test that freeing the slice doesn't double-free the original or vice versa
         // especially in unaligned (shared) case.
         int cap = PAGE_SIZE * 4;
-        PooledByteBuf buf = pooledBuffer(cap);
+        PooledByteBuf buf = createBuffer(cap);
 
-        ByteBuf sliced = buf.sliceOff(10); // Unaligned, shared pages
+        for (int i = 0; i < cap; i++)
+            buf.writeByte((byte) i);
+        buf.markWriter();
+        ByteBuf sliced = buf.sliceOff(10);
+        org.junit.jupiter.api.Assertions.assertEquals(10, sliced.readableBytes());
+        org.junit.jupiter.api.Assertions.assertEquals(cap - 10, buf.readableBytes());
 
         // Both exist.
         sliced.free();
         // Sliced is freed. Original should still work.
+        org.junit.jupiter.api.Assertions.assertEquals(10, buf.getUInt8(0));
         buf.writeByte((byte) 1);
 
         buf.free();

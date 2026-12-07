@@ -31,6 +31,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         this.source = null;
         this.target = null;
         this.startOffset = 0;
+
         if (current != null && !current.isFree()) {
             current.release();
         }
@@ -70,6 +71,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         if (readable == 0) {
             return ByteBuf.EMPTY;
         }
+
         byte[] copy = new byte[readable];
         this._getBytes(this.readerIndex, copy, 0, readable);
         return ByteBuf.wrap(copy);
@@ -80,10 +82,12 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         if (length <= 0) {
             return ByteBuf.EMPTY;
         }
+
         int baseOffset = offsetReadable(offset, length);
         if (this.target == null) {
             return ArraySliceByteBuf.newSlice(this, baseOffset, length);
         }
+
         return ArraySliceByteBuf.newSlice(this, this.target, this.startOffset + baseOffset, length);
     }
 
@@ -97,6 +101,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         if (this.readerIndex == 0) {
             return;
         }
+
         int consumed = this.readerIndex;
         this.startOffset += consumed;
         this.writerIndex -= consumed;
@@ -115,6 +120,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         int len = Math.min(splitOffset, readable);
         byte[] sliceData = new byte[len];
         this._getBytes(this.readerIndex, sliceData, 0, len);
+
         this.readerIndex += len;
         this.markedReaderIndex = this.readerIndex;
         return ByteBuf.wrap(sliceData);
@@ -128,6 +134,25 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
 
         checkFree();
         return ByteBufUtils.decodeString(this.target, this.startOffset + this.readerIndex + offset, len, charset);
+    }
+
+    boolean equalsAsciiIgnoreCase(int offset, String text) {
+        checkFree();
+
+        if (this.target == null) {
+            return ByteBufUtils.matchesBufferText(this, offset, text, text.length());
+        } else {
+            return ByteBufUtils.equalsAsciiIgnoreCase(this.target, this.startOffset + this.readerIndex + offset, text);
+        }
+    }
+
+    int matchingPrefix(ByteSet set, int offset, int length) {
+        checkFree();
+        if (this.target != null) {
+            return set.matchingPrefix(this.target, this.startOffset + this.readerIndex + offset, length);
+        }
+
+        return set.scanBuffer(this, offset, length);
     }
 
     @Override
@@ -247,6 +272,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
         if (array != null) {
             return dst.writeBytes(array, this.startOffset + offset, dstLen);
         }
+
         return ((AbstractByteBuf) this.source)._getBytes(this.startOffset + offset, dst, dstLen);
     }
 
