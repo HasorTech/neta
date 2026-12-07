@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.net.ntp;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.ProtoContext;
@@ -13,6 +14,7 @@ import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Encodes {@link NTPMessage} objects into raw {@link ByteBuf} bytes.
  * <p>
@@ -56,6 +58,7 @@ public class NTPEncoder implements ProtoHandler<NTPMessage, ByteBuf> {
             dst.offerMessage(output);
             hasAny = true;
         }
+
         return ProtoStatus.Next;
     }
 
@@ -66,7 +69,7 @@ public class NTPEncoder implements ProtoHandler<NTPMessage, ByteBuf> {
                 length += field.getLength();
             }
         }
-        length += this.evalLength(packet.getAuthenticator());
+        length += ArrayUtils.getLength(packet.getAuthenticator());
         ByteBuf buf = context.byteBufAllocator().buffer(length);
 
         byte b0 = 0;
@@ -95,8 +98,9 @@ public class NTPEncoder implements ProtoHandler<NTPMessage, ByteBuf> {
                 if (field.getValue() != null) {
                     buf.writeBytes(field.getValue());
                 }
-                // Padding
-                int padding = field.getLength() - 4 - (field.getValue() == null ? 0 : field.getValue().length);
+
+                // The length on the wire includes padding to the next four-byte boundary.
+                int padding = field.getLength() - 4 - ArrayUtils.getLength(field.getValue());
                 if (padding > 0) {
                     buf.writeBytes(new byte[padding]);
                 }
@@ -112,7 +116,7 @@ public class NTPEncoder implements ProtoHandler<NTPMessage, ByteBuf> {
     }
 
     private ByteBuf buildPacket(ProtoContext context, NTPControlPacket packet) {
-        int length = 12 + this.evalLength(packet.getData()) + this.evalLength(packet.getAuthenticator());
+        int length = 12 + ArrayUtils.getLength(packet.getData()) + ArrayUtils.getLength(packet.getAuthenticator());
         ByteBuf buf = context.byteBufAllocator().buffer(length);
 
         byte b0 = 0;
@@ -147,9 +151,5 @@ public class NTPEncoder implements ProtoHandler<NTPMessage, ByteBuf> {
 
         buf.markWriter();
         return buf;
-    }
-
-    private int evalLength(byte[] data) {
-        return data == null ? 0 : data.length;
     }
 }

@@ -15,7 +15,7 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NTPDuplexerTest {
     @Test

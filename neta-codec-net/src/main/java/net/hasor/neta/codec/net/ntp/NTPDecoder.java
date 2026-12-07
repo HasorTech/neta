@@ -46,7 +46,6 @@ public class NTPDecoder implements ProtoHandler<ByteBuf, NTPMessage> {
                 continue;
             }
 
-            boolean decodedAtLeastOne = false;
             while (buf.readableBytes() > 0) {
                 buf.markReader();
 
@@ -71,16 +70,16 @@ public class NTPDecoder implements ProtoHandler<ByteBuf, NTPMessage> {
                             buf.resetReader();
                             return ProtoStatus.Next;
                         }
+
                         dst.offerMessage(packet);
-                        decodedAtLeastOne = true;
                     } else if (mode >= 0 && mode <= 5) {
                         NTPPacket packet = readPacket(buf);
                         if (packet == null) {
                             buf.resetReader();
                             return ProtoStatus.Next;
                         }
+
                         dst.offerMessage(packet);
-                        decodedAtLeastOne = true;
                     } else {
                         // Unknown mode, skip one byte
                         buf.readByte();
@@ -121,13 +120,12 @@ public class NTPDecoder implements ProtoHandler<ByteBuf, NTPMessage> {
         packet.setReceiveTimestamp(buf.readInt64());
         packet.setTransmitTimestamp(buf.readInt64());
 
-        // Try to parse Extension Fields (Only for V4)
         if (packet.getVersion() == 4) {
             readExtensionFields(buf, packet);
         }
 
         if (buf.readableBytes() > 0) {
-            // Heuristic: If remaining bytes >= 48, check if it looks like a valid header.
+            // A plausible next header marks a second packet in the same input buffer.
             if (buf.readableBytes() >= 48) {
                 buf.markReader();
                 byte nextB0 = buf.readByte();
@@ -136,13 +134,13 @@ public class NTPDecoder implements ProtoHandler<ByteBuf, NTPMessage> {
                 int nextMode = nextB0 & 0x7;
                 int nextVer = (nextB0 >> 3) & 0x7;
 
-                if (nextVer >= 1 && nextVer <= 4 && nextMode >= 0 && nextMode <= 7) {
-                    // It looks like a header. Stop.
+                boolean validVersion = nextVer >= 1 && nextVer <= 4;
+                if (validVersion && nextMode >= 0 && nextMode <= 7) {
                     return packet;
                 }
             }
 
-            // Otherwise, consume as Authenticator
+            // Without a following header, the remaining octets belong to this packet.
             byte[] auth = new byte[buf.readableBytes()];
             buf.readBytes(auth);
             packet.setAuthenticator(auth);
@@ -180,6 +178,7 @@ public class NTPDecoder implements ProtoHandler<ByteBuf, NTPMessage> {
             if (buf.readableBytes() < dataLen) {
                 return null; // Wait for data
             }
+
             byte[] data = new byte[dataLen];
             buf.readBytes(data);
             packet.setData(data);

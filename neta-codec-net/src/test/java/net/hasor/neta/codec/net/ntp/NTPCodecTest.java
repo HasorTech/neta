@@ -9,6 +9,7 @@ package net.hasor.neta.codec.net.ntp;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Queue;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
@@ -17,7 +18,7 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NTPCodecTest {
     @Test
@@ -391,7 +392,7 @@ public class NTPCodecTest {
         NTPField field2 = decodedPacket.getExtensionFields().get(1);
         assert field2.getFieldType() == 2;
         assert field2.getLength() == 4;
-        assert field2.getValue() == null || field2.getValue().length == 0;
+        assert ArrayUtils.isEmpty(field2.getValue());
 
         assert Arrays.equals(new byte[] { 1, 2, 3, 4 }, decodedPacket.getAuthenticator());
 
@@ -507,7 +508,7 @@ public class NTPCodecTest {
         neta.shutdown();
     }
 
-    @org.junit.Test
+    @org.junit.jupiter.api.Test
     public void testV3IgnoreExtensionFields() throws Throwable {
         NetManager neta = new NetManager();
 

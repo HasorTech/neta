@@ -13,11 +13,12 @@ import java.util.List;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NTPRealServerTest {
     @Test
@@ -195,7 +196,7 @@ public class NTPRealServerTest {
         printTime(response, clientTime, responseTime);
 
         List<NTPField> extensions = response.getExtensionFields();
-        if (extensions != null && !extensions.isEmpty()) {
+        if (CollectionUtils.isNotEmpty(extensions)) {
             System.out.println("Extension Fields (" + extensions.size() + "):");
             for (NTPField field : extensions) {
                 System.out.println("  Type: " + field.getFieldType() + ", Length: " + field.getLength());

@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.net.ntp;
+import net.hasor.cobble.ArrayUtils;
 /**
  * Represents an NTP Extension Field (NTPv4).
  * <p>
@@ -67,7 +68,7 @@ public class NTPField {
      */
     public int getLength() {
         // Type(2) + Length(2) + Value + Padding
-        int dataLen = 4 + (value == null ? 0 : value.length);
+        int dataLen = 4 + ArrayUtils.getLength(value);
         return (dataLen + 3) & ~3; // Align to 4 bytes
     }
 }
