@@ -6,8 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.Locale;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpHeaders;
+
 /**
  * Encodes HTTP/2 header fields into an HPACK header block.
  * <p>
@@ -43,11 +46,13 @@ import net.hasor.neta.codec.http.HttpHeaders;
  * @version : 2026-02-20
  */
 class HpackEncoder {
-    private final HpackDynamicTable dynamicTable;
-    private final boolean           useIndexing;
+    private static final byte[]            EMPTY_BUFFER     = new byte[0];
+    private final        HpackDynamicTable dynamicTable;
+    private final        boolean           useIndexing;
     // Reusable encoding buffer that avoids the synchronization cost of ByteArrayOutputStream.
-    private byte[] buf = new byte[256];
-    private int    pos;
+    private              byte[]            buf              = new byte[256];
+    private              int               pos;
+    private              int               pendingTableSize = -1;
 
     /**
      * Creates a new HPACK encoder.
@@ -55,8 +60,15 @@ class HpackEncoder {
      * @param useIndexing whether incremental indexing is enabled for new entries
      */
     public HpackEncoder(int maxHeaderTableSize, boolean useIndexing) {
+        if (maxHeaderTableSize < 0) {
+            throw new IllegalArgumentException("HPACK table size must be non-negative");
+        }
+
         this.dynamicTable = new HpackDynamicTable(maxHeaderTableSize);
         this.useIndexing = useIndexing;
+        if (maxHeaderTableSize != 4096) {
+            this.pendingTableSize = maxHeaderTableSize;
+        }
     }
 
     /**
@@ -67,19 +79,22 @@ class HpackEncoder {
         this(maxHeaderTableSize, true);
     }
 
+    void release() {
+        this.dynamicTable.clear();
+        this.buf = EMPTY_BUFFER;
+        this.pos = 0;
+        this.pendingTableSize = -1;
+    }
+
     /**
      * Encodes HTTP headers into a compressed HPACK header block.
      * @param headers the HTTP headers to encode
      * @return the compressed header-block bytes
      */
     public byte[] encode(HttpHeaders headers) {
-        pos = 0;
+        this.beginEncode();
 
-        for (String name : headers.headerNames()) {
-            for (String value : headers.getValues(name)) {
-                encodeHeader(name.toLowerCase(), value);
-            }
-        }
+        headers.forEachHeader((name, value, sensitive) -> encodeHeader(StringUtils.lowerCase(name, Locale.ROOT), value, sensitive));
 
         byte[] result = new byte[pos];
         System.arraycopy(buf, 0, result, 0, pos);
@@ -93,13 +108,9 @@ class HpackEncoder {
      * @return the number of bytes actually written
      */
     public int encodeTo(HttpHeaders headers, ByteBuf dst) {
-        pos = 0;
+        this.beginEncode();
 
-        for (String name : headers.headerNames()) {
-            for (String value : headers.getValues(name)) {
-                encodeHeader(name.toLowerCase(), value);
-            }
-        }
+        headers.forEachHeader((name, value, sensitive) -> encodeHeader(StringUtils.lowerCase(name, Locale.ROOT), value, sensitive));
 
         dst.writeBytes(buf, 0, pos);
         return pos;
@@ -115,6 +126,14 @@ class HpackEncoder {
      */
     public void beginEncode() {
         pos = 0;
+        if (this.pendingTableSize >= 0) {
+            int size = this.dynamicTable.maxSize();
+            if (this.pendingTableSize < size) {
+                this.encodeInteger(this.pendingTableSize, 5, 0x20);
+            }
+            this.encodeInteger(size, 5, 0x20);
+            this.pendingTableSize = -1;
+        }
     }
 
     /**
@@ -124,7 +143,11 @@ class HpackEncoder {
      * @param value the header value
      */
     public void encodeHeaderDirect(String name, String value) {
-        encodeHeader(name, value);
+        encodeHeader(name, value, false);
+    }
+
+    void encodeHeaderDirect(String name, String value, boolean sensitive) {
+        encodeHeader(name, value, sensitive);
     }
 
     /**
@@ -143,16 +166,6 @@ class HpackEncoder {
      */
     public byte[] encodedBuffer() {
         return buf;
-    }
-
-    /**
-     * Encodes the pseudo-headers and regular headers of an HTTP/2 request.
-     * Pseudo-headers (those starting with ':') are encoded first.
-     * @param headers the complete header set including pseudo-headers
-     * @return the compressed header-block bytes
-     */
-    public byte[] encodeRequest(HttpHeaders headers) {
-        return encode(headers);
     }
 
     private void ensureCapacity(int needed) {
@@ -174,24 +187,40 @@ class HpackEncoder {
         pos += len;
     }
 
-    private void encodeHeader(String name, String value) {
+    private void encodeHeader(String name, String value, boolean sensitive) {
+        if (sensitive) {
+            int nameIndex = HpackStaticTable.findName(name);
+            if (nameIndex <= 0) {
+                for (int i = 0; i < dynamicTable.length(); i++) {
+                    if (StringUtils.equals(dynamicTable.get(i).name(), name)) {
+                        nameIndex = HpackStaticTable.LENGTH + i + 1;
+                        break;
+                    }
+                }
+            }
+            encodeInteger(Math.max(0, nameIndex), 4, 0x10);
+            if (nameIndex <= 0) {
+                encodeString(name);
+            }
+            encodeString(value);
+            return;
+        }
+
         // Try exact match in static table
-        int staticIdx = HpackStaticTable.findNameValue(name, value);
+        int nameIdx = HpackStaticTable.findName(name);
+        int staticIdx = HpackStaticTable.findNameValue(nameIdx, value);
         if (staticIdx > 0) {
             // Indexed header field, see Section 6.1.
             encodeInteger(staticIdx, 7, 0x80);
             return;
         }
 
-        // Try matching by name in the static table.
-        int nameIdx = HpackStaticTable.findName(name);
-
         // Try matching in the dynamic table.
         if (nameIdx <= 0) {
             for (int i = 0; i < dynamicTable.length(); i++) {
                 HpackHeaderField entry = dynamicTable.get(i);
-                if (entry.name().equals(name)) {
-                    if (entry.value().equals(value)) {
+                if (StringUtils.equals(entry.name(), name)) {
+                    if (StringUtils.equals(entry.value(), value)) {
                         // Found an exact match in the dynamic table.
                         int idx = HpackStaticTable.LENGTH + i + 1;
                         encodeInteger(idx, 7, 0x80);
@@ -271,6 +300,11 @@ class HpackEncoder {
      * @param maxSize the new capacity
      */
     public void setMaxHeaderTableSize(int maxSize) {
+        if (maxSize == this.dynamicTable.maxSize()) {
+            return;
+        }
+
         dynamicTable.setMaxSize(maxSize);
+        this.pendingTableSize = this.pendingTableSize < 0 ? maxSize : Math.min(this.pendingTableSize, maxSize);
     }
 }

@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import net.hasor.cobble.StringUtils;
+
 /**
  * HTTP/2 frame flag constants defined by RFC 9113.
  * <p>
@@ -36,7 +38,7 @@ final class Http2Flags {
      * @param flag the target flag
      * @return {@code true} if the flag is present
      */
-    public static boolean hasFlag(int flags, int flag) {
+    private static boolean hasFlag(int flags, int flag) {
         return (flags & flag) != 0;
     }
 
@@ -75,6 +77,21 @@ final class Http2Flags {
         return hasFlag(flags, ACK);
     }
 
+    /** Clears unused outbound flag bits for frame types defined by RFC 9113. */
+    static int outboundFlags(int frameType, int flags) {
+        int defined = switch (frameType) {
+            case Http2FrameType.DATA -> END_STREAM | PADDED;
+            case Http2FrameType.HEADERS -> END_STREAM | END_HEADERS | PADDED | PRIORITY;
+            case Http2FrameType.SETTINGS, Http2FrameType.PING -> ACK;
+            case Http2FrameType.PUSH_PROMISE -> END_HEADERS | PADDED;
+            case Http2FrameType.CONTINUATION -> END_HEADERS;
+            case Http2FrameType.PRIORITY, Http2FrameType.RST_STREAM, Http2FrameType.GOAWAY, Http2FrameType.WINDOW_UPDATE -> NONE;
+            // Extension frame types define their own flags.
+            default -> 0xff;
+        };
+        return flags & defined;
+    }
+
     /**
      * Returns a human-readable description of the flags for the given frame type.
      * For example, a HEADERS frame with flags {@code 0x05} yields {@code "END_STREAM|END_HEADERS"}.
@@ -86,6 +103,7 @@ final class Http2Flags {
         if (flags == 0) {
             return "NONE";
         }
+
         StringBuilder sb = new StringBuilder();
         // 0x01: END_STREAM (DATA/HEADERS/CONTINUATION) or ACK (SETTINGS/PING)
         if (hasFlag(flags, 0x01)) {
@@ -110,7 +128,7 @@ final class Http2Flags {
         if (unknown != 0) {
             sb.append("0x").append(Integer.toHexString(unknown)).append("|");
         }
-        if (sb.length() > 0 && sb.charAt(sb.length() - 1) == '|') {
+        if (StringUtils.isNotEmpty(sb) && sb.charAt(sb.length() - 1) == '|') {
             sb.setLength(sb.length() - 1);
         }
         return sb.toString();

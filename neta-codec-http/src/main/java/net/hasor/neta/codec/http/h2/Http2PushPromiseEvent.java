@@ -7,11 +7,19 @@
  */
 package net.hasor.neta.codec.http.h2;
 import net.hasor.neta.codec.http.HttpHeaders;
+
 /**
  * Event corresponding to an HTTP/2 PUSH_PROMISE frame.
  * <p>
  * This event is published after the message layer fully reassembles the promised request header
  * block and completes HPACK decoding.
+ * Internally received events own those decoded headers and release them with the event.
+ * Locally constructed events borrow the caller's headers instead.
+ * </p>
+ * <p>
+ * Before handing a pushed response to the application, the client must verify that the
+ * server is authoritative for the promised origin or that its configured proxy serves it.
+ * To reject a push, send an {@link Http2ResetEvent} for {@link #promisedStreamId()}.
  * </p>
  * <p>
  * Sequence diagram:
@@ -45,17 +53,28 @@ import net.hasor.neta.codec.http.HttpHeaders;
 public class Http2PushPromiseEvent extends AbstractHttp2Event {
     private final long        promisedStreamId;
     private final HttpHeaders headers;
+    private final boolean     ownsHeaders;
 
     /**
      * Creates a PUSH_PROMISE event.
      * @param streamId the current stream ID
      * @param promisedStreamId the promised stream ID
-     * @param headers the decoded request headers
+     * @param headers the request headers, borrowed from the caller for local sending.
+     *                The server application must select an origin it is authoritative for.
      */
     public Http2PushPromiseEvent(long streamId, long promisedStreamId, HttpHeaders headers) {
+        this(streamId, promisedStreamId, headers, false);
+    }
+
+    private Http2PushPromiseEvent(long streamId, long promisedStreamId, HttpHeaders headers, boolean ownsHeaders) {
         this.streamId(streamId);
         this.promisedStreamId = promisedStreamId;
         this.headers = headers;
+        this.ownsHeaders = ownsHeaders;
+    }
+
+    static Http2PushPromiseEvent received(long streamId, long promisedStreamId, HttpHeaders headers) {
+        return new Http2PushPromiseEvent(streamId, promisedStreamId, headers, true).remote(true);
     }
 
     /**
@@ -70,6 +89,14 @@ public class Http2PushPromiseEvent extends AbstractHttp2Event {
      */
     public HttpHeaders headers() {
         return this.headers;
+    }
+
+    @Override
+    protected void doRelease() {
+        if (this.ownsHeaders) {
+            this.headers.release();
+        }
+        super.doRelease();
     }
 
     @Override

@@ -6,206 +6,303 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
-import net.hasor.neta.codec.http.HttpMethod;
-import net.hasor.neta.codec.http.HttpRequest;
-import net.hasor.neta.codec.http.HttpResponse;
-/**
- * Connection-level state container used by {@link Http2ObjectEncoder}.
- * <p>
- * Operations are divided into four categories:
- * <ul>
- *   <li><b>init</b>: the constructor, where all state is initialized.</li>
- *   <li><b>append</b>: called by the encoder to build outbound frames, including HPACK encoding, stream-ID allocation, and preface tracking.</li>
- *   <li><b>bind</b>: refreshes the current stream binding according to an explicit outbound message stream ID or higher-level response association.</li>
- *   <li><b>release</b>: no extra resources need explicit release; the HPACK encoder can be reclaimed by the GC.</li>
- * </ul>
- * All fields are private, and callers must not access internal child objects directly.
- * @author 赵永春 (zyc@hasor.net)
- * @version : 2026-02-28
- */
+import java.util.*;
+import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.codec.http.HttpHeaders;
+import net.hasor.neta.codec.http.HttpObject;
+
+/** Connection-wide HPACK/order state; application cursors and queue ownership are per stream. */
 class Http2EncoderContent {
-    private final HpackEncoder  hpackEncoder;
-    private final Http2Settings localSettings;
-    private final AtomicInteger nextStreamId;
-    private final Set<Long>     pendingUpgradeStreams;
-    private boolean             prefaceSent;
-    private long                currentStreamId = 0;
-    private boolean             pendingRequest;
-    private String              pendingMethod;
-    private String              pendingPath;
-    private boolean             pendingResponse;
-    private int                 pendingStatus;
-    private boolean             trailingHeadersSent;
+    private final HpackEncoder                   hpackEncoder = new HpackEncoder(4096);
+    private       long                           nextStreamId;
+    private       long                           currentStreamId;
+    private       boolean                        prefaceSent;
+    private final Map<Long, Http2OutboundStream> streams      = new LinkedHashMap<>();
+    private final Queue<Http2Frame>              preface      = new ArrayDeque<>();
+    private final Queue<Object>                  controls     = new ArrayDeque<>();
+    private       PendingHeaders                 headers;
+    private       boolean                        encoding;
+    private       boolean                        released;
+    private       boolean                        closingAfterErrorGoaway;
 
-    /**
-     * Creates the encoder-side connection state container.
-     * @param serverMode whether the current endpoint runs in server mode; this determines the initial stream-ID parity
-     * @param localSettings the HTTP/2 settings used during encoding; if {@code null}, an empty default configuration is used
-     */
-    public Http2EncoderContent(boolean serverMode, Http2Settings localSettings) {
-        this.localSettings = localSettings != null ? new Http2Settings(localSettings) : new Http2Settings();
-        this.hpackEncoder = new HpackEncoder((int) this.localSettings.headerTableSize());
-        this.nextStreamId = new AtomicInteger(serverMode ? 2 : 1);
-        this.pendingUpgradeStreams = new HashSet<>();
-        this.prefaceSent = false;
+    Http2EncoderContent(boolean serverMode) {
+        this.nextStreamId = serverMode ? 2 : 1;
     }
 
-    // ─── preface state ────────────────────────────────────────────────────────
-
-    /**
-     * Returns {@code true} once the connection preface has been sent.
-     */
-    public boolean isPrefaceSent() {
-        return prefaceSent;
+    boolean isPrefaceSent() {
+        return this.prefaceSent;
     }
 
-    /**
-     * Marks the connection preface as sent.
-     */
-    public void markPrefaceSent() {
+    void markPrefaceSent() {
         this.prefaceSent = true;
     }
 
-    // ─── stream ID management ─────────────────────────────────────────────────
-
-    /**
-     * Returns the stream ID that should be used for the current outbound message.
-     */
-    public long currentStreamId() {
-        return currentStreamId;
+    void queuePreface(Http2Frame frame) {
+        this.preface.add(frame);
     }
 
-    /**
-     * Sets the stream ID that the next outbound message fragment sequence should reuse.
-     */
-    public void setCurrentStreamId(long streamId) {
+    boolean hasPendingPreface() {
+        return !this.preface.isEmpty();
+    }
+
+    Http2Frame pollPrefaceFrame() {
+        return this.preface.poll();
+    }
+
+    int pendingPrefaceFrames() {
+        return this.preface.size();
+    }
+
+    boolean hasStreams() {
+        return !this.streams.isEmpty();
+    }
+
+    Http2OutboundStream findStream(long streamId) {
+        return this.streams.get(streamId);
+    }
+
+    Iterable<Http2OutboundStream> trackedStreams() {
+        return Collections.unmodifiableCollection(this.streams.values());
+    }
+
+    Iterator<Http2OutboundStream> drainStreams() {
+        return this.streams.values().iterator();
+    }
+
+    boolean beginEncoding() {
+        if (this.encoding) {
+            return false;
+        }
+
+        this.encoding = true;
+        return true;
+    }
+
+    void finishEncoding() {
+        this.encoding = false;
+    }
+
+    boolean isEncoding() {
+        return this.encoding;
+    }
+
+    boolean isReleased() {
+        return this.released;
+    }
+
+    boolean isClosingAfterError() {
+        return this.closingAfterErrorGoaway;
+    }
+
+    void closeAfterErrorGoaway() {
+        this.closingAfterErrorGoaway = true;
+    }
+
+    void stageHeaderBlock(long streamId, long promisedStreamId, byte[] block, boolean endStream) {
+        this.headers = new PendingHeaders(streamId, promisedStreamId, block, endStream);
+    }
+
+    boolean hasOpenHeaderBlock() {
+        return this.headers != null;
+    }
+
+    long openHeaderBlockStreamId() {
+        return this.headers == null ? -1 : this.headers.streamId;
+    }
+
+    Http2Frame nextHeaderFrame(int maxFrameSize) {
+        return this.headers.nextFrame(maxFrameSize);
+    }
+
+    boolean headerBlockEndsStream() {
+        return this.headers.endStream;
+    }
+
+    void finishHeaderBlock() {
+        this.headers = null;
+    }
+
+    long currentStreamId() {
+        return this.currentStreamId;
+    }
+
+    void setCurrentStreamId(long streamId) {
         this.currentStreamId = streamId;
     }
 
-    /**
-     * Returns the currently buffered request start-line object that has not yet entered header encoding.
-     */
-    public boolean hasPendingStartLine() {
-        return this.pendingRequest || this.pendingResponse;
-    }
-
-    /**
-     * Stores the request/response start-line object that is about to be encoded.
-     */
-    public void pendingRequest(HttpRequest pendingStartLine) {
-        if (pendingStartLine == null) {
-            throw new IllegalArgumentException("pendingStartLine must not be null");
-        }
-        this.pendingRequest = true;
-        this.pendingMethod = pendingStartLine.method() != null ? pendingStartLine.method().name() : HttpMethod.GET.name();
-        this.pendingPath = pendingStartLine.uri();
-        this.pendingResponse = false;
-        this.pendingStatus = 0;
-    }
-
-    public void pendingResponse(HttpResponse pendingStartLine) {
-        if (pendingStartLine == null) {
-            throw new IllegalArgumentException("pendingStartLine must not be null");
-        }
-        this.pendingRequest = false;
-        this.pendingMethod = null;
-        this.pendingPath = null;
-        this.pendingResponse = true;
-        this.pendingStatus = pendingStartLine.status() != null ? pendingStartLine.status().code() : 200;
-    }
-
-    public boolean pendingStartLineIsRequest() {
-        return this.pendingRequest;
-    }
-
-    public boolean pendingStartLineIsResponse() {
-        return this.pendingResponse;
-    }
-
-    public String pendingMethod() {
-        return this.pendingMethod;
-    }
-
-    public String pendingPath() {
-        return this.pendingPath;
-    }
-
-    public int pendingStatus() {
-        return this.pendingStatus;
-    }
-
-    /**
-     * Clears the currently buffered request/response start-line binding.
-     */
-    public void clearPendingStartLine() {
-        this.pendingRequest = false;
-        this.pendingMethod = null;
-        this.pendingPath = null;
-        this.pendingResponse = false;
-        this.pendingStatus = 0;
-    }
-
-    /**
-     * Returns {@code true} once trailing headers have been sent on the current stream.
-     */
-    public boolean trailingHeadersSent() {
-        return this.trailingHeadersSent;
-    }
-
-    /**
-     * Marks whether trailing headers have already been sent on the current stream.
-     */
-    public void trailingHeadersSent(boolean trailingHeadersSent) {
-        this.trailingHeadersSent = trailingHeadersSent;
-    }
-
-    /**
-     * Allocates and returns the next stream ID for a new outbound request, used only in client mode.
-     * According to RFC 9113, odd IDs are used here and incremented by 2.
-     */
-    public int allocateNextStreamId() {
-        int id = nextStreamId.getAndAdd(2);
+    long allocateNextStreamId() {
+        long id = this.nextStreamId;
+        Http2Frame.requireWireStreamId(id);
+        this.nextStreamId += 2;
         this.currentStreamId = id;
         return id;
     }
 
-    public void markPendingUpgradeStream(long streamId) {
-        if (streamId > 0) {
-            this.pendingUpgradeStreams.add(streamId);
+    void reserveStreamId(long streamId) {
+        Http2Frame.requireWireStreamId(streamId);
+        if ((streamId & 1) == (this.nextStreamId & 1)) {
+            this.nextStreamId = Math.max(this.nextStreamId, streamId + 2);
         }
     }
 
-    public boolean consumePendingUpgradeStream(long streamId) {
-        return streamId > 0 && this.pendingUpgradeStreams.remove(streamId);
+    Http2OutboundStream stream(Http2Stream stream, ProtoRcvQueue<HttpObject> input) {
+        Http2OutboundStream outbound = this.streams.get(stream.streamId());
+        if (outbound == null) {
+            String key = "http2.outbound." + stream.streamId();
+            outbound = new Http2OutboundStream(stream, key, input.queueView(key));
+            this.streams.put(stream.streamId(), outbound);
+            stream.outbound(outbound);
+        } else {
+            // Empty views detach from ProtoQueue; a later staged object gets a new view.
+            outbound.input = input.queueView(outbound.queueKey);
+        }
+        return outbound;
     }
 
-    // ─── HPACK header encoding ────────────────────────────────────────────────
-
-    /**
-     * Starts a new HPACK header-block encoding session.
-     */
-    public void beginHeaderEncode() {
-        hpackEncoder.beginEncode();
+    void maxHeaderTableSize(long peerLimit) {
+        this.hpackEncoder.setMaxHeaderTableSize((int) Math.min(peerLimit, 4096));
     }
 
-    /**
-     * Encodes a single header field in the current session.
-     */
-    public void encodeHeader(String name, String value) {
-        hpackEncoder.encodeHeaderDirect(name, value);
+    byte[] encodeHeaders(HttpHeaders headers) {
+        return this.hpackEncoder.encode(headers);
     }
 
-    /**
-     * Finishes encoding and returns the complete HPACK-compressed header block.
-     * This must be executed after {@link #beginHeaderEncode()} and after all {@link #encodeHeader} calls.
-     */
-    public byte[] finishHeaderEncode() {
-        int len = hpackEncoder.encodedLength();
-        byte[] block = new byte[len];
-        System.arraycopy(hpackEncoder.encodedBuffer(), 0, block, 0, len);
+    void beginHeaderEncode() {
+        this.hpackEncoder.beginEncode();
+    }
+
+    void encodeHeader(String name, String value, boolean sensitive) {
+        this.hpackEncoder.encodeHeaderDirect(name, value, sensitive);
+    }
+
+    byte[] finishHeaderEncode() {
+        int length = this.hpackEncoder.encodedLength();
+        byte[] block = new byte[length];
+        System.arraycopy(this.hpackEncoder.encodedBuffer(), 0, block, 0, length);
         return block;
+    }
+
+    void offerControl(Http2DecoderContent connection, Object control) {
+        connection.reserveControl(controlWeight(control));
+        this.controls.add(control);
+    }
+
+    Object pollControl(Http2DecoderContent connection) {
+        Object control = this.controls.poll();
+        if (control != null) {
+            connection.releaseControl(controlWeight(control));
+        }
+        return control;
+    }
+
+    private static long controlWeight(Object control) {
+        // Charge the retained array, not just a frame's exposed subregion.
+        if (control instanceof PendingPush push) {
+            return push.weight;
+        }
+        return control instanceof Http2Frame frame ? 64L + frame.payload().length : 68L;
+    }
+
+    void release() {
+        this.released = true;
+        this.hpackEncoder.release();
+
+        this.releaseStreams();
+
+        this.preface.clear();
+        for (Object control : this.controls) {
+            if (control instanceof PendingPush) {
+                ((PendingPush) control).headers.release();
+            }
+        }
+        this.controls.clear();
+        this.headers = null;
+    }
+
+    void releaseStreams() {
+        if (this.streams.isEmpty()) {
+            return;
+        }
+
+        // Body cleanup can reenter connection cleanup or retire sibling streams.
+        Http2OutboundStream[] pendingStreams = this.streams.values().toArray(new Http2OutboundStream[0]);
+        this.streams.clear();
+        for (Http2OutboundStream stream : pendingStreams) {
+            stream.stream.outbound(null);
+            stream.release();
+        }
+    }
+
+    private static final class PendingHeaders {
+        private final long    streamId;
+        private final long    promisedStreamId;
+        private final byte[]  block;
+        private final boolean endStream;
+        private       int     offset;
+        private       boolean first = true;
+
+        private PendingHeaders(long streamId, long promisedStreamId, byte[] block, boolean endStream) {
+            this.streamId = streamId;
+            this.promisedStreamId = promisedStreamId;
+            this.block = block;
+            this.endStream = endStream;
+        }
+
+        private Http2Frame nextFrame(int maxFrameSize) {
+            boolean pushPromise = this.first && this.promisedStreamId > 0;
+            int prefix = pushPromise ? Integer.BYTES : 0;
+            int length = Math.min(this.block.length - this.offset, maxFrameSize - prefix);
+            boolean last = this.offset + length == this.block.length;
+            int flags = last ? Http2Flags.END_HEADERS : Http2Flags.NONE;
+            Http2Frame frame;
+            if (pushPromise) {
+                byte[] payload = new byte[prefix + length];
+                Http2Frame.writeWireStreamId(payload, this.promisedStreamId);
+                System.arraycopy(this.block, this.offset, payload, prefix, length);
+                frame = Http2Frame.pushPromise(this.streamId, flags, payload);
+            } else {
+                if (this.first && this.endStream) {
+                    flags |= Http2Flags.END_STREAM;
+                }
+                int type = this.first ? Http2FrameType.HEADERS : Http2FrameType.CONTINUATION;
+                frame = new Http2Frame(type, flags, this.streamId, this.block, this.offset, length);
+            }
+
+            this.first = false;
+            this.offset += length;
+            return frame;
+        }
+    }
+
+    record PendingRequestRejection(long streamId) {
+
+        @Override
+            public boolean equals(Object obj) {
+                return obj instanceof PendingRequestRejection other && this.streamId == other.streamId;
+            }
+
+            @Override
+            public int hashCode() {
+                return Long.hashCode(this.streamId);
+            }
+
+            @Override
+            public String toString() {
+                return "PendingRequestRejection[streamId=" + this.streamId + "]";
+            }
+        }
+
+    static final class PendingPush {
+        final   long        streamId;
+        final   long        promisedStreamId;
+        final   HttpHeaders headers;
+        private long        weight = 64;
+
+        PendingPush(long streamId, long promisedStreamId, HttpHeaders headers) {
+            this.streamId = streamId;
+            this.promisedStreamId = promisedStreamId;
+            this.headers = headers;
+            headers.forEachHeader((name, value, sensitive) -> this.weight += 64L + 2L * name.length() + 2L * value.length());
+        }
     }
 }

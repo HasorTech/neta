@@ -8,6 +8,7 @@
 package net.hasor.neta.codec.http.h2;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -15,6 +16,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Encodes staged {@link HttpObject} instances and HTTP/2 events into wire-level {@link Http2Frame} objects.
  * <p>
@@ -53,12 +55,10 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-03-25
  */
 class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
-    private static final Logger logger                 = Logger.getLogger(Http2ObjectEncoder.class);
-    private static final byte[] CLIENT_PREFACE         = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
-    private static final int    DEFAULT_MAX_FRAME_SIZE = 16384;
-    private final boolean       serverMode;
-    private final Http2Settings localSettings;
-    private final HttpScheme    scheme                 = HttpScheme.HTTPS;
+    private static final Logger        logger                 = Logger.getLogger(Http2ObjectEncoder.class);
+    private static final int           DEFAULT_MAX_FRAME_SIZE = 16384;
+    private final        boolean       serverMode;
+    private final        Http2Settings localSettings;
 
     public Http2ObjectEncoder(boolean serverMode) {
         this(serverMode, Http2Settings.defaultLocalSettings(serverMode));
@@ -67,13 +67,18 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
     public Http2ObjectEncoder(boolean serverMode, Http2Settings localSettings) {
         this.serverMode = serverMode;
         this.localSettings = localSettings != null ? new Http2Settings(localSettings) : Http2Settings.defaultLocalSettings(serverMode);
+        // HPACK limits and decoded table-size updates use a non-negative int.
+        this.localSettings.headerTableSize(Math.min(this.localSettings.headerTableSize(), Integer.MAX_VALUE));
     }
 
     @Override
     public void onInit(String name, int poolSize, ProtoContext context) {
+        if (context.rootContext(Http2ContextImpl.class) == null) {
+            new Http2ContextImpl(this.serverMode, this.localSettings).attach(context);
+        }
         Http2EncoderContent state = context.rootContext(Http2EncoderContent.class);
         if (state == null) {
-            state = new Http2EncoderContent(this.serverMode, this.localSettings);
+            state = new Http2EncoderContent(this.serverMode);
             Http2EncoderContent shared = context.rootContext(Http2EncoderContent.class, state);
             if (shared != null) {
                 state = shared;
@@ -86,9 +91,26 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
     }
 
     @Override
+    public void onActive(ProtoContext context) {
+        Http2ContextImpl.require(context).activate(context);
+    }
+
+    @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
+        Http2TlsSupport tls = context.rootContext(Http2TlsSupport.class);
+        if (tls != null && tls.isRejected()) {
+            return true;
+        }
         try {
             Object eventData = event.getData();
+            if (eventData != null && eventData.getClass() == SoCloseEvent.class) {
+                Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+                Http2EncoderContent state = context.context(Http2EncoderContent.class);
+                if (state.isPrefaceSent() && !connection.hasSentGoaway() && !connection.controlOverflow()) {
+                    this.sendGoaway(context, new Http2GoawayEvent(0, connection.lastEmittedStreamId(), Http2ErrorCode.NO_ERROR, null));
+                }
+                return true;
+            }
             if (eventData instanceof Http2PingEvent) {
                 this.sendPing(context, (Http2PingEvent) eventData);
                 return false;
@@ -123,21 +145,139 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Http2Frame> dst) throws Throwable {
-        this.offerConnectionPrefaceIfNeeded(context, dst);
-        this.flushPendingControlFrames(context, dst);
         Http2EncoderContent state = context.context(Http2EncoderContent.class);
+        if (state.isReleased()) {
+            return ProtoStatus.Next;
+        }
+        Http2TlsSupport tls = context.rootContext(Http2TlsSupport.class);
+        if (tls != null && tls.isRejected()) {
+            state.release();
+            src.skipMessage(src.queueSize());
+            return ProtoStatus.Next;
+        }
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        if (!state.beginEncoding()) {
+            return ProtoStatus.Next;
+        }
+
+        try {
+            this.offerConnectionPrefaceIfNeeded(context, dst);
+            connection.applyPendingEncoderSettings(state);
+            if (state.hasPendingPreface() || !this.flushPendingControlFrames(context, dst)) {
+                return ProtoStatus.Next;
+            }
+
+            if (state.isClosingAfterError()) {
+                state.releaseStreams();
+                src.skipMessage(src.queueSize());
+                return ProtoStatus.Next;
+            }
+
+            // Maintain input and output progress while draining.
+            do {
+                this.admitMessages(state, connection, context, src);
+                Iterator<Http2OutboundStream> iterator = state.drainStreams();
+                while (!state.isClosingAfterError() && iterator.hasNext()) {
+                    Http2OutboundStream stream = iterator.next();
+                    // Connection and stream must still accept output.
+                    while (!state.isClosingAfterError() && !stream.canceled &&
+                            // Input and downstream capacity must both be available.
+                            stream.input.hasMore() && dst.hasSlot()) {
+                        boolean complete;
+                        try {
+                            complete = this.encodeHttpObject(state, stream, context, stream.input.peekMessage(), dst);
+                        } catch (HttpProtocolStreamException e) {
+                            stream.release();
+                            this.handleStreamError(context, e);
+                            if (state.isReleased()) {
+                                return ProtoStatus.Next;
+                            }
+
+                            break;
+                        } catch (RuntimeException | Error e) {
+                            stream.release();
+                            throw e;
+                        }
+                        // A synchronous END_STREAM callback may close and release the stream map.
+                        if (state.isReleased()) {
+                            return ProtoStatus.Next;
+                        }
+                        if (!complete) {
+                            break;
+                        }
+
+                        stream.completeMessage();
+                        if (state.isReleased()) {
+                            return ProtoStatus.Next;
+                        }
+                    }
+                    if (stream.canceled || (!stream.input.hasMore() && !stream.stream.canSendData() && !stream.trailersSent)) {
+                        stream.input.discard();
+                        stream.stream.outbound(null);
+                        iterator.remove();
+                        connection.retireCompletedStream(stream.stream);
+                    }
+                    if (state.hasOpenHeaderBlock() || !dst.hasSlot()) {
+                        break;
+                    }
+                }
+            } while (!state.isClosingAfterError() && src.hasMore() && dst.hasSlot() &&
+                    // Finish any pending header block first.
+                    !state.hasOpenHeaderBlock());
+            this.flushPendingControlFrames(context, dst);
+            return ProtoStatus.Next;
+        } finally {
+            state.finishEncoding();
+        }
+    }
+
+    @Override
+    public void onClose(ProtoContext context) {
+        Http2EncoderContent state = context.context(Http2EncoderContent.class);
+        if (state != null) {
+            state.release();
+        }
+    }
+
+    private void admitMessages(Http2EncoderContent state, Http2DecoderContent connection, ProtoContext context, ProtoRcvQueue<HttpObject> src) {
         while (src.hasMore()) {
-            HttpObject msg = src.takeMessage();
-            if (msg == null) {
+            HttpObject message = src.peekMessage();
+            if (message == null) {
+                src.skipMessage(1);
                 continue;
             }
-            try {
-                this.encodeHttpObject(state, context, msg, dst);
-            } finally {
-                msg.release();
+
+            long streamId;
+            if (message instanceof HttpResponse) {
+                streamId = this.resolveResponseStreamId(state, context, message);
+            } else if (message instanceof HttpRequest && message.streamId() <= 0) {
+                if (connection.lastLocalOpenedStreamId() > 0) {
+                    state.reserveStreamId(connection.lastLocalOpenedStreamId());
+                }
+                streamId = state.allocateNextStreamId();
+            } else {
+                streamId = this.resolveActiveStreamId(state, message);
             }
+            message.streamId(streamId);
+            if (message instanceof HttpRequest) {
+                state.reserveStreamId(streamId);
+            }
+            Http2Stream stream = connection.getStream(streamId);
+            if (stream == null) {
+                boolean idle = connection.isIdleStream(streamId);
+                if (idle && !this.serverMode) {
+                    stream = connection.getOrCreateStream(streamId);
+                } else {
+                    // A rejected server message must not allocate a peer request or local push ID.
+                    stream = new Http2Stream(streamId);
+                    if (!idle) {
+                        stream.state(Http2StreamState.CLOSED);
+                    }
+                }
+            }
+            Http2OutboundStream outbound = state.stream(stream, src);
+            src.drainToQueue(outbound.queueKey, 1);
         }
-        return ProtoStatus.Next;
     }
 
     @Override
@@ -157,251 +297,306 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
 
     private boolean handleProtocolError(ProtoContext context, HttpProtocolException protocolError) {
         if (protocolError instanceof HttpProtocolStreamException && protocolError.getStreamId() > 0) {
-            this.handleStreamError(context, protocolError);
-            return true;
+            try {
+                this.handleStreamError(context, protocolError);
+                return true;
+            } catch (HttpProtocolConnectionException overflow) {
+                protocolError = overflow;
+            }
         }
 
         this.handleConnectionError(context, protocolError);
-        context.getChannel().close();
+        if (context.context(Http2DecoderContent.class).controlOverflow()) {
+            context.getChannel().closeNow();
+        } else {
+            context.getChannel().close();
+        }
         return false;
     }
 
-    private boolean offerConnectionPrefaceIfNeeded(ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
+    private void offerConnectionPrefaceIfNeeded(ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
         Http2EncoderContent state = context.context(Http2EncoderContent.class);
-        if (state == null || state.isPrefaceSent()) {
-            return false;
-        }
-        // Mark first to avoid re-entrant duplicate preface emission on synchronous transports.
-        state.markPrefaceSent();
-
-        if (this.serverMode) {
-            int initialWindowSize = this.localSettings.initialWindowSize();
-            dst.offerMessage(serverSettingsFrame(this.localSettings));
-            if (initialWindowSize > 65535) {
-                dst.offerMessage(buildWindowUpdateFrame(0, initialWindowSize - 65535));
+        if (!state.isPrefaceSent()) {
+            state.markPrefaceSent();
+            if (this.serverMode) {
+                state.queuePreface(serverSettingsFrame(this.localSettings));
+            } else {
+                state.queuePreface(Http2ConnectionPreface.newClientFrame());
+                state.queuePreface(settingsFrame(false, toSettingsMap(this.localSettings)));
             }
-        } else {
-            dst.offerMessage(new Http2Frame(Http2FrameType.PREFACE, 0, 0, CLIENT_PREFACE));
-            dst.offerMessage(settingsFrame(false, toSettingsMap(this.localSettings)));
-        }
 
-        return true;
+            int initialConnectionCredit = this.localSettings.connectionWindowSize() - 65535;
+            if (initialConnectionCredit > 0) {
+                state.queuePreface(buildWindowUpdateFrame(0, initialConnectionCredit));
+            }
+        }
+        while (dst.hasSlot() && state.hasPendingPreface()) {
+            Http2Frame frame = state.pollPrefaceFrame();
+            if (frame.type() == Http2FrameType.SETTINGS) {
+                context.context(Http2DecoderContent.class).markLocalSettingsSent((int) this.localSettings.headerTableSize());
+            } else if (frame.type() == Http2FrameType.WINDOW_UPDATE) {
+                context.context(Http2DecoderContent.class).receiveWindowUpdateSent(0, this.localSettings.connectionWindowSize() - 65535);
+            }
+            dst.offerMessage(frame);
+        }
     }
 
     private boolean flushPendingControlFrames(ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
-        Http2DecoderContent decoderState = context.context(Http2DecoderContent.class);
-        if (decoderState == null) {
+        Http2EncoderContent state = context.context(Http2EncoderContent.class);
+        if (state.hasPendingPreface() || !this.flushHeaderBlock(state, context, dst)) {
             return false;
         }
 
-        boolean hasAny = false;
-        if (decoderState != null) {
-            if (decoderState.consumeSettingsAck()) {
-                dst.offerMessage(settingsFrame(true, null));
-                hasAny = true;
-            }
-
-            byte[] pingPayload;
-            while ((pingPayload = decoderState.pollPendingPingAck()) != null) {
-                dst.offerMessage(pingFrame(true, pingPayload));
-                hasAny = true;
-            }
-
-            Http2DecoderContent.PendingWindowUpdate windowUpdate;
-            while ((windowUpdate = decoderState.pollPendingWindowUpdate()) != null) {
-                Http2Frame frame = buildWindowUpdateFrame(windowUpdate.streamId(), windowUpdate.increment());
+        Http2DecoderContent decoder = context.context(Http2DecoderContent.class);
+        while (!state.isReleased() && dst.hasSlot()) {
+            Http2Frame frame = this.nextControlFrame(decoder);
+            if (frame != null) {
                 dst.offerMessage(frame);
-                hasAny = true;
+                continue;
+            }
+
+            Object control = state.pollControl(decoder);
+            if (control == null) {
+                return true;
+            }
+
+            if (control instanceof Http2Frame controlFrame) {
+                // A SETTINGS reduction can arrive while GOAWAY is waiting for a send slot.
+                int peerLimit = decoder.remoteMaxFrameSize();
+                if (controlFrame.type() == Http2FrameType.GOAWAY && controlFrame.payloadLength() > peerLimit) {
+                    controlFrame = new Http2Frame(controlFrame.type(), controlFrame.flags(), controlFrame.streamId(), controlFrame.payload(), controlFrame.payloadOffset(), peerLimit);
+                }
+                if (controlFrame.type() == Http2FrameType.RST_STREAM) {
+                    decoder.recordSentReset(controlFrame.streamId());
+                }
+                dst.offerMessage(controlFrame);
+            } else if (control instanceof Http2EncoderContent.PendingRequestRejection rejection) {
+                this.writeRequestRejection(context, dst, state, decoder, rejection.streamId());
+            } else {
+                Http2EncoderContent.PendingPush push = (Http2EncoderContent.PendingPush) control;
+                try {
+                    Http2Stream promised = decoder.getStream(push.promisedStreamId);
+                    if (promised == null || promised.state() != Http2StreamState.IDLE) {
+                        continue;
+                    }
+                    if (state.isClosingAfterError()) {
+                        decoder.closeStream(push.promisedStreamId);
+                        continue;
+                    }
+                    if (!decoder.canSendPushPromise(push.streamId)) {
+                        decoder.closeStream(push.promisedStreamId);
+                        this.fireEventRcv(context, Http2ResetEvent.class, new Http2ResetEvent(push.promisedStreamId, Http2ErrorCode.CANCEL).remote(false));
+                        continue;
+                    }
+
+                    promised.state(Http2StreamState.RESERVED_LOCAL);
+                    decoder.recordLocalStreamOpened(push.promisedStreamId);
+                    state.stageHeaderBlock(push.streamId, push.promisedStreamId, state.encodeHeaders(push.headers), false);
+                } finally {
+                    push.headers.release();
+                }
+                if (!this.flushHeaderBlock(state, context, dst)) {
+                    return false;
+                }
             }
         }
-        return hasAny;
+
+        return false;
     }
 
-    ProtoStatus flushPendingFrames(ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
-        boolean hasAny = this.offerConnectionPrefaceIfNeeded(context, dst);
-        if (this.flushPendingControlFrames(context, dst)) {
-            hasAny = true;
-        }
-        return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
-    }
-
-    private void encodeHttpObject(Http2EncoderContent state, ProtoContext context, HttpObject msg, ProtoSndQueue<Http2Frame> dst) {
-        if (msg instanceof FullHttpResponse) {
-            this.encodeFullResponse(state, context, (FullHttpResponse) msg, dst);
+    private void writeRequestRejection(ProtoContext context, ProtoSndQueue<Http2Frame> dst, Http2EncoderContent encoder, Http2DecoderContent connection, long streamId) {
+        Http2Stream stream = connection.getStream(streamId);
+        if (stream == null || !stream.isRejectingInitialFields()) {
             return;
         }
-        if (msg instanceof FullHttpRequest) {
-            this.encodeFullRequest(state, context, (FullHttpRequest) msg, dst);
+        if (encoder.isClosingAfterError() || connection.discardAfterSentGoaway(streamId)) {
+            connection.closeStream(streamId);
             return;
         }
 
-        if (msg instanceof HttpResponse) {
-            this.bindResponse(state, context, (HttpResponse) msg);
-            return;
+        // Encode on demand so the rejection observes every pending HPACK table size update.
+        encoder.beginHeaderEncode();
+        encoder.encodeHeader(HttpHeaderNames.PSEUDO_STATUS, "400", false);
+        byte[] block = encoder.finishHeaderEncode();
+        int flags = Http2Flags.END_HEADERS;
+        if (stream.state() == Http2StreamState.OPEN) {
+            flags |= Http2Flags.END_STREAM;
         }
-        if (msg instanceof HttpRequest) {
-            this.bindRequest(state, (HttpRequest) msg);
-            return;
-        }
-        if (msg instanceof TrailerHttpHeaders) {
-            this.encodeTrailerHeaders(state, context, (TrailerHttpHeaders) msg, dst);
-            return;
-        }
-        if (msg instanceof HttpHeaders) {
-            this.encodeHeaderBlock(state, context, (HttpHeaders) msg, dst);
-            return;
-        }
-        if (msg instanceof LastHttpContent) {
-            this.encodeLastContent(state, context, (LastHttpContent) msg, dst);
-            return;
-        }
-        if (msg instanceof HttpByteBuf) {
-            this.encodeByteBuf(state, context, (HttpByteBuf) msg, dst);
-            return;
-        }
-        if (msg instanceof HttpContent) {
-            this.encodeContent(state, context, (HttpContent) msg, dst);
-        }
+        dst.offerMessage(Http2Frame.headers(streamId, flags, block));
+
+        // If the peer already ended its side, RST_STREAM closes the stream after the status.
+        connection.closeStream(streamId);
+        encoder.offerControl(connection, resetStreamFrame(streamId, Http2ErrorCode.PROTOCOL_ERROR));
+        this.fireEventRcv(context, Http2ResetEvent.class, new Http2ResetEvent(streamId, Http2ErrorCode.PROTOCOL_ERROR).remote(false));
     }
 
-    private void bindRequest(Http2EncoderContent state, HttpRequest request) {
-        long streamId = request.streamId();
-        if (streamId > 0) {
-            state.setCurrentStreamId(streamId);
-        } else if (!this.serverMode) {
-            request.streamId(state.allocateNextStreamId());
+    private Http2Frame nextControlFrame(Http2DecoderContent state) {
+        if (state.consumeSettingsAck()) {
+            return Http2Frame.settingsAck();
         }
 
-        state.pendingRequest(request);
-        state.trailingHeadersSent(false);
-    }
-
-    private void bindResponse(Http2EncoderContent state, ProtoContext context, HttpResponse response) {
-        long streamId = this.resolveResponseStreamId(state, context, response);
-        response.streamId(streamId);
-        state.pendingResponse(response);
-        state.trailingHeadersSent(false);
-    }
-
-    private void encodeFullResponse(Http2EncoderContent state, ProtoContext context, FullHttpResponse response, ProtoSndQueue<Http2Frame> dst) {
-        long streamId = this.resolveResponseStreamId(state, context, response);
-        ByteBuf body = response.content();
-        boolean hasBody = body != null && body.readableBytes() > 0;
-        boolean webSocketUpgrade = isWebSocketUpgradeHandshake(response);
-        this.encodeHeaders(state, this.buildResponseHeaders(response, response), streamId, !hasBody && !webSocketUpgrade, dst);
-        if (hasBody) {
-            this.encodeData(context, streamId, body, true, dst);
-        } else if (!webSocketUpgrade) {
-            this.recordOutboundHalfClosed(context, streamId);
-        }
-        state.clearPendingStartLine();
-        state.trailingHeadersSent(false);
-    }
-
-    private void encodeFullRequest(Http2EncoderContent state, ProtoContext context, FullHttpRequest request, ProtoSndQueue<Http2Frame> dst) {
-        long streamId = request.streamId() > 0 ? request.streamId() : state.allocateNextStreamId();
-        request.streamId(streamId);
-        ByteBuf body = request.content();
-        boolean hasBody = body != null && body.readableBytes() > 0;
-        boolean webSocketUpgrade = isWebSocketUpgradeHandshake(request) || isStandardWebSocketConnect(request, request);
-        this.encodeHeaders(state, this.buildRequestHeaders(request, request), streamId, !hasBody && !webSocketUpgrade, dst);
-        if (hasBody) {
-            this.encodeData(context, streamId, body, true, dst);
-        } else if (!webSocketUpgrade) {
-            this.recordOutboundHalfClosed(context, streamId);
-        }
-        state.clearPendingStartLine();
-        state.trailingHeadersSent(false);
-    }
-
-    private void encodeHeaderBlock(Http2EncoderContent state, ProtoContext context, HttpHeaders headers, ProtoSndQueue<Http2Frame> dst) {
-        if (state.hasPendingStartLine()) {
-            long streamId = this.resolveActiveStreamId(state, headers);
-            this.encodePendingStartLine(state, headers, streamId, false, dst);
-            return;
+        byte[] ping = state.pollPendingPingAck();
+        if (ping != null) {
+            return pingFrame(true, ping);
         }
 
-        String msg = "HTTP/2: missing request/response start-line before header block";
-        throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, msg);
+        Http2DecoderContent.PendingWindowUpdate update = state.pollPendingWindowUpdate();
+        return update != null ? buildWindowUpdateFrame(update.streamId(), update.increment()) : null;
     }
 
-    private void encodeTrailerHeaders(Http2EncoderContent state, ProtoContext context, TrailerHttpHeaders headers, ProtoSndQueue<Http2Frame> dst) {
-        long streamId = this.resolveActiveStreamId(state, headers);
-        this.encodeHeaders(state, this.buildTrailerHeaders(headers), streamId, true, dst);
-        this.recordOutboundHalfClosed(context, streamId);
-        state.trailingHeadersSent(true);
-        state.clearPendingStartLine();
-    }
-
-    private void encodeContent(Http2EncoderContent state, ProtoContext context, HttpContent content, ProtoSndQueue<Http2Frame> dst) {
-        ByteBuf body = content.content();
-        if (body == null || body.readableBytes() == 0) {
-            return;
+    private boolean encodeHttpObject(Http2EncoderContent state, Http2OutboundStream stream, ProtoContext context, HttpObject message, ProtoSndQueue<Http2Frame> dst) {
+        if (message.isBad()) {
+            throw stream.error("cannot send a malformed message");
+        }
+        if (!this.serverMode && (stream.stream.streamId() & 1) == 0) {
+            throw stream.error("client messages require a client-initiated stream");
         }
 
-        long streamId = this.ensureHeaderBlock(state, context, content, dst);
-        this.encodeData(context, streamId, body, false, dst);
-    }
-
-    private void encodeByteBuf(Http2EncoderContent state, ProtoContext context, HttpByteBuf content, ProtoSndQueue<Http2Frame> dst) {
-        ByteBuf body = content.content();
-        if (body == null || body.readableBytes() == 0) {
-            return;
-        }
-
-        long streamId = this.ensureHeaderBlock(state, context, content, dst);
-        this.encodeData(context, streamId, body, false, dst);
-    }
-
-    private void encodeLastContent(Http2EncoderContent state, ProtoContext context, LastHttpContent lastContent, ProtoSndQueue<Http2Frame> dst) {
-        long streamId = this.ensureHeaderBlock(state, context, lastContent, dst);
-        ByteBuf body = lastContent.content();
-        int bodyLen = body != null ? body.readableBytes() : 0;
-        boolean pendingUpgradeStream = state.consumePendingUpgradeStream(streamId);
-        if (state.trailingHeadersSent()) {
-            if (bodyLen > 0) {
-                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: trailing headers must be followed by an empty LastHttpContent");
+        if (this.serverMode) {
+            if (stream.stream.state() == Http2StreamState.IDLE) {
+                throw stream.error("response requires a received request or a sent PUSH_PROMISE");
             }
-            state.trailingHeadersSent(false);
-            state.clearPendingStartLine();
-            return;
+            if (stream.stream.state() == Http2StreamState.RESERVED_LOCAL && !context.context(Http2DecoderContent.class).hasLocalStreamCapacity()) {
+                return false;
+            }
         }
-        if (pendingUpgradeStream && bodyLen == 0) {
-            state.clearPendingStartLine();
-            state.trailingHeadersSent(false);
-            return;
+        if (!this.serverMode && stream.stream.state() == Http2StreamState.IDLE && !context.context(Http2DecoderContent.class).canStartRequest(stream.stream)) {
+            return false;
         }
-        this.encodeData(context, streamId, body != null ? body : context.byteBufAllocator().buffer(0), true, dst);
-        this.recordOutboundHalfClosed(context, streamId);
-        state.clearPendingStartLine();
-        state.trailingHeadersSent(false);
+        if (message instanceof FullHttpResponse || message instanceof FullHttpRequest) {
+            return this.encodeFullMessage(state, stream, context, message, dst);
+        }
+        if (message instanceof HttpResponse response) {
+            this.requireStart(stream, false);
+            stream.stageResponse(response);
+            return true;
+        }
+        if (message instanceof HttpRequest request) {
+            this.requireStart(stream, true);
+            stream.stageRequest(request);
+            return true;
+        }
+        if (message instanceof HttpHeaders) {
+            if (stream.phase != 0) {
+                return true;
+            }
+
+            stream.phase = 1;
+            if (message instanceof TrailerHttpHeaders) {
+                stream.requireTrailers(0);
+                HttpHeaders headers = this.buildTrailerHeaders((HttpHeaders) message, stream);
+                stream.trailersSent = true;
+                return this.encodeHeaders(state, context, headers, stream.stream.streamId(), true, dst);
+            }
+            stream.appendInitialHeaders((HttpHeaders) message);
+            return !(message instanceof LastHttpHeaders) || this.encodeStartLine(state, stream, context, dst);
+        }
+
+        if (!(message instanceof HttpContent) && !(message instanceof HttpByteBuf)) {
+            throw stream.error("unsupported outgoing object");
+        }
+
+        ByteBuf body = message instanceof HttpContent ? ((HttpContent) message).content() : message instanceof HttpByteBuf ? ((HttpByteBuf) message).content() : null;
+        boolean endStream = message instanceof LastHttpContent;
+        if (stream.hasStartLine() && !this.encodeStartLine(state, stream, context, dst)) {
+            return false;
+        }
+        if (endStream && stream.trailersSent) {
+            if (body != null && body.readableBytes() > 0) {
+                throw new HttpProtocolStreamException(stream.stream.streamId(), Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: nonempty content after trailers");
+            }
+
+            stream.trailersSent = false;
+            return true;
+        }
+        boolean completesConnectResponse = !stream.informational && endStream && stream.handshakePending && (body == null || body.readableBytes() == 0);
+        if (stream.informational || completesConnectResponse) {
+            stream.checkContent(body != null ? body.readableBytes() : 0, false);
+            stream.handshakePending = false;
+            if (endStream) {
+                stream.informational = false;
+            }
+            return true;
+        }
+
+        stream.handshakePending = false;
+        return this.encodeData(context, stream, body, endStream, dst);
+    }
+
+    private boolean encodeFullMessage(Http2EncoderContent state, Http2OutboundStream stream, ProtoContext context, HttpObject message, ProtoSndQueue<Http2Frame> dst) {
+        FullHttpRequest request = message instanceof FullHttpRequest ? (FullHttpRequest) message : null;
+        FullHttpResponse response = message instanceof FullHttpResponse ? (FullHttpResponse) message : null;
+        ByteBuf body = request != null ? request.content() : response.content();
+        boolean hasBody = body != null && body.readableBytes() > 0;
+        boolean hasTrailers = request != null ? request.hasTrailingHeaders() : response.hasTrailingHeaders();
+        if (stream.phase == 0) {
+            this.requireStart(stream, request != null);
+            HttpVersion sourceVersion = request != null ? request.protocolVersion() : response.protocolVersion();
+            stream.http1Message = sourceVersion.majorVersion() == 1;
+            HttpHeaders headers = request != null ? this.buildRequestHeaders(request.method().name(), request.uri(), request.isMethodSensitive(), request.isUriSensitive(), request.scheme(), request.isSchemeSensitive(), request, stream) : this.buildResponseHeaders(response.status().codeAsString(), response.isStatusSensitive(), response, stream);
+            try {
+                stream.beginFields(this.validateHeaders(context, headers, stream.stream.streamId(), request != null, false), headers);
+                stream.checkContent(body != null ? body.readableBytes() : 0, true);
+                if (hasTrailers) {
+                    stream.requireTrailers(body != null ? body.readableBytes() : 0);
+                    HttpHeaders trailers = this.buildTrailerHeaders(request != null ? request.trailingHeaders() : response.trailingHeaders(), stream);
+                    trailers.release();
+                }
+            } catch (RuntimeException | Error e) {
+                headers.release();
+                throw e;
+            }
+            stream.recordValidatedContent(body != null ? body.readableBytes() : 0);
+            stream.phase = 1;
+            if (!this.encodeHeaders(state, context, headers, stream.stream.streamId(), !hasBody && !hasTrailers && !stream.informational && !stream.tunnel, dst)) {
+                return false;
+            }
+        }
+        if (stream.phase == 1) {
+            if (hasBody && !this.encodeData(context, stream, body, !hasTrailers && !stream.tunnel, dst)) {
+                return false;
+            }
+            stream.phase = 2;
+        }
+        if (stream.phase == 2) {
+            stream.phase = 3;
+            if (hasTrailers && !this.encodeHeaders(state, context, this.buildTrailerHeaders(request != null ? request.trailingHeaders() : response.trailingHeaders(), stream), stream.stream.streamId(), true, dst)) {
+                return false;
+            }
+        }
+        stream.clearStartLine();
+        stream.trailersSent = false;
+        stream.informational = false;
+        return true;
+    }
+
+    private void requireStart(Http2OutboundStream stream, boolean request) {
+        if (request == this.serverMode) {
+            throw stream.error("wrong outgoing message role");
+        }
+        stream.requireStart();
+    }
+
+    private boolean encodeStartLine(Http2EncoderContent state, Http2OutboundStream stream, ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
+        HttpHeaders headers = stream.requestPending ? this.buildRequestHeaders(stream.method, stream.path, stream.methodSensitive, stream.pathSensitive, stream.scheme, stream.schemeSensitive, stream.pendingHeaders, stream) : this.buildResponseHeaders(stream.statusCode, stream.statusSensitive, stream.pendingHeaders, stream);
+        try {
+            stream.beginFields(this.validateHeaders(context, headers, stream.stream.streamId(), stream.requestPending, false), headers);
+            stream.handshakePending = stream.tunnel;
+        } catch (RuntimeException | Error e) {
+            headers.release();
+            throw e;
+        }
+        stream.clearStartLine();
+        return this.encodeHeaders(state, context, headers, stream.stream.streamId(), false, dst);
     }
 
     private void recordOutboundHalfClosed(ProtoContext context, long streamId) {
+        Http2Stream stream = context.context(Http2DecoderContent.class).getStream(streamId);
+        if (stream != null && !stream.markLocalHalfClosed()) {
+            return;
+        }
+
         this.fireEventRcv(context, Http2StreamCloseEvent.class, new Http2StreamCloseEvent(streamId, false).remote(false));
-    }
-
-    private long ensureHeaderBlock(Http2EncoderContent state, ProtoContext context, HttpObject content, ProtoSndQueue<Http2Frame> dst) {
-        long streamId = this.resolveActiveStreamId(state, content);
-        if (state.hasPendingStartLine()) {
-            this.encodePendingStartLine(state, null, streamId, false, dst);
-        }
-        return streamId;
-    }
-
-    private void encodePendingStartLine(Http2EncoderContent state, HttpHeaders regularHeaders, long streamId, boolean endStream, ProtoSndQueue<Http2Frame> dst) {
-        if (!state.hasPendingStartLine()) {
-            String msg = "HTTP/2: missing request/response start-line before header block";
-            throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, msg);
-        }
-
-        if (isWebSocketUpgradeHandshake(regularHeaders) || (state.pendingStartLineIsRequest() && isStandardWebSocketConnect(state.pendingMethod(), regularHeaders))) {
-            state.markPendingUpgradeStream(streamId);
-        }
-
-        HttpHeaders headers = state.pendingStartLineIsRequest() ? this.buildRequestHeaders(state.pendingMethod(), state.pendingPath(), regularHeaders) : this.buildResponseHeaders(state.pendingStatus(), regularHeaders);
-        this.encodeHeaders(state, headers, streamId, endStream, dst);
-        state.clearPendingStartLine();
     }
 
     private long resolveResponseStreamId(Http2EncoderContent state, ProtoContext context, HttpObject responseObject) {
@@ -409,13 +604,14 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         Http2DecoderContent decoderState = context.context(Http2DecoderContent.class);
         if (streamId > 0) {
             state.setCurrentStreamId(streamId);
-            if (decoderState != null) {
+            if (decoderState != null && !Http2MessageFields.informational(responseObject)) {
                 decoderState.removeFromResponseQueue(streamId);
             }
             return streamId;
         }
+
         if (decoderState != null) {
-            long queuedStreamId = decoderState.pollResponseStreamId();
+            long queuedStreamId = Http2MessageFields.informational(responseObject) ? decoderState.peekResponseStreamId() : decoderState.pollResponseStreamId();
             streamId = queuedStreamId;
             if (streamId > 0) {
                 state.setCurrentStreamId(queuedStreamId);
@@ -453,142 +649,325 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, msg);
     }
 
-    private HttpHeaders buildResponseHeaders(HttpResponse response, HttpHeaders regularHeaders) {
-        return this.buildResponseHeaders(response.status().code(), regularHeaders);
-    }
-
-    private HttpHeaders buildResponseHeaders(int statusCode, HttpHeaders regularHeaders) {
-        HttpHeaders target = new DefaultHttpHeaders();
-        target.addHeader(HttpHeaderNames.PSEUDO_STATUS, String.valueOf(statusCode));
-        this.copyRegularHeaders(regularHeaders, target, shouldPreserveWebSocketUpgradeHeaders(regularHeaders));
-        return target;
-    }
-
-    private HttpHeaders buildRequestHeaders(HttpRequest request, HttpHeaders regularHeaders) {
-        return this.buildRequestHeaders(request.method().name(), request.uri(), regularHeaders);
-    }
-
-    private HttpHeaders buildRequestHeaders(String method, String uri, HttpHeaders regularHeaders) {
-        HttpHeaders target = new DefaultHttpHeaders();
-        target.addHeader(HttpHeaderNames.PSEUDO_METHOD, method);
-        target.addHeader(HttpHeaderNames.PSEUDO_PATH, uri);
-        String protocol = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.PSEUDO_PROTOCOL) : null;
-        if (StringUtils.isNotBlank(protocol)) {
-            target.addHeader(HttpHeaderNames.PSEUDO_PROTOCOL, protocol);
+    private HttpHeaders buildResponseHeaders(String statusCode, boolean sensitive, HttpHeaders regularHeaders, Http2OutboundStream stream) {
+        // A native 426 requires Upgrade. HTTP/2 prohibits that field and cannot switch protocols.
+        if (!stream.http1Message && StringUtils.equals(HttpStatus.UPGRADE_REQUIRED.codeAsString(), statusCode)) {
+            throw new HttpProtocolStreamException(stream.stream.streamId(), Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2 cannot originate a 426 Upgrade Required response");
         }
-        String host = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.HOST) : null;
-        if (StringUtils.isNotBlank(host)) {
-            target.addHeader(HttpHeaderNames.PSEUDO_AUTHORITY, host);
+
+        HttpHeaders target = HttpObjectUtils.newHeaders();
+        try {
+            target.addHeader(HttpHeaderNames.PSEUDO_STATUS, statusCode, sensitive);
+            this.copyRegularHeaders(regularHeaders, target, stream, false, false);
+            if (StringUtils.equals(HttpStatus.METHOD_NOT_ALLOWED.codeAsString(), statusCode) && !target.containsHeader(HttpHeaderNames.ALLOW)) {
+                throw new HttpProtocolStreamException(stream.stream.streamId(), Http2ErrorCode.PROTOCOL_ERROR, "405 requires an Allow field");
+            }
+            if (!StringUtils.equals(HttpStatus.NOT_MODIFIED.codeAsString(), statusCode) && !stream.stream.isRequestMethod(HttpMethod.HEAD)) {
+                this.requireDecodedTransferContent(regularHeaders, stream);
+            }
+            String challengeField = HttpHeaderUtils.requiredAuthenticationChallenge(statusCode);
+            if (challengeField != null) {
+                List<String> challenges = target.getValues(challengeField);
+                if (challenges.isEmpty() || !challenges.stream().allMatch(HttpHeaderUtils::hasValidAuthenticationChallenges)) {
+                    throw new HttpProtocolStreamException(stream.stream.streamId(), Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2 response requires valid " + challengeField + " challenges");
+                }
+            }
+            return target;
+        } catch (RuntimeException | Error e) {
+            target.release();
+            throw e;
         }
-        String schemeName = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.X_FORWARDED_PROTO) : null;
-        target.addHeader(HttpHeaderNames.PSEUDO_SCHEME, StringUtils.isNotBlank(schemeName) ? schemeName : this.scheme.name());
-        this.copyRegularHeaders(regularHeaders, target, shouldPreserveWebSocketUpgradeHeaders(regularHeaders));
-        return target;
     }
 
-    private HttpHeaders buildTrailerHeaders(HttpHeaders regularHeaders) {
-        HttpHeaders target = new DefaultHttpHeaders();
-        this.copyRegularHeaders(regularHeaders, target, false);
-        return target;
+    private HttpHeaders buildRequestHeaders(String method, String uri, boolean methodSensitive, boolean uriSensitive, String requestScheme, boolean schemeSensitive, HttpHeaders regularHeaders, Http2OutboundStream stream) {
+        this.requireDecodedTransferContent(regularHeaders, stream);
+        long streamId = stream.stream.streamId();
+        HttpHeaders target = HttpObjectUtils.newHeaders();
+
+        try {
+            if (stream.http1Message) {
+                try {
+                    HttpUriUtils.validateHttp1RequestTarget(uri, HttpMethod.valueOf(method));
+                } catch (HttpProtocolException | IllegalArgumentException e) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: invalid HTTP/1 request target: " + e.getMessage());
+                }
+            }
+            target.addHeader(HttpHeaderNames.PSEUDO_METHOD, method, methodSensitive);
+            String protocol = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.PSEUDO_PROTOCOL) : null;
+            boolean classicConnect = StringUtils.equals("CONNECT", method) && protocol == null;
+            String authority = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.PSEUDO_AUTHORITY) : null;
+            if (classicConnect) {
+                if (uriSensitive) {
+                    target.addHeader(HttpHeaderNames.PSEUDO_AUTHORITY, uri, true);
+                }
+                this.addMappedHeader(target, HttpHeaderNames.PSEUDO_AUTHORITY, uri, regularHeaders, authority != null ? HttpHeaderNames.PSEUDO_AUTHORITY : HttpHeaderNames.HOST);
+            } else {
+                if (protocol != null) {
+                    this.addMappedHeader(target, HttpHeaderNames.PSEUDO_PROTOCOL, protocol, regularHeaders, HttpHeaderNames.PSEUDO_PROTOCOL);
+                }
+                String host = authority != null ? authority : regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.HOST) : null;
+                String schemeName = regularHeaders != null ? regularHeaders.getString(HttpHeaderNames.PSEUDO_SCHEME) : null;
+                boolean invalidExplicitScheme = schemeName != null && !HttpUriUtils.isUriScheme(schemeName);
+                boolean invalidRequestScheme = requestScheme != null && !HttpUriUtils.isUriScheme(requestScheme);
+                if (invalidExplicitScheme || invalidRequestScheme) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: invalid request scheme");
+                }
+
+                if (requestScheme != null) {
+                    if (schemeName != null && !StringUtils.equalsIgnoreCase(requestScheme, schemeName)) {
+                        throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: conflicting request scheme");
+                    }
+                    schemeName = requestScheme;
+                }
+                boolean absolute = stream.http1Message && !uri.startsWith("/") && !StringUtils.equals(uri, "*");
+                String path = uri;
+                if (absolute) {
+                    Http2RequestTarget absoluteTarget = new Http2RequestTarget(uri, method);
+                    if (schemeName != null && !StringUtils.equalsIgnoreCase(absoluteTarget.scheme(), schemeName)) {
+                        throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: conflicting absolute-target scheme");
+                    }
+
+                    schemeName = absoluteTarget.scheme();
+                    schemeSensitive |= uriSensitive;
+                    host = absoluteTarget.authority();
+                    if (authority != null && !StringUtils.equals(authority, host)) {
+                        if (host == null || !(StringUtils.equalsIgnoreCase("http", schemeName) || StringUtils.equalsIgnoreCase("https", schemeName))) {
+                            throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: conflicting absolute-target authority");
+                        }
+
+                        try {
+                            HttpUriUtils.validateAuthority(authority, true, false);
+                        } catch (HttpProtocolException e) {
+                            throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: invalid explicit authority: " + e.getMessage());
+                        }
+                        if (!Http2MessageFields.sameAuthority(host, authority, schemeName)) {
+                            throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: conflicting absolute-target authority");
+                        }
+                    }
+                    path = absoluteTarget.path();
+                }
+                if (schemeName == null) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: request target scheme is required");
+                }
+
+                target.addHeader(HttpHeaderNames.PSEUDO_PATH, path, uriSensitive);
+                if (host != null) {
+                    if (absolute) {
+                        if (uriSensitive) {
+                            target.addHeader(HttpHeaderNames.PSEUDO_AUTHORITY, host, true);
+                        }
+                        this.addMappedHeader(target, HttpHeaderNames.PSEUDO_AUTHORITY, host, regularHeaders, HttpHeaderNames.PSEUDO_AUTHORITY);
+                    } else {
+                        this.addMappedHeader(target, HttpHeaderNames.PSEUDO_AUTHORITY, host, regularHeaders, authority != null ? HttpHeaderNames.PSEUDO_AUTHORITY : HttpHeaderNames.HOST);
+                    }
+                }
+                schemeName = StringUtils.lowerCase(schemeName, Locale.ROOT);
+                if (schemeSensitive) {
+                    target.addHeader(HttpHeaderNames.PSEUDO_SCHEME, schemeName, true);
+                }
+                this.addMappedHeader(target, HttpHeaderNames.PSEUDO_SCHEME, schemeName, regularHeaders, HttpHeaderNames.PSEUDO_SCHEME);
+            }
+            this.copyRegularHeaders(regularHeaders, target, stream, true, false);
+            return target;
+        } catch (RuntimeException | Error e) {
+            target.release();
+            throw e;
+        }
     }
 
-    private void copyRegularHeaders(HttpHeaders source, HttpHeaders target, boolean preserveWebSocketUpgradeHeaders) {
+    private void addMappedHeader(HttpHeaders target, String name, String value, HttpHeaders source, String sourceName) {
+        if (source != null) {
+            source.forEachHeader((field, ignored, sensitive) -> {
+                if (sensitive && StringUtils.equalsIgnoreCase(field, sourceName) && !target.containsHeader(name)) {
+                    target.addHeader(name, value, true);
+                }
+            });
+        }
+        if (!target.containsHeader(name)) {
+            target.addHeader(name, value);
+        }
+    }
+
+    private HttpHeaders buildTrailerHeaders(HttpHeaders regularHeaders, Http2OutboundStream stream) {
+        long streamId = stream.stream.streamId();
+        HttpHeaders target = HttpObjectUtils.newHeaders();
+
+        try {
+            this.copyRegularHeaders(regularHeaders, target, stream, !this.serverMode, true);
+            this.validateHeaders(null, target, streamId, !this.serverMode, true);
+            stream.checkTrailers(target);
+            return target;
+        } catch (RuntimeException | Error e) {
+            target.release();
+            throw e;
+        }
+    }
+
+    private void requireDecodedTransferContent(HttpHeaders headers, Http2OutboundStream stream) {
+        // HTTP objects contain dechunked bytes. Any other transfer coding still applies to their content.
+        if (HttpHeaderUtils.hasAppliedTransferCoding(headers)) {
+            throw stream.error("decode the transfer coding before encoding the content in HTTP/2");
+        }
+    }
+
+    private void copyRegularHeaders(HttpHeaders source, HttpHeaders target, Http2OutboundStream stream, boolean request, boolean trailers) {
+        long streamId = stream.stream.streamId();
+        if (!trailers) {
+            stream.connectionFields = Set.of();
+        }
         if (source == null || source.headerSize() == 0) {
             return;
         }
 
-        for (String headerName : source.headerNames()) {
-            String name = headerName.toLowerCase();
-            boolean preserveHeader = preserveWebSocketUpgradeHeaders && (StringUtils.equals(HttpHeaderNames.CONNECTION, name) || StringUtils.equals(HttpHeaderNames.UPGRADE, name));
-            if (StringUtils.startsWith(name, ":") ||                        //
-                    (!preserveHeader && StringUtils.equals(HttpHeaderNames.CONNECTION, name)) ||       //
-                    StringUtils.equals(HttpHeaderNames.TRANSFER_ENCODING, name) ||//
-                    StringUtils.equals(HttpHeaderNames.KEEP_ALIVE, name) ||       //
-                    StringUtils.equals(HttpHeaderNames.PROXY_CONNECTION, name) || //
-                    (!preserveHeader && StringUtils.equals(HttpHeaderNames.UPGRADE, name)) ||          //
-                    StringUtils.equals(HttpHeaderNames.HOST, name)) {
-                continue;
-            }
-            for (String value : source.getValues(headerName)) {
-                target.addHeader(name, value);
+        if (!trailers && source.containsHeader(HttpHeaderNames.CONNECTION)) {
+            // Connection options apply to both field sections, including staged trailers.
+            try {
+                stream.connectionFields = HttpHeaderUtils.connectionOptions(source);
+            } catch (HttpBadRequestException failure) {
+                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: " + failure.getMessage());
             }
         }
+        source.forEachHeader((headerName, value, sensitive) -> {
+            for (int i = 0; i < headerName.length(); i++) {
+                if (headerName.charAt(i) > 127) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: non-ASCII field name");
+                }
+            }
+            String name = StringUtils.lowerCase(headerName, Locale.ROOT);
+            if (trailers && HttpHeaderUtils.isHeaderOnlyField(name)) {
+                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: header-only field in trailers: " + name);
+            }
+            if (name.startsWith(":")) {
+                boolean notRequestHeaders = trailers || !request;
+                boolean supportedPseudoHeader = !notRequestHeaders && (StringUtils.equals(name, ":protocol") || StringUtils.equals(name, ":authority") || StringUtils.equals(name, ":scheme"));
+                if (!supportedPseudoHeader || source.getValues(headerName).size() != 1) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: unexpected outgoing pseudo-header");
+                }
+                return;
+            }
+            if (StringUtils.equals(name, HttpHeaderNames.UPGRADE)) {
+                // HTTP/1.x translation removes the previous hop's upgrade negotiation.
+                if (stream.http1Message && !trailers) {
+                    return;
+                }
+                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: Upgrade is not supported; use extended CONNECT");
+            }
+            if (StringUtils.equals(name, HttpHeaderNames.CONNECTION) || StringUtils.equals(name, HttpHeaderNames.TRANSFER_ENCODING) || StringUtils.equals(name, HttpHeaderNames.KEEP_ALIVE) || StringUtils.equals(name, HttpHeaderNames.PROXY_CONNECTION) || StringUtils.equals(name, HttpHeaderNames.HOST)) {
+                if (trailers) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: connection or routing field in trailers");
+                }
+                return;
+            }
+            if (stream.connectionFields.contains(name)) {
+                return;
+            }
+
+            target.addHeader(name, value, sensitive);
+        });
     }
 
-    private boolean shouldPreserveWebSocketUpgradeHeaders(HttpHeaders headers) {
-        if (headers == null) {
-            return false;
+    private Http2MessageFields validateHeaders(ProtoContext context, HttpHeaders headers, long streamId, boolean request, boolean trailers) {
+        boolean connect = context != null && context.context(Http2DecoderContent.class).remoteConnectEnabled();
+        Http2MessageFields fields = new Http2MessageFields(streamId, request, trailers, connect);
+
+        headers.forEachHeader((name, value, sensitive) -> {
+            fields.field(name, value, sensitive);
+            if (HttpHeaderUtils.usesNegotiationWeights(name) && !HttpHeaderUtils.hasValidNegotiationWeights(value)) {
+                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "invalid quality value in " + name);
+            }
+            if (request && StringUtils.equals(HttpHeaderNames.MAX_FORWARDS, name) && HttpHeaderUtils.normalizeMaxForwards(value) == null) {
+                throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "Max-Forwards requires one decimal value");
+            }
+        });
+        fields.finish();
+        if (fields.contentLength >= 0) {
+            headers.setHeader(HttpHeaderNames.CONTENT_LENGTH, Long.toString(fields.contentLength));
         }
-        String upgrade = headers.getString(HttpHeaderNames.UPGRADE);
-        String connection = headers.getString(HttpHeaderNames.CONNECTION);
-        return StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, upgrade) && StringUtils.containsIgnoreCase(connection, HttpHeaderValues.UPGRADE);
+        return fields;
     }
 
-    private boolean isWebSocketUpgradeHandshake(HttpHeaders headers) {
-        return shouldPreserveWebSocketUpgradeHeaders(headers);
-    }
-
-    private boolean isStandardWebSocketConnect(HttpRequest request, HttpHeaders headers) {
-        return request != null && this.isStandardWebSocketConnect(request.method().name(), headers);
-    }
-
-    private boolean isStandardWebSocketConnect(String method, HttpHeaders headers) {
-        if (!StringUtils.equalsIgnoreCase(HttpMethod.CONNECT.name(), method)) {
-            return false;
+    private boolean encodeHeaders(Http2EncoderContent state, ProtoContext context, HttpHeaders headers, long streamId, boolean endStream, ProtoSndQueue<Http2Frame> dst) {
+        try {
+            state.stageHeaderBlock(streamId, 0, state.encodeHeaders(headers), endStream);
+        } finally {
+            headers.release();
         }
-        return headers != null && StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, headers.getString(HttpHeaderNames.PSEUDO_PROTOCOL));
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        Http2Stream stream = connection.getOrCreateStream(streamId);
+        if (stream.state() == Http2StreamState.IDLE) {
+            stream.state(Http2StreamState.OPEN);
+            connection.recordLocalStreamOpened(streamId);
+        } else if (stream.state() == Http2StreamState.RESERVED_LOCAL) {
+            stream.state(Http2StreamState.HALF_CLOSED_REMOTE);
+        }
+        return this.flushHeaderBlock(state, context, dst);
     }
 
-    private void encodeHeaders(Http2EncoderContent state, HttpHeaders headers, long streamId, boolean endStream, ProtoSndQueue<Http2Frame> dst) {
-        state.beginHeaderEncode();
-        for (String headerName : headers.headerNames()) {
-            for (String value : headers.getValues(headerName)) {
-                state.encodeHeader(headerName.toLowerCase(), value);
+    private boolean flushHeaderBlock(Http2EncoderContent state, ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
+        if (!state.hasOpenHeaderBlock()) {
+            return true;
+        }
+
+        while (dst.hasSlot()) {
+            Http2Frame frame = state.nextHeaderFrame(this.resolvePeerMaxFrameSize(context));
+            boolean last = Http2Flags.endHeaders(frame.flags());
+            boolean endStream = last && state.headerBlockEndsStream();
+            dst.offerMessage(frame);
+            if (last) {
+                state.finishHeaderBlock();
+                if (endStream) {
+                    this.recordOutboundHalfClosed(context, frame.streamId());
+                }
+                return true;
+            }
+            if (state.isReleased()) {
+                return false;
             }
         }
 
-        byte[] headerBlock = state.finishHeaderEncode();
-        int maxFrameSize = Math.max(this.localSettings.maxFrameSize(), 1);
-        int offset = 0;
-        int firstChunkLength = Math.min(headerBlock.length, maxFrameSize);
-        int firstFlags = endStream ? Http2Flags.END_STREAM : Http2Flags.NONE;
-        if (firstChunkLength == headerBlock.length) {
-            firstFlags |= Http2Flags.END_HEADERS;
-        }
-        dst.offerMessage(Http2Frame.headers(streamId, firstFlags, headerBlock, offset, firstChunkLength));
-
-        offset += firstChunkLength;
-        while (offset < headerBlock.length) {
-            int chunkLength = Math.min(headerBlock.length - offset, maxFrameSize);
-            int flags = (offset + chunkLength) == headerBlock.length ? Http2Flags.END_HEADERS : Http2Flags.NONE;
-            dst.offerMessage(new Http2Frame(Http2FrameType.CONTINUATION, flags, streamId, headerBlock, offset, chunkLength));
-            offset += chunkLength;
-        }
+        return false;
     }
 
-    private void encodeData(ProtoContext context, long streamId, ByteBuf body, boolean endStream, ProtoSndQueue<Http2Frame> dst) {
-        int bodyLen = body != null ? body.readableBytes() : 0;
-        if (bodyLen == 0) {
-            dst.offerMessage(Http2Frame.data(streamId, endStream ? Http2Flags.END_STREAM : Http2Flags.NONE, new byte[0]));
+    private boolean encodeData(ProtoContext context, Http2OutboundStream stream, ByteBuf body, boolean endStream, ProtoSndQueue<Http2Frame> dst) {
+        int length = body != null ? body.readableBytes() : 0;
+        long streamId = stream.stream.streamId();
+        if (!stream.stream.canSendData()) {
+            throw stream.error("content after END_STREAM");
+        }
+
+        stream.validateNextContent(length, endStream);
+        if (length == 0) {
+            if (!dst.hasSlot()) {
+                return false;
+            }
+
             if (endStream) {
+                dst.offerMessage(Http2Frame.data(streamId, Http2Flags.END_STREAM, new byte[0]));
                 this.recordOutboundHalfClosed(context, streamId);
             }
-            return;
+            return true;
         }
 
-        int maxFrameSize = this.resolvePeerMaxFrameSize(context);
-        int offset = 0;
-        while (offset < bodyLen) {
-            int chunkLength = Math.min(bodyLen - offset, maxFrameSize);
-            byte[] bodyBytes = new byte[chunkLength];
-            body.getBytes(offset, bodyBytes, 0, chunkLength);
-            int flags = (offset + chunkLength) == bodyLen && endStream ? Http2Flags.END_STREAM : Http2Flags.NONE;
-            dst.offerMessage(Http2Frame.data(streamId, flags, bodyBytes));
-            offset += chunkLength;
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        while (stream.remainingBody(length) > 0 && dst.hasSlot()) {
+            int requested = Math.min(stream.remainingBody(length), this.resolvePeerMaxFrameSize(context));
+            int chunk = connection.reserveSendBytes(stream.stream, requested);
+            if (chunk == 0) {
+                // Transport EOF rules out any later WINDOW_UPDATE; do not stall graceful close.
+                if (connection.inputEnded()) {
+                    throw new HttpProtocolStreamException(streamId, Http2ErrorCode.CANCEL, "HTTP/2: input ended before send credit was available");
+                }
+                return false;
+            }
+
+            Http2Frame frame = stream.nextDataFrame(body, length, chunk, endStream);
+            dst.offerMessage(frame);
+            if (Http2Flags.endStream(frame.flags())) {
+                this.recordOutboundHalfClosed(context, streamId);
+            }
         }
-        if (endStream) {
-            this.recordOutboundHalfClosed(context, streamId);
-        }
+
+        return stream.remainingBody(length) == 0;
     }
 
     private void sendPing(ProtoContext context, Http2PingEvent event) throws Throwable {
@@ -603,9 +982,22 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
     }
 
     private void sendGoaway(ProtoContext context, Http2GoawayEvent event) {
-        Http2Frame frame = goawayFrame(event.lastAcceptedId(), event.errorCode(), event.debugData());
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        Http2Frame frame = goawayFrame(event.lastAcceptedId(), event.errorCode(), event.debugData(), connection.remoteMaxFrameSize());
+        connection.recordSentGoaway(event.lastAcceptedId());
+
+        boolean closing = event.errorCode() != Http2ErrorCode.NO_ERROR;
+        if (closing) {
+            Http2EncoderContent encoder = context.context(Http2EncoderContent.class);
+            encoder.closeAfterErrorGoaway();
+            connection.failReceiving();
+        }
+
         this.sendEncodedFrame(context, frame);
         this.fireEventRcv(context, Http2GoawayEvent.class, event);
+        if (closing) {
+            context.getChannel().close();
+        }
     }
 
     private void sendResetStream(ProtoContext context, Http2ResetEvent resetEvent) {
@@ -615,9 +1007,26 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         }
 
         long code = normalizeResetErrorCode(resetEvent.errorCode());
-        Http2Frame frame = resetStreamFrame(streamId, code);
-        this.sendEncodedFrame(context, frame);
-        this.fireEventRcv(context, Http2ResetEvent.class, resetEvent);
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        Http2Stream stream = connection.getStream(streamId);
+        Http2ResetEvent outcome = resetEvent;
+        if (this.serverMode && code == Http2ErrorCode.REFUSED_STREAM && stream != null && stream.isInitialObjectPublished()) {
+            // The application could have acted on the request, so the peer must not be promised a safe retry.
+            code = Http2ErrorCode.CANCEL;
+            outcome = new Http2ResetEvent(streamId, code);
+        }
+        boolean cancelAtServer = resetEvent.errorCode() == Http2ResetEvent.CANCEL && this.serverMode;
+        if (cancelAtServer && stream != null && stream.state() == Http2StreamState.HALF_CLOSED_LOCAL) {
+            // A completed response survives cancellation of the remaining upload (RFC 9113, 8.1).
+            code = Http2ErrorCode.NO_ERROR;
+        }
+        boolean sendReset = stream != null && stream.state() != Http2StreamState.IDLE && stream.state() != Http2StreamState.CLOSED;
+        connection.closeStream(streamId);
+        connection.removeFromResponseQueue(streamId);
+        if (sendReset) {
+            this.sendEncodedFrame(context, resetStreamFrame(streamId, code));
+        }
+        this.fireEventRcv(context, Http2ResetEvent.class, outcome);
     }
 
     private void sendPriority(ProtoContext context, Http2PriorityEvent event) {
@@ -631,50 +1040,47 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
             throw new HttpProtocolConnectionException(Math.toIntExact(event.streamId()), Http2ErrorCode.PROTOCOL_ERROR, msg);
         }
 
-        int maxFrameSize = this.resolvePeerMaxFrameSize(context);
-        List<Http2Frame> frames = pushPromiseFrames(event.streamId(), event.promisedStreamId(), event.headers(), (int) this.localSettings.headerTableSize(), maxFrameSize);
-        this.sendEncodedFrames(context, frames);
+        Http2DecoderContent decoder = context.context(Http2DecoderContent.class);
+        long promisedId = event.promisedStreamId();
+        // The connection and parent stream must allow push.
+        if (!decoder.canSendPushPromise(event.streamId()) ||
+                // The promised stream must be a new server stream.
+                promisedId <= 0 || promisedId > Integer.MAX_VALUE || (promisedId & 1) != 0 || !decoder.isIdleStream(promisedId) ||
+                // The promise also needs a header block.
+                event.headers() == null) {
+            throw new HttpProtocolStateException("HTTP/2: PUSH_PROMISE requires an open client stream, a new even stream id, and an enabled peer");
+        }
+        if (!decoder.hasPushReservationCapacity()) {
+            throw new HttpProtocolStreamException(promisedId, Http2ErrorCode.ENHANCE_YOUR_CALM, "HTTP/2: too many reserved push streams");
+        }
+
+        DefaultHttpHeaders headers = HttpObjectUtils.newHeaders();
+        try {
+            headers.appendHeaders(event.headers());
+            HttpHeaderUtils.addSingletonFields(0, headers, true);
+            Http2MessageFields fields = this.validateHeaders(context, headers, promisedId, true, false);
+            fields.finishPushPromise();
+
+            // An allocated promise stays wire-idle until the first PUSH_PROMISE is emitted.
+            decoder.getOrCreateStream(promisedId).recordRequestMethod(fields.method);
+            Http2EncoderContent state = context.context(Http2EncoderContent.class);
+            state.reserveStreamId(promisedId);
+            state.offerControl(decoder, new Http2EncoderContent.PendingPush(event.streamId(), promisedId, headers));
+        } catch (HttpProtocolStreamException e) {
+            headers.release();
+            throw new HttpProtocolStateException(e.getMessage());
+        } catch (RuntimeException | Error e) {
+            headers.release();
+            throw e;
+        }
+        context.flush();
     }
 
     private void sendEncodedFrame(ProtoContext context, Http2Frame frame) {
         if (frame != null) {
-            context.sendEncoded(this.prepareImmediateControlFrames(context, new Http2Frame[] { frame }));
+            context.context(Http2EncoderContent.class).offerControl(context.context(Http2DecoderContent.class), frame);
+            context.flush();
         }
-    }
-
-    private void sendEncodedFrames(ProtoContext context, List<Http2Frame> frames) {
-        if (frames == null || frames.isEmpty()) {
-            return;
-        }
-        context.sendEncoded(this.prepareImmediateControlFrames(context, frames.toArray(new Http2Frame[0])));
-    }
-
-    private Object[] prepareImmediateControlFrames(ProtoContext context, Http2Frame[] frames) {
-        Http2EncoderContent state = context.context(Http2EncoderContent.class);
-        if (state == null) {
-            state = new Http2EncoderContent(this.serverMode, this.localSettings);
-            context.context(Http2EncoderContent.class, state);
-        }
-
-        if (state.isPrefaceSent()) {
-            return frames;
-        }
-
-        state.markPrefaceSent();
-        List<Object> immediateFrames = new ArrayList<>();
-        if (this.serverMode) {
-            int initialWindowSize = this.localSettings.initialWindowSize();
-            immediateFrames.add(serverSettingsFrame(this.localSettings));
-            if (initialWindowSize > 65535) {
-                immediateFrames.add(buildWindowUpdateFrame(0, initialWindowSize - 65535));
-            }
-        } else {
-            immediateFrames.add(new Http2Frame(Http2FrameType.PREFACE, 0, 0, CLIENT_PREFACE));
-            immediateFrames.add(settingsFrame(false, toSettingsMap(this.localSettings)));
-        }
-
-        Collections.addAll(immediateFrames, frames);
-        return immediateFrames.toArray(new Object[0]);
     }
 
     private int resolvePeerMaxFrameSize(ProtoContext context) {
@@ -691,17 +1097,21 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
     private void handleStreamError(ProtoContext context, HttpProtocolException protocolError) {
         long streamId = protocolError.getStreamId();
         Http2DecoderContent state = context.context(Http2DecoderContent.class);
-        if (state != null) {
+        Http2Stream stream = state != null ? state.getStream(streamId) : null;
+        boolean closed = stream != null && stream.state() == Http2StreamState.CLOSED;
+        boolean opened = stream != null && !closed && stream.state() != Http2StreamState.IDLE;
+        if (state != null && !closed) {
             state.closeStream(streamId);
             state.removeFromResponseQueue(streamId);
         }
 
         long errorCode = resolveErrorCode(protocolError.errorCode(), Http2ErrorCode.INTERNAL_ERROR);
-        Http2Frame frame = resetStreamFrame(streamId, errorCode);
-        this.sendEncodedFrame(context, frame);
+        if (opened) {
+            this.sendEncodedFrame(context, resetStreamFrame(streamId, errorCode));
+        }
 
         Http2ResetEvent event = new Http2ResetEvent(streamId, errorCode).remote(false);
-        this.fireEvent(context, Http2ResetEvent.class, event);
+        this.fireEventRcv(context, Http2ResetEvent.class, event);
     }
 
     private void handleConnectionError(ProtoContext context, HttpProtocolException protocolError) {
@@ -709,24 +1119,30 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         long lastAcceptedStreamId = state != null ? Math.max(state.lastEmittedStreamId(), 0) : 0;
         byte[] debugData = buildDebugData(protocolError);
         long errorCode = resolveErrorCode(protocolError.errorCode(), Http2ErrorCode.INTERNAL_ERROR);
-        Http2Frame frame = goawayFrame(lastAcceptedStreamId, errorCode, debugData);
-        this.sendEncodedFrame(context, frame);
+        if (state == null || !state.controlOverflow()) {
+            try {
+                if (state != null) {
+                    state.recordSentGoaway(lastAcceptedStreamId);
+                }
+                this.sendEncodedFrame(context, goawayFrame(lastAcceptedStreamId, errorCode, debugData, this.resolvePeerMaxFrameSize(context)));
+            } catch (HttpProtocolConnectionException overflow) {
+                if (state == null || !state.controlOverflow()) {
+                    throw overflow;
+                }
+            }
+        }
+        if (state != null && state.controlOverflow()) {
+            state.failReceiving();
+            errorCode = Http2ErrorCode.ENHANCE_YOUR_CALM;
+        }
 
         Http2GoawayEvent event = new Http2GoawayEvent(0, lastAcceptedStreamId, errorCode, debugData).remote(false);
-        this.fireEvent(context, Http2GoawayEvent.class, event);
-    }
-
-    private <T> void fireEvent(ProtoContext context, Class<T> eventType, T event) {
-        try {
-            context.fireEvent(eventType, event);
-        } catch (Throwable e) {
-            logger.error("Error occurred while publishing HTTP/2 event: " + eventType.getSimpleName(), e);
-        }
+        this.fireEventRcv(context, Http2GoawayEvent.class, event);
     }
 
     private <T> void fireEventRcv(ProtoContext context, Class<T> eventType, T event) {
         try {
-            context.fireEventRcv(eventType, event);
+            context.context(Http2DecoderContent.class).publishEvent(context, eventType, event, true);
         } catch (Throwable e) {
             logger.error("Error occurred while publishing downstream HTTP/2 event: " + eventType.getSimpleName(), e);
         }
@@ -745,7 +1161,8 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         if (ack) {
             return Http2Frame.settingsAck();
         }
-        int size = settings != null ? settings.size() : 0;
+
+        int size = CollectionUtils.size(settings);
         byte[] payload = new byte[size * 6];
         int offset = 0;
         if (settings != null) {
@@ -835,59 +1252,15 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         return Http2Frame.priority(streamId, payload);
     }
 
-    private static Http2Frame goawayFrame(long lastStreamId, long errorCode, byte[] debugData) {
-        byte[] safeDebugData = debugData == null ? new byte[0] : debugData.clone();
-        byte[] payload = new byte[8 + safeDebugData.length];
-        write31Bits(payload, lastStreamId);
+    private static Http2Frame goawayFrame(long lastStreamId, long errorCode, byte[] debugData, int maxFrameSize) {
+        int debugLength = debugData == null ? 0 : Math.min(debugData.length, maxFrameSize - 8);
+        byte[] payload = new byte[8 + debugLength];
+        Http2Frame.writeWireStreamId(payload, lastStreamId);
         write32Bits(payload, 4, errorCode);
-        System.arraycopy(safeDebugData, 0, payload, 8, safeDebugData.length);
+        if (debugLength > 0) {
+            System.arraycopy(debugData, 0, payload, 8, debugLength);
+        }
         return Http2Frame.goaway(payload);
-    }
-
-    private static List<Http2Frame> pushPromiseFrames(long streamId, long promisedStreamId, HttpHeaders headers, int maxHeaderTableSize, int maxFrameSize) {
-        if (streamId <= 0 || promisedStreamId <= 0) {
-            String msg = "HTTP/2: PUSH_PROMISE streamId and promisedStreamId must be positive";
-            throw new HttpProtocolConnectionException(streamId, Http2ErrorCode.PROTOCOL_ERROR, msg);
-        }
-        if (headers == null) {
-            String msg = "HTTP/2: PUSH_PROMISE headers must not be null";
-            throw new HttpProtocolConnectionException(streamId, Http2ErrorCode.PROTOCOL_ERROR, msg);
-        }
-        if (maxFrameSize <= 4) {
-            String msg = "HTTP/2: PUSH_PROMISE maxFrameSize must be greater than 4";
-            throw new HttpProtocolConnectionException(streamId, Http2ErrorCode.PROTOCOL_ERROR, msg);
-        }
-
-        HpackEncoder encoder = new HpackEncoder(maxHeaderTableSize);
-        encoder.beginEncode();
-        for (String headerName : headers.headerNames()) {
-            for (String value : headers.getValues(headerName)) {
-                encoder.encodeHeaderDirect(headerName.toLowerCase(), value);
-            }
-        }
-
-        int headerBlockLength = encoder.encodedLength();
-        byte[] headerBlock = new byte[headerBlockLength];
-        System.arraycopy(encoder.encodedBuffer(), 0, headerBlock, 0, headerBlockLength);
-        int firstChunkLength = Math.min(headerBlock.length, maxFrameSize - 4);
-        byte[] firstPayload = new byte[4 + firstChunkLength];
-        write31Bits(firstPayload, promisedStreamId);
-        if (firstChunkLength > 0) {
-            System.arraycopy(headerBlock, 0, firstPayload, 4, firstChunkLength);
-        }
-        int firstFlags = firstChunkLength == headerBlock.length ? Http2Flags.END_HEADERS : Http2Flags.NONE;
-
-        List<Http2Frame> frames = new ArrayList<>();
-        frames.add(Http2Frame.pushPromise(streamId, firstFlags, firstPayload));
-
-        int offset = firstChunkLength;
-        while (offset < headerBlock.length) {
-            int chunkLength = Math.min(headerBlock.length - offset, maxFrameSize);
-            int flags = (offset + chunkLength) == headerBlock.length ? Http2Flags.END_HEADERS : Http2Flags.NONE;
-            frames.add(new Http2Frame(Http2FrameType.CONTINUATION, flags, streamId, headerBlock, offset, chunkLength));
-            offset += chunkLength;
-        }
-        return frames;
     }
 
     private static long normalizeResetErrorCode(long code) {
@@ -900,22 +1273,6 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         } else {
             return code < 0 ? Http2ErrorCode.INTERNAL_ERROR : code;
         }
-    }
-
-    private static int parseWindowUpdateIncrement(byte[] payload, int offset) {
-        // @formatter:off
-        return ((payload[offset] & 0x7F) << 24) |
-               ((payload[offset + 1] & 0xFF) << 16) |
-               ((payload[offset + 2] & 0xFF) << 8) |
-               (payload[offset + 3] & 0xFF);
-        // @formatter:on
-    }
-
-    private static void write31Bits(byte[] target, long value) {
-        target[0] = (byte) ((value >> 24) & 0x7F);
-        target[1] = (byte) ((value >> 16) & 0xFF);
-        target[2] = (byte) ((value >> 8) & 0xFF);
-        target[3] = (byte) (value & 0xFF);
     }
 
     private static void write32Bits(byte[] target, int offset, long value) {

@@ -6,16 +6,15 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-
-import static org.junit.Assert.*;
-
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-
+import java.util.Locale;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
 import net.hasor.neta.codec.http.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class AbstractHttp2Test extends AbstractHttpTest {
     protected static final byte[] CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
@@ -59,19 +58,35 @@ public class AbstractHttp2Test extends AbstractHttpTest {
         return encoder.encode(headers);
     }
 
+    /** Establishes response eligibility through the normal request decoder. */
+    protected void prepareHttp2ResponseEncoder(VirtualPipe pipe, long stream) {
+        HttpHeaders fields = headers(":method", "GET", ":scheme", "https", ":authority", "example.test", ":path", "/");
+        try {
+            List<HttpObject> incoming = receiveAndIntBound(pipe, Http2Frame.headers(stream, Http2Flags.END_HEADERS | Http2Flags.END_STREAM, encodeHeaders(fields)));
+            try {
+                assertTrue(incoming.stream().anyMatch(item -> item instanceof HttpRequest && item.streamId() == stream), "request must be decoded before responding");
+                assertTrue(pipe.channelInboundErrors().isEmpty(), pipe.channelInboundErrors().toString());
+            } finally {
+                free(incoming);
+            }
+            free(receiveAndOutBound(pipe));
+        } finally {
+            fields.release();
+        }
+    }
+
     protected static void sendResponse(ProtoContext context, long streamId, String uri, String body, String prefix) throws Throwable {
-        context.sendData(textResponse(streamId, prefix + uri + ":" + body)).get();
+        context.sendData(textResponse(streamId, prefix + uri + ":" + body)).onFailed(failed -> context.getChannel().closeNow());
     }
 
     protected ProtoHandler<HttpObject, Object> echoRequestHandler() {
         return (context, src, dst) -> {
             while (src.hasMore()) {
                 HttpObject item = src.takeMessage();
-                if (!(item instanceof FullHttpRequest)) {
+                if (!(item instanceof FullHttpRequest request)) {
                     continue;
                 }
 
-                FullHttpRequest request = (FullHttpRequest) item;
                 try {
                     sendResponse(context, request.streamId(), request.uri(), utf8(request.content()), "echo:");
                 } finally {
@@ -138,7 +153,7 @@ public class AbstractHttp2Test extends AbstractHttpTest {
     }
 
     protected void assertGoAway(VirtualPipe pipe, int expectedLastAccepted, long expectedErrorCode, String debugFragment) throws InterruptedException {
-        assertTrue(waitUntil(() -> !pipe.channelOutbound().isEmpty() || pipe.channel().isClose() || !pipe.channelInboundErrors().isEmpty(), 1000L));
+        assertTrue(waitUntil(() -> !pipe.channelInboundErrors().isEmpty() || (pipe.channel().isClose() && findEvent(pipe.channelEvents(), Http2GoawayEvent.class) != null && pipe.channelOutbound().stream().anyMatch(value -> value instanceof Http2Frame && ((Http2Frame) value).type() == Http2FrameType.GOAWAY)), 1000L));
         assertTrue(pipe.channelInboundErrors().isEmpty());
         assertTrue(pipe.channel().isClose());
 
@@ -177,7 +192,7 @@ public class AbstractHttp2Test extends AbstractHttpTest {
         encoder.beginEncode();
         for (String headerName : headers.headerNames()) {
             for (String value : headers.getValues(headerName)) {
-                encoder.encodeHeaderDirect(headerName.toLowerCase(), value);
+                encoder.encodeHeaderDirect(StringUtils.lowerCase(headerName, Locale.ROOT), value);
             }
         }
 
@@ -204,6 +219,7 @@ public class AbstractHttp2Test extends AbstractHttpTest {
             frames.add(new Http2Frame(Http2FrameType.CONTINUATION, flags, streamId, headerBlock, offset, chunkLength));
             offset += chunkLength;
         }
+
         return frames;
     }
 

@@ -6,25 +6,25 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.HttpHeaderNames;
+
 /**
  * HPACK static table defined by RFC 7541 Appendix A.
  * <p>
  * The static table consists of 61 predefined header field entries that are always available to the decoder.
  * <p>
- * This implementation uses HashMap-based lookups to optimize name and name+value matches from
- * O(61) linear scans to O(1) lookups.
+ * Entries sharing a field name are contiguous in the static table.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-20
  */
 final class HpackStaticTable {
     /** Maps a header name to its first matching index, using 1-based indexing. */
     private static final Map<String, Integer> NAME_INDEX_MAP;
-    /** Maps a name+value composite key to its exact-match index, using 1-based indexing. */
-    private static final Map<Long, Integer>   NAME_VALUE_INDEX_MAP;
-
     // @formatter:off
     /** Static table entries using 1-based indexing; slot 0 is unused. */
     private static final HpackHeaderField[] STATIC_TABLE = {
@@ -95,23 +95,24 @@ final class HpackStaticTable {
     /** Number of static table entries, covering indices 1..61. */
     public static final int LENGTH = STATIC_TABLE.length - 1;
 
+    private static final int[]    FIRST          = new int[LENGTH + 1];
+    private static final byte[][] RAW_VALUES     = new byte[LENGTH + 1][];
+    private static final byte[][] HUFFMAN_VALUES = new byte[LENGTH + 1][];
+
     static {
-        // Build HashMap indexes for O(1) lookups.
         NAME_INDEX_MAP = new HashMap<>(64);
-        NAME_VALUE_INDEX_MAP = new HashMap<>(64);
-        for (int i = 1; i < STATIC_TABLE.length; i++) {
-            HpackHeaderField f = STATIC_TABLE[i];
-            NAME_INDEX_MAP.putIfAbsent(f.name(), i);
-            NAME_VALUE_INDEX_MAP.putIfAbsent(nameValueKey(f.name(), f.value()), i);
+        for (int i = 1; i <= LENGTH; i++) {
+            HpackHeaderField field = STATIC_TABLE[i];
+            Integer first = NAME_INDEX_MAP.putIfAbsent(field.name(), i);
+            FIRST[i] = first != null ? first : i;
+            if (!field.value().isEmpty()) {
+                RAW_VALUES[i] = field.value().getBytes(StandardCharsets.ISO_8859_1);
+                HUFFMAN_VALUES[i] = HpackHuffman.encode(field.value());
+            }
         }
     }
 
     private HpackStaticTable() {
-    }
-
-    private static long nameValueKey(String name, String value) {
-        // Combine the name and value hashes into a long key to reduce collision probability with 64 bits.
-        return ((long) name.hashCode() << 32) | (value.hashCode() & 0xFFFFFFFFL);
     }
 
     /**
@@ -139,30 +140,30 @@ final class HpackStaticTable {
         return idx != null ? idx : -1;
     }
 
-    /**
-     * Finds the index of a header name+value pair in the static table.
-     * A 1-based index is returned only when both the name and value match; otherwise -1 is returned.
-     * The normal path is O(1) via HashMap lookup, with linear scan fallback in the rare case of hash collisions.
-     * @param name the header name
-     * @param value the header value
-     * @return the matching index, or -1 when not found
-     */
-    public static int findNameValue(String name, String value) {
-        long key = nameValueKey(name, value);
-        Integer idx = NAME_VALUE_INDEX_MAP.get(key);
-        if (idx != null) {
-            HpackHeaderField f = STATIC_TABLE[idx];
-            if (f.name().equals(name) && f.value().equals(value)) {
-                return idx;
-            }
-
-            // Fall back to a linear scan on hash collision; this path should be extremely rare.
-            for (int i = 1; i < STATIC_TABLE.length; i++) {
-                if (STATIC_TABLE[i].name().equals(name) && STATIC_TABLE[i].value().equals(value)) {
-                    return i;
-                }
+    /** Finds an exact value among entries for a known static field name. */
+    static int findNameValue(int first, String value) {
+        for (int i = first; i > 0 && i <= LENGTH && FIRST[i] == first; i++) {
+            if (StringUtils.equals(STATIC_TABLE[i].value(), value)) {
+                return i;
             }
         }
         return -1;
+    }
+
+    /** Matches only public table constants. A literal keeps its original indexing policy. */
+    static String literalValue(int nameIndex, byte[] bytes, int offset, int length, boolean huffman) {
+        if (nameIndex <= 0 || nameIndex > LENGTH || RAW_VALUES[nameIndex] == null) {
+            return null;
+        }
+
+        int first = FIRST[nameIndex];
+        byte[][] values = huffman ? HUFFMAN_VALUES : RAW_VALUES;
+        for (int i = first; i <= LENGTH && FIRST[i] == first; i++) {
+            byte[] value = values[i];
+            if (value.length == length && Arrays.equals(bytes, offset, offset + length, value, 0, length)) {
+                return STATIC_TABLE[i].value();
+            }
+        }
+        return null;
     }
 }

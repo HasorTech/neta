@@ -6,20 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-
-import static org.junit.Assert.*;
-
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.ProtoExceptionHolder;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2ObjectEncoderTest extends AbstractHttp2Test {
     private static class TrackingHttpRequest extends DefaultHttpRequest {
@@ -41,6 +37,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
         for (int i = 0; i < size; i++) {
             builder.append((char) ('a' + (i % 26)));
         }
+
         return builder.toString();
     }
 
@@ -77,6 +74,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             dataBuf.markWriter();
 
             DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/msg", dataBuf);
+            request.scheme("https");
             request.addHeader(HttpHeaderNames.HOST, "example.com");
             request.addHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain");
 
@@ -114,6 +112,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             }, VrtSoConfig.asClient());
 
             TrackingHttpRequest request = new TrackingHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/staged");
+            request.scheme("https");
             DefaultLastHttpHeaders headers = new DefaultLastHttpHeaders();
             headers.addHeader(HttpHeaderNames.HOST, "example.com");
 
@@ -135,6 +134,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             }, VrtSoConfig.asClient());
 
             DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/multi");
+            request.scheme("https");
             request.streamId(9);
             request.addHeader(HttpHeaderNames.ACCEPT, "text/html");
             request.addHeader(HttpHeaderNames.ACCEPT, "application/json");
@@ -163,6 +163,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             }, VrtSoConfig.asClient());
 
             byte[] largePayload = new byte[20000];
+
             for (int i = 0; i < largePayload.length; i++) {
                 largePayload[i] = (byte) (i & 0xFF);
             }
@@ -172,16 +173,17 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
 
             DefaultLastHttpContent last = new DefaultLastHttpContent(body);
             last.streamId(1);
+            free(sendAndOutBound(pipe, new DefaultHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/large").scheme("https").streamId(1), new DefaultLastHttpHeaders().streamId(1)));
+
             List<Http2Frame> outbound = sendAndOutBound(pipe, last);
-            assertEquals(4, outbound.size());
-            assertEquals(Http2FrameType.PREFACE, outbound.get(0).type());
-            assertEquals(Http2FrameType.SETTINGS, outbound.get(1).type());
-            assertEquals(Http2FrameType.DATA, outbound.get(2).type());
-            assertEquals(Http2FrameType.DATA, outbound.get(3).type());
-            assertEquals(16384, outbound.get(2).payloadLength());
-            assertEquals(3616, outbound.get(3).payloadLength());
-            assertEquals(Http2Flags.NONE, outbound.get(2).flags());
-            assertEquals(Http2Flags.END_STREAM, outbound.get(3).flags());
+            assertEquals(2, outbound.size());
+            assertEquals(Http2FrameType.DATA, outbound.get(0).type());
+            assertEquals(Http2FrameType.DATA, outbound.get(1).type());
+            assertEquals(16384, outbound.get(0).payloadLength());
+            assertEquals(3616, outbound.get(1).payloadLength());
+            assertEquals(Http2Flags.NONE, outbound.get(0).flags());
+            assertEquals(Http2Flags.END_STREAM, outbound.get(1).flags());
+            free(outbound);
         });
     }
 
@@ -196,6 +198,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             }, VrtSoConfig.asClient());
 
             DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/large-header");
+            request.scheme("https");
             request.streamId(1);
             request.addHeader(HttpHeaderNames.HOST, "example.com");
             request.addHeader("x-large", buildLargeHeaderValue(40000));
@@ -216,6 +219,7 @@ public class Http2ObjectEncoderTest extends AbstractHttp2Test {
             }
             byte[] headerBlock = new byte[total];
             int offset = 0;
+
             for (int i = 2; i < outbound.size(); i++) {
                 System.arraycopy(outbound.get(i).payload(), outbound.get(i).payloadOffset(), headerBlock, offset, outbound.get(i).payloadLength());
                 offset += outbound.get(i).payloadLength();

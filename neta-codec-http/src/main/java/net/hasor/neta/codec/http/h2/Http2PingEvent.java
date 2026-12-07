@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Network event requesting an outbound HTTP/2 PING frame.
  * <p>
@@ -60,6 +61,7 @@ public class Http2PingEvent extends AbstractHttp2Event {
         if (data.readableBytes() != 8) {
             throw new IllegalArgumentException("HTTP/2 ping payload must be exactly 8 bytes.");
         }
+
         this.data = data;
     }
 

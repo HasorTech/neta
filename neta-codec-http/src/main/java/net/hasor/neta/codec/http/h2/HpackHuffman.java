@@ -85,6 +85,9 @@ final class HpackHuffman {
         {0x3fffffff, 30} // EOS
     };
     // @formatter:on
+    private static final int     NODE_MASK     = 255;
+    private static final int     VALID_END     = 1 << 17;
+    private static final int[]   TRANSITIONS   = buildTransitions();
 
     private HpackHuffman() {
     }
@@ -98,50 +101,83 @@ final class HpackHuffman {
      */
     public static String decode(byte[] data, int offset, int length) {
         StringBuilder sb = new StringBuilder(length * 2);
-        int bits = 0;
-        int bitsLeft = 0;
+        int state = VALID_END;
         int end = offset + length;
-
         for (int i = offset; i < end; i++) {
-            bits = (bits << 8) | (data[i] & 0xFF);
-            bitsLeft += 8;
+            int octet = data[i] & 0xff;
+            state = consumeNibble(state, octet >>> 4, sb);
+            state = consumeNibble(state, octet & 15, sb);
+        }
+        if ((state & VALID_END) == 0) {
+            throw new HpackDecodingException("HPACK Huffman: invalid padding");
+        }
+        return sb.toString();
+    }
 
-            while (bitsLeft >= 5) {
-                // Try to match the longest available code word.
-                boolean matched = false;
-                for (int sym = 0; sym < 256; sym++) {
-                    int code = HUFFMAN_TABLE[sym][0];
-                    int codeLen = HUFFMAN_TABLE[sym][1];
-                    if (codeLen <= bitsLeft) {
-                        int candidate = (bits >>> (bitsLeft - codeLen)) & ((1 << codeLen) - 1);
-                        if (candidate == code) {
-                            sb.append((char) sym);
-                            bitsLeft -= codeLen;
-                            bits &= (1 << bitsLeft) - 1;
-                            matched = true;
+    private static int consumeNibble(int state, int nibble, StringBuilder output) {
+        int transition = TRANSITIONS[((state & NODE_MASK) << 4) | nibble];
+        if (transition < 0) {
+            throw new HpackDecodingException("HPACK Huffman: invalid code or unexpected EOS");
+        }
+        int symbol = (transition >>> 8) & 511;
+        if (symbol != 0) {
+            output.append((char) (symbol - 1));
+        }
+        return transition;
+    }
+
+    private static int[] buildTransitions() {
+        int[] tree = decodeTree();
+        int[] transitions = new int[256 * 16];
+        boolean[] validEnd = new boolean[257];
+        int prefix = 1;
+        validEnd[prefix] = true;
+        // Padding is at most seven bits and must be a prefix of EOS (all ones).
+        for (int i = 0; i < 7; i++) {
+            prefix = tree[(prefix << 1) | 1];
+            validEnd[prefix] = true;
+        }
+
+        for (int node = 1; node <= 256; node++) {
+            for (int nibble = 0; nibble < 16; nibble++) {
+                int next = node;
+                int emitted = 0;
+                for (int shift = 3; shift >= 0; shift--) {
+                    next = tree[(next << 1) | ((nibble >>> shift) & 1)];
+                    if (next < 0) {
+                        // The shortest code is five bits, so a nibble emits at most one octet.
+                        emitted = -next;
+                        next = 1;
+                        if (emitted == 257) {
                             break;
                         }
                     }
                 }
-                if (!matched) {
-                    break;
+                int index = ((node - 1) << 4) | nibble;
+                transitions[index] = emitted == 257 ? -1 : (next - 1) | (emitted << 8) | (validEnd[next] ? VALID_END : 0);
+            }
+        }
+        return transitions;
+    }
+
+    private static int[] decodeTree() {
+        // Each internal node has two edges. Negative edges encode leaf symbol + 1.
+        int[] tree = new int[HUFFMAN_TABLE.length * 2];
+        int next = 2;
+        for (int symbol = 0; symbol < HUFFMAN_TABLE.length; symbol++) {
+            int node = 1;
+            int code = HUFFMAN_TABLE[symbol][0];
+            int length = HUFFMAN_TABLE[symbol][1];
+            for (int bit = length - 1; bit > 0; bit--) {
+                int edge = (node << 1) | ((code >>> bit) & 1);
+                if (tree[edge] == 0) {
+                    tree[edge] = next++;
                 }
+                node = tree[edge];
             }
+            tree[(node << 1) | (code & 1)] = -symbol - 1;
         }
-
-        // Per RFC 7541, the remaining bits must be padding, which means all 1s.
-        if (bitsLeft > 7) {
-            throw new HpackDecodingException("HPACK Huffman: invalid padding");
-        }
-        if (bitsLeft > 0) {
-            int padding = bits & ((1 << bitsLeft) - 1);
-            int expectedPadding = (1 << bitsLeft) - 1;
-            if (padding != expectedPadding) {
-                throw new HpackDecodingException("HPACK Huffman: non-EOS padding");
-            }
-        }
-
-        return sb.toString();
+        return tree;
     }
 
     /**
@@ -170,13 +206,13 @@ final class HpackHuffman {
         private int    bytePos;
         private int    bitPos; // bits used in current byte (0-7)
 
-        ByteArrayBitWriter(int initialCapacity) {
+        private ByteArrayBitWriter(int initialCapacity) {
             buf = new byte[initialCapacity];
             bytePos = 0;
             bitPos = 0;
         }
 
-        void writeBits(int code, int codeLen) {
+        private void writeBits(int code, int codeLen) {
             ensureCapacity(bytePos + (bitPos + codeLen + 7) / 8 + 1);
             for (int i = codeLen - 1; i >= 0; i--) {
                 int bit = (code >>> i) & 1;
@@ -189,7 +225,7 @@ final class HpackHuffman {
             }
         }
 
-        void padToByte() {
+        private void padToByte() {
             if (bitPos > 0) {
                 // Fill the remaining bits with 1s, which is the EOS prefix.
                 int remaining = 8 - bitPos;
@@ -199,7 +235,7 @@ final class HpackHuffman {
             }
         }
 
-        byte[] toByteArray() {
+        private byte[] toByteArray() {
             int len = bytePos;
             byte[] result = new byte[len];
             System.arraycopy(buf, 0, result, 0, len);

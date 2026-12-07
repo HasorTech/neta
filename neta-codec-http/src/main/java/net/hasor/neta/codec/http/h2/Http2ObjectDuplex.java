@@ -12,6 +12,7 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpProtocolStateException;
+
 /**
  * HTTP/2 message-layer duplex codec that combines frame-to-object decoding and object-to-frame encoding.
  * <p>
@@ -42,17 +43,29 @@ import net.hasor.neta.codec.http.HttpProtocolStateException;
  * This mode works directly with the {@link HttpObject} stream and suits proxy forwarding,
  * incremental processing, large bodies, server push handling, or any case where you do not want
  * to aggregate a full stream payload first.
+ * When relaying HTTP/1.x, the HTTP/1.x decoder removes chunk framing. Decode any remaining
+ * transfer codings and update the headers before submitting the content to this duplex.
  * <p>
- * Scenario 2: aggregate the full HTTP/2 message.
+ * Scenario 2: partition streams, then aggregate each full HTTP/2 message independently.
  * <pre>
  *   ctx.addLast("h2-frame", new Http2FrameDuplex(true));
  *   ctx.addLast("h2-object", new Http2ObjectDuplex(true));
- *   ctx.addLastDecoder("http-agg", new HttpRequestAggregator(1048576));
- *   ctx.addLast("handler", fullMessageHandler);
+ *   ProtoHelper.typed(HttpObject.class, HttpObject.class)
+ *       .nextPartition("streams", new Http2ObjectPartitionSelector(), parts -&gt; {
+ *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
+ *           parts.policy(policy).byDefault(control -&gt;
+ *               control.addLast("lifecycle", new Http2ObjectStreamManager(parts.control(), policy)))
+ *               .byInitializer(stream -&gt; {
+ *                   stream.addLastDecoder("http-agg", new HttpRequestAggregator(1048576));
+ *                   stream.addLast("handler", newFullMessageHandler());
+ *               });
+ *       }).build().config(ctx);
  * </pre>
  * Add an aggregator only when upper-layer logic explicitly needs a {@code FullHttpRequest} or
  * {@code FullHttpResponse}, such as unified signature verification, direct object mapping, or
  * processing that naturally depends on the full message body.
+ * A connection-wide {@code HttpRequestAggregator} or {@code HttpResponseAggregator} cannot
+ * combine interleaved streams; every stream needs its own instance and lifecycle.
  * <p>
  * When a {@link ProtoRoutingControl} is supplied, the inbound side also checks whether the current
  * HTTP/2 branch owns an upgraded route seed. If present, that seed is emitted as an {@link HttpObject}
@@ -89,12 +102,24 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
 
     /**
      * Creates a message-layer duplex codec for the given endpoint role with explicit settings and routing control.
+     * Local settings are copied at construction and remain fixed for this codec; changing the
+     * supplied object later does not reconfigure an active connection or send another SETTINGS frame.
      */
     public Http2ObjectDuplex(boolean serverMode, Http2Settings localSettings, ProtoRoutingControl routingControl) {
         localSettings = localSettings != null ? new Http2Settings(localSettings) : Http2Settings.defaultLocalSettings(serverMode);
         this.decoder = new Http2ObjectDecoder(serverMode, localSettings);
         this.encoder = new Http2ObjectEncoder(serverMode, localSettings);
         this.routingControl = routingControl;
+    }
+
+    /**
+     * Ignores an otherwise invalid {@code te: trailers} field in initial response headers.
+     * Disabled by default; configure before installing this codec. Requests, response trailers,
+     * all other field validation, and outbound encoding remain strict.
+     */
+    public Http2ObjectDuplex ignoreResponseTe(boolean ignore) {
+        this.decoder.ignoreResponseTe = ignore;
+        return this;
     }
 
     /**
@@ -120,6 +145,7 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
+        // Connection and stream control events forwarded across the pipeline.
         if (event.getEventType() == Http2PingEvent.class || event.getEventType() == Http2GoawayEvent.class || event.getEventType() == Http2ResetEvent.class || event.getEventType() == Http2PriorityEvent.class || event.getEventType() == Http2PushPromiseEvent.class) {
             return this.encoder.onEvent(context, event);
         }
@@ -140,7 +166,11 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
         if (isRcv) {
             this.emitRoutingSeed(rcvDown);
             ProtoStatus decodeStatus = this.decoder.onMessage(context, rcvUp, rcvDown);
-            ProtoStatus flushStatus = this.encoder.flushPendingFrames(context, sndDown);
+            if (decodeStatus == ProtoStatus.Abort) {
+                return decodeStatus;
+            }
+
+            ProtoStatus flushStatus = this.encoder.onMessage(context, sndUp, sndDown);
             return decodeStatus == ProtoStatus.Next || flushStatus == ProtoStatus.Next ? ProtoStatus.Next : ProtoStatus.Stop;
         } else {
             return this.encoder.onMessage(context, sndUp, sndDown);

@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import java.util.Arrays;
+
 /**
  * Event describing the closing boundary of an HTTP/2 connection.
  * <p>
@@ -14,6 +15,11 @@ import java.util.Arrays;
  * when the local endpoint decides to terminate the connection because of a connection-level protocol
  * error. Applications can observe that boundary and decide whether to retry or release resources
  * without taking over connection management from the protocol layer.
+ * </p>
+ * <p>
+ * An application can send this event to announce a shutdown boundary. {@code NO_ERROR} lets
+ * already accepted streams finish. A nonzero error code terminates the connection after the
+ * codec attempts to write GOAWAY.
  * </p>
  * <p>
  * Sequence diagram:

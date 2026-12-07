@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import net.hasor.neta.codec.http.AbstractHttpEvent;
+
 /**
  * Base type for HTTP/2 network events.
  * <p>
@@ -58,6 +59,7 @@ public abstract class AbstractHttp2Event extends AbstractHttpEvent {
      * @param remote whether the event originates remotely
      * @return the current event instance
      */
+    @SuppressWarnings("unchecked")
     public final <T extends AbstractHttp2Event> T remote(boolean remote) {
         this.remote = remote;
         return (T) this;

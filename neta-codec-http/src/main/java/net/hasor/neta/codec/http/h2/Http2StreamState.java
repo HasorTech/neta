@@ -16,28 +16,12 @@ package net.hasor.neta.codec.http.h2;
  * </pre>
  * The main legal transitions are shown below:
  * <pre>
- *   +--------+ -- send H / recv H --> +--------------------+
- *   |  idle  |                        |        open        |
- *   +--------+ &lt;-- send PP ---------- +--------------------+
- *       |                                  |            |
- *       | recv PP                          | send ES    | recv ES
- *       v                                  v            v
- *   +-------------------+          +---------------+  +-----------------+
- *   | reserved (local)  |          | half-closed   |  | half-closed     |
- *   | waiting recv H    |          |   (local)     |  |   (remote)      |
- *   +-------------------+          +---------------+  +-----------------+
- *       |                                  |                    |
- *       | recv H                           | recv ES            | send ES
- *       v                                  v                    v
- *   +-----------------+                +------------------------------+
- *   | half-closed     |--------------> |            closed            |
- *   |   (remote)      |                +------------------------------+
- *   +-----------------+
- * </pre><pre>
- *   +--------+ -- recv PP --> +--------------------+ -- send H --> +---------------+
- *   |  idle  |                | reserved (remote)  |               | half-closed   |
- *   +--------+                | waiting send H     |               |   (local)     |
- *                             +--------------------+               +---------------+
+ *   idle -- send H / recv H --> open
+ *   idle -- send PP --> reserved (local)  -- send H --> half-closed (remote)
+ *   idle -- recv PP --> reserved (remote) -- recv H --> half-closed (local)
+ *   open -- send END_STREAM --> half-closed (local)  -- recv END_STREAM --> closed
+ *   open -- recv END_STREAM --> half-closed (remote) -- send END_STREAM --> closed
+ *   Any reserved or active stream -- send / recv RST_STREAM --> closed
  * </pre>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-20
@@ -45,9 +29,9 @@ package net.hasor.neta.codec.http.h2;
 public enum Http2StreamState {
     /** The stream has not been opened yet. */
     IDLE,
-    /** The remote endpoint reserved the stream through PUSH_PROMISE. */
-    RESERVED_LOCAL,
     /** The local endpoint reserved the stream through PUSH_PROMISE. */
+    RESERVED_LOCAL,
+    /** The remote endpoint reserved the stream through PUSH_PROMISE. */
     RESERVED_REMOTE,
     /** The stream is open and can send or receive frames. */
     OPEN,

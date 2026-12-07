@@ -68,6 +68,7 @@ class HpackDynamicTable {
         if (index < 0 || index >= count) {
             throw new HpackDecodingException("HPACK: invalid dynamic table index " + index + " (count=" + count + ")");
         }
+
         int realIdx = (head - index - 1 + table.length) % table.length;
         return table[realIdx];
     }
@@ -87,7 +88,7 @@ class HpackDynamicTable {
         }
 
         // Keep evicting old entries until enough space is available.
-        while (size + entrySize > maxSize) {
+        while (entrySize > maxSize - size) {
             evict();
         }
 
@@ -112,6 +113,7 @@ class HpackDynamicTable {
         if (newMaxSize < 0) {
             throw new HpackDecodingException("HPACK: dynamic table size update must be non-negative: " + newMaxSize);
         }
+
         this.maxSize = newMaxSize;
         while (size > maxSize && count > 0) {
             evict();
@@ -138,6 +140,7 @@ class HpackDynamicTable {
         if (count == 0) {
             return;
         }
+
         HpackHeaderField evicted = table[tail];
         table[tail] = null;
         tail = (tail + 1) % table.length;

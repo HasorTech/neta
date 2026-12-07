@@ -6,18 +6,18 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.List;
 import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+
 /**
  * Protocol context interface for an HTTP/2 connection.
  * <p>
- * This is a connection-level read-only state view used to expose the current HTTP/2 connection's
- * negotiated settings and flow-control state to routing decisions and downstream handlers.
+ * This connection-level API exposes the current HTTP/2 connection's
+ * negotiated settings, stream state and control operations.
  * <p>
- * The current implementation installs the shared instance into the root context during HTTP/2
- * decoder initialization and then exposes that same instance through the current
- * {@link net.hasor.neta.channel.ProtoContext}. It therefore represents connection-level state,
- * not local state owned by a single stream or branch.
+ * The codec publishes this connection-level API at the protocol root when the HTTP/2
+ * route activates. The peer preface may still be pending at that point.
  * </p>
  * <p>
  * When connection-level state must be read across branches, prefer accessing it from the root
@@ -59,6 +59,27 @@ public interface Http2Context {
      * Returns the largest stream ID currently being tracked.
      */
     long lastStreamId();
+
+    /** Returns the highest peer stream ID published to the application, or zero. */
+    long lastAcceptedPeerStreamId();
+
+    /** Returns the last-stream ID sent in GOAWAY, or -1 before a local GOAWAY. */
+    long localGoawayLastStreamId();
+
+    /** Whether either codec is still tracking any stream. */
+    boolean hasTrackedStreams();
+
+    /** Returns an immutable snapshot of the streams still tracked by the codecs. */
+    List<Http2StreamStatus> streams();
+
+    /** Returns the codec's frame and decoded message queue state. */
+    Http2FrameStatus frameStatus();
+
+    /**
+     * Sends a NO_ERROR GOAWAY with the maximum last-stream ID on the active connection.
+     * A previously sent lower boundary cannot be raised.
+     */
+    void sendMaxStreamGoaway();
 
     /**
      * Returns the currently effective remote SETTINGS_MAX_CONCURRENT_STREAMS value.

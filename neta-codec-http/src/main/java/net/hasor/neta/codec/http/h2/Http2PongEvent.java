@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Network event representing an inbound HTTP/2 PING ACK.
  * <p>
@@ -30,7 +31,8 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2026-03-25
  */
 public class Http2PongEvent extends AbstractHttp2Event {
-    private final ByteBuf data;
+    private ByteBuf data;
+    private byte[]  payload;
 
     /**
      * Creates a PONG event with an empty 8-byte payload.
@@ -57,23 +59,50 @@ public class Http2PongEvent extends AbstractHttp2Event {
         if (data.readableBytes() != 8) {
             throw new IllegalArgumentException("HTTP/2 pong payload must be exactly 8 bytes.");
         }
+
         this.data = data;
     }
 
+    private Http2PongEvent(byte[] payload, long streamId) {
+        this.streamId(streamId);
+        this.payload = payload;
+    }
+
+    static Http2PongEvent received(long streamId, byte[] payload) {
+        return new Http2PongEvent(payload, streamId).remote(true);
+    }
+
     /**
-     * Returns the PONG payload.
+     * Returns the PONG payload while the event is owned by the consumer. Release the
+     * event after reading the payload, or retain the buffer to use it independently.
      */
-    public ByteBuf getData() {
+    public synchronized ByteBuf getData() {
+        if (this.data == null) {
+            if (this.payload == null) {
+                throw new IllegalStateException("HTTP/2 PONG payload was released");
+            }
+
+            // An ignored ACK can be discarded without leaving a retained buffer behind.
+            this.data = ByteBuf.wrap(this.payload);
+            this.payload = null;
+        }
         return this.data;
     }
 
     @Override
-    protected void doRelease() {
-        this.data.release();
+    protected synchronized void doRelease() {
+        this.payload = null;
+        if (this.data != null) {
+            this.data.release();
+        }
     }
 
     @Override
-    public String toString() {
-        return "Http2PongEvent{payloadLen=" + this.data.readableBytes() + '}';
+    public synchronized String toString() {
+        int length = this.payload == null ? 0 : this.payload.length;
+        if (this.data != null) {
+            length = this.data.readableBytes();
+        }
+        return "Http2PongEvent{payloadLen=" + length + '}';
     }
 }

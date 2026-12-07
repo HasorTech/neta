@@ -6,16 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-
-import static org.junit.Assert.*;
-
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-
-import org.junit.Test;
-
+import java.util.concurrent.ExecutionException;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2FrameEncoderTest extends AbstractHttp2Test {
     @Test
@@ -59,16 +56,56 @@ public class Http2FrameEncoderTest extends AbstractHttp2Test {
     }
 
     @Test
+    public void standardFramesOnlyWriteTheirDefinedFlagBits() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLastEncoder("h2-frame-encoder", new Http2FrameEncoder()), VrtSoConfig.asClient());
+            int[] flagsByType = { 0x09, 0x2d, 0, 0, 1, 0x0c, 1, 0, 0, 4 };
+            byte[][] payloads = { { 0 }, new byte[6], new byte[5], new byte[4], new byte[0], { 0, 0, 0, 0, 2 }, new byte[8], new byte[8], { 0, 0, 0, 1 }, new byte[0] };
+            for (int type = 0; type < flagsByType.length; type++) {
+                int streamId = switch (type) {
+                    case Http2FrameType.SETTINGS, Http2FrameType.PING, Http2FrameType.GOAWAY -> 0;
+                    case Http2FrameType.PUSH_PROMISE -> 0x12345679;
+                    default -> 0x12345678;
+                };
+                List<ByteBuf> outbound = sendAndOutBound(pipe, new Http2Frame(type, 0xff, streamId, payloads[type]));
+                try {
+                    ByteBuf encoded = outbound.get(0);
+                    assertEquals(type, encoded.getUInt8(3));
+                    assertEquals(flagsByType[type], encoded.getUInt8(4), Http2FrameType.name(type));
+                    assertEquals(streamId >>> 24, encoded.getUInt8(5), "stream ID's reserved high bit must be clear");
+                } finally {
+                    free(outbound);
+                }
+            }
+        });
+    }
+
+    @Test
+    public void extensionFrameKeepsItsOwnFlagBits() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLastEncoder("h2-frame-encoder", new Http2FrameEncoder()), VrtSoConfig.asClient());
+            List<ByteBuf> outbound = sendAndOutBound(pipe, new Http2Frame(0xfe, 0x82, 0));
+            try {
+                assertEquals(0x82, outbound.get(0).getUInt8(4));
+            } finally {
+                free(outbound);
+            }
+        });
+    }
+
+    @Test
     public void testEncoderRejectsOutOfRangeStreamIdentifier() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLastEncoder("h2-frame-encoder", new Http2FrameEncoder());
             }, VrtSoConfig.asClient());
 
-            List<Throwable> outboundErrors = sendAndOutError(pipe, new Http2Frame(Http2FrameType.HEADERS, Http2Flags.END_HEADERS, 0x92345678L));
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> pipe.channel().sendData(new Http2Frame(Http2FrameType.HEADERS, Http2Flags.END_HEADERS, 0x92345678L)).get());
+            List<Throwable> outboundErrors = drainQueue(pipe.channelOutboundErrors());
             assertTrue(pipe.channelOutbound().isEmpty());
             assertEquals(1, outboundErrors.size());
-            assertTrue(outboundErrors.get(0) instanceof IllegalArgumentException);
+            assertInstanceOf(IllegalArgumentException.class, outboundErrors.get(0));
+            assertSame(outboundErrors.get(0), failure.getCause());
             assertTrue(outboundErrors.get(0).getMessage().contains("31-bit range"));
         });
     }

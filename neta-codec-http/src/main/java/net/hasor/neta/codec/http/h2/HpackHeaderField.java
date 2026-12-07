@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.Objects;
+
 /**
  * Represents a header field entry in the HPACK dynamic table or static table.
  * <p>
@@ -16,19 +18,7 @@ package net.hasor.neta.codec.http.h2;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-20
  */
-final class HpackHeaderField {
-    private final String name;
-    private final String value;
-
-    /**
-     * Creates a header field entry.
-     * @param name the header name
-     * @param value the header value
-     */
-    public HpackHeaderField(String name, String value) {
-        this.name = name;
-        this.value = value;
-    }
+record HpackHeaderField(String name, String value) {
 
     /**
      * Returns the size of this entry as defined by RFC 7541 Section 4.1.
@@ -38,22 +28,14 @@ final class HpackHeaderField {
         return name.length() + value.length() + 32;
     }
 
-    /**
-     * Returns the header name.
-     */
-    public String name() {
-        return name;
-    }
-
-    /**
-     * Returns the header value.
-     */
-    public String value() {
-        return value;
-    }
-
     @Override
     public String toString() {
         return name + ": " + value;
     }
+
+    @Override
+    public boolean equals(Object obj) {
+        return obj instanceof HpackHeaderField other && Objects.equals(this.name, other.name) && Objects.equals(this.value, other.value);
+    }
+
 }

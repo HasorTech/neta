@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.Objects;
+
 /**
  * Represents an HTTP/2 frame as defined by RFC 9113 Section 4.
  * <p>
@@ -32,15 +34,9 @@ package net.hasor.neta.codec.http.h2;
  * @see Http2FrameType
  * @see Http2Flags
  */
-public class Http2Frame {
-    public static final long    MAX_STREAM_ID = 0x7FFFFFFFL;
+public record Http2Frame(int type, int flags, long streamId, byte[] payload, int payloadOffset, int payloadLength) {
+    public static final  long   MAX_STREAM_ID = 0x7FFFFFFFL;
     private static final byte[] EMPTY         = new byte[0];
-    private final int           type;
-    private final int           flags;
-    private final long          streamId;
-    private final byte[]        payload;
-    private final int           payloadOffset;
-    private final int           payloadLength;
 
     /**
      * Creates an HTTP/2 frame with the given type, flags, stream ID, and payload region.
@@ -79,48 +75,6 @@ public class Http2Frame {
      */
     public Http2Frame(int type, int flags, long streamId) {
         this(type, flags, streamId, EMPTY, 0, 0);
-    }
-
-    /**
-     * Returns the frame type code, for example {@link Http2FrameType#HEADERS}.
-     */
-    public int type() {
-        return type;
-    }
-
-    /**
-     * Returns the frame flags, for example {@link Http2Flags#END_STREAM}.
-     */
-    public int flags() {
-        return flags;
-    }
-
-    /**
-     * Returns the stream identifier; 0 denotes a connection-level frame.
-     */
-    public long streamId() {
-        return streamId;
-    }
-
-    /**
-     * Returns the raw payload array, to be interpreted together with {@link #payloadOffset()} and {@link #payloadLength()}.
-     */
-    public byte[] payload() {
-        return payload;
-    }
-
-    /**
-     * Returns the offset inside the payload array.
-     */
-    public int payloadOffset() {
-        return payloadOffset;
-    }
-
-    /**
-     * Returns the payload length in bytes.
-     */
-    public int payloadLength() {
-        return payloadLength;
     }
 
     @Override
@@ -242,7 +196,83 @@ public class Http2Frame {
         return (int) streamId;
     }
 
+    static int readInt(byte[] payload, int offset) {
+        return (Byte.toUnsignedInt(payload[offset]) << 24) | (Byte.toUnsignedInt(payload[offset + 1]) << 16) | (Byte.toUnsignedInt(payload[offset + 2]) << 8) | Byte.toUnsignedInt(payload[offset + 3]);
+    }
+
+    static void writeWireStreamId(byte[] target, long value) {
+        int streamId = requireWireStreamId(value);
+        target[0] = (byte) ((streamId >> 24) & 0x7F);
+        target[1] = (byte) ((streamId >> 16) & 0xFF);
+        target[2] = (byte) ((streamId >> 8) & 0xFF);
+        target[3] = (byte) (streamId & 0xFF);
+    }
+
     public static long decodeWireStreamId(int rawStreamId) {
         return rawStreamId & MAX_STREAM_ID;
+    }
+
+    /**
+     * Returns the frame type code, for example {@link Http2FrameType#HEADERS}.
+     */
+    @Override
+    public int type() {
+        return type;
+    }
+
+    /**
+     * Returns the frame flags, for example {@link Http2Flags#END_STREAM}.
+     */
+    @Override
+    public int flags() {
+        return flags;
+    }
+
+    /**
+     * Returns the stream identifier; 0 denotes a connection-level frame.
+     */
+    @Override
+    public long streamId() {
+        return streamId;
+    }
+
+    /**
+     * Returns the raw payload array, to be interpreted together with {@link #payloadOffset ()} and {@link #payloadLength ()}.
+     */
+    @Override
+    public byte[] payload() {
+        return payload;
+    }
+
+    /**
+     * Returns the offset inside the payload array.
+     */
+    @Override
+    public int payloadOffset() {
+        return payloadOffset;
+    }
+
+    /**
+     * Returns the payload length in bytes.
+     */
+    @Override
+    public int payloadLength() {
+        return payloadLength;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        return obj instanceof Http2Frame other && this.type == other.type && this.flags == other.flags && this.streamId == other.streamId && Objects.equals(this.payload, other.payload) && this.payloadOffset == other.payloadOffset && this.payloadLength == other.payloadLength;
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = Integer.hashCode(this.type);
+        hash = 31 * hash + Integer.hashCode(this.flags);
+        hash = 31 * hash + Long.hashCode(this.streamId);
+        hash = 31 * hash + Objects.hashCode(this.payload);
+        hash = 31 * hash + Integer.hashCode(this.payloadOffset);
+        hash = 31 * hash + Integer.hashCode(this.payloadLength);
+        return hash;
     }
 }

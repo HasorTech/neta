@@ -12,6 +12,7 @@ import net.hasor.neta.channel.routing.PartitionDataKind;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionSelector;
 import net.hasor.neta.codec.http.HttpObject;
+
 /**
  * Partition selector that maps HTTP/2 traffic to child pipelines according to {@code streamId}.
  * @author 赵永春 (zyc@hasor.net)
@@ -22,16 +23,12 @@ public class Http2ObjectPartitionSelector implements ProtoPartitionSelector {
     public PartitionKey route(ProtoContext context, PartitionDataKind kind, Object data) {
         switch (kind) {
             case Message:
-                return this.routeMessage(data);
+                return this.partitionForData(data);
             case Event:
                 return this.routeEvent(data);
             default:
                 return null;
         }
-    }
-
-    private PartitionKey routeMessage(Object data) {
-        return this.partitionForData(data);
     }
 
     private PartitionKey routeEvent(Object data) {

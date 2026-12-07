@@ -52,10 +52,20 @@ package net.hasor.neta.codec.http.h2;
  * @version : 2022-11-03
  */
 public class Http2ResetEvent extends AbstractHttp2Event {
-    public static final long CANCEL         = -1L;
-    public static final long INTERNAL_ERROR = -2L;
-    public static final long REFUSED        = -3L;
-    private final long       errorCode;
+    /**
+     * Local cancellation intent. A server that has sent END_STREAM uses NO_ERROR to preserve
+     * its completed response; other active streams use CANCEL. Use {@link Http2ErrorCode#CANCEL}
+     * when the exact wire error code is required.
+     */
+    public static final long    CANCEL         = -1L;
+    public static final long    INTERNAL_ERROR = -2L;
+    /**
+     * Refuses a stream that has not been passed to the application. Once the server publishes
+     * the request, it sends and reports {@link Http2ErrorCode#CANCEL} instead.
+     */
+    public static final long    REFUSED        = -3L;
+    private final       long    errorCode;
+    private final       boolean responseComplete;
 
     /**
      * Creates a stream-reset event.
@@ -63,8 +73,13 @@ public class Http2ResetEvent extends AbstractHttp2Event {
      * @param errorCode the reset reason code
      */
     public Http2ResetEvent(long streamId, long errorCode) {
+        this(streamId, errorCode, false);
+    }
+
+    Http2ResetEvent(long streamId, long errorCode, boolean responseComplete) {
         this.streamId(streamId);
         this.errorCode = errorCode;
+        this.responseComplete = responseComplete;
     }
 
     /**
@@ -72,5 +87,14 @@ public class Http2ResetEvent extends AbstractHttp2Event {
      */
     public long errorCode() {
         return this.errorCode;
+    }
+
+    /**
+     * Whether the client has validated a complete response before a remote NO_ERROR reset.
+     * The reset cancels the remaining upload, but the response must still be delivered.
+     * Queued response objects may not have reached application handlers yet.
+     */
+    public boolean isResponseComplete() {
+        return this.responseComplete;
     }
 }

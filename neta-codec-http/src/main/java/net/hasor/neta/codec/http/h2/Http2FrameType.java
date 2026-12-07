@@ -34,8 +34,8 @@ final class Http2FrameType {
     public static final int WINDOW_UPDATE = 0x08;
     /** CONTINUATION frame (type=0x09), used to continue transferring header-block fragments. */
     public static final int CONTINUATION  = 0x09;
-    /** Synthetic type for the client connection preface. This value is internal only and is never encoded as a wire-level frame type. */
-    public static final int PREFACE       = 0xFF;
+    /** Synthetic client preface marker outside the 8-bit wire type range, including extension types. */
+    public static final int PREFACE       = -1;
 
     private Http2FrameType() {
     }

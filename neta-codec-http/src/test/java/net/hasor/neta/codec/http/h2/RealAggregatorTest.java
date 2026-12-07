@@ -6,20 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufAllocator;
+import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
@@ -28,15 +24,37 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.routing.H2CUpgradeServerDuplex;
 import net.hasor.neta.codec.http.routing.HttpAggregatorRoute;
+import net.hasor.neta.codec.http.routing.HttpRouteDecoder;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RealAggregatorTest extends AbstractHttp2Test {
     private static final int    MAX_CONTENT_LENGTH = 1048576;
     private static final String ENCODED_SETTINGS   = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[] { 0x00, 0x03, 0x00, 0x00, 0x00, 0x64 });
+    private              long   activeAllocations;
+    private              long   activeBytes;
+
+    @BeforeEach
+    public void captureAllocations() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        this.activeAllocations = metric.totalActiveAllocations();
+        this.activeBytes = metric.totalActiveBytes();
+    }
+
+    @AfterEach
+    public void verifyReleasedBuffers() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        assertEquals(this.activeAllocations, metric.totalActiveAllocations(), "test client must release its outbound snapshots");
+        assertEquals(this.activeBytes, metric.totalActiveBytes());
+    }
 
     private static OkHttpClient http1Client() {
         return new OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).writeTimeout(5, TimeUnit.SECONDS).build();
@@ -48,14 +66,14 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
     private static ProtoInitializer buildRouteServerProto() {
         return ctx -> {
-            ProtoHelper.standard().nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+            ProtoHelper.standard().nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                 ProtoRoutingControl routingControl = routing.control();
 
                 routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
-                        .nextDuplex("http-codec", new HttpServerDuplex())//
-                        .nextDuplex("h1-upgrade", new H2CUpgradeServerDuplex(routingControl))//
-                        .nextDecoder("http-aggregator", new HttpRequestAggregator(MAX_CONTENT_LENGTH))//
-                        .nextDecoder("http-handler", new InlineDispatchHandler("h1")))//
+                                .nextDuplex("http-codec", new HttpServerDuplex())//
+                                .nextDuplex("h1-upgrade", new H2CUpgradeServerDuplex(routingControl))//
+                                .nextDecoder("http-aggregator", new HttpRequestAggregator(MAX_CONTENT_LENGTH))//
+                                .nextDecoder("http-handler", new InlineDispatchHandler("h1")))//
                         .branch(HttpRouteKey.BRANCH_H2, b -> b//
                                 .nextDuplex("h2-frame", new Http2FrameDuplex(true))//
                                 .nextDuplex("h2-message", new Http2ObjectDuplex(true, routingControl))//
@@ -78,13 +96,14 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
     @Test
     public void testAggHttp1Only() throws Exception {
-        int port = findFreePort();
         NetManager neta = new NetManager();
         OkHttpClient client = http1Client();
+
         try {
-            neta.bind(new InetSocketAddress("127.0.0.1", port), buildRouteServerProto(), SoConfig.TCP());
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
 
             Request request = new Request.Builder().url("http://127.0.0.1:" + port + "/plain").get().build();
+
             try (Response response = client.newCall(request).execute()) {
                 assertEquals(200, response.code());
                 assertEquals("h1:/plain", response.body().string());
@@ -97,14 +116,71 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     }
 
     @Test
+    public void http1PriExtensionKeepsTheConnectionReusable() throws Throwable {
+        autoCloseNeta(neta -> {
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            try (RealH2cClient client = new RealH2cClient(port)) {
+                client.writeAscii("PRI ");
+                client.writeAscii("/extension HTTP/1.1\r\nHost: example.com\r\n\r\n");
+
+                Http1Response extension = client.readHttp1Response();
+                assertEquals(200, extension.statusCode);
+                assertEquals("h1:/extension", extension.bodyText);
+
+                Http1Response next = client.http1Get("/next");
+                assertEquals(200, next.statusCode);
+                assertEquals("h1:/next", next.bodyText);
+            }
+        });
+    }
+
+    @Test
+    public void prefaceMismatchReachesHttp1VersionError() throws Throwable {
+        autoCloseNeta(neta -> {
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            try (RealH2cClient client = new RealH2cClient(port)) {
+                client.writeAscii("PRI * HTTP/2.0\r\n\r\nS");
+                client.writeAscii("X");
+
+                assertUnsupportedVersionResponse(client);
+            }
+        });
+    }
+
+    @Test
+    public void explicitHttp1ReportsSupportedVersionsBeforeClosing() throws Throwable {
+        autoCloseNeta(neta -> {
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), context -> {
+                context.addLast("http-codec", new HttpServerDuplex());
+                context.addLastDecoder("http-aggregator", new HttpRequestAggregator(MAX_CONTENT_LENGTH));
+                context.addLastDecoder("http-handler", new InlineDispatchHandler("h1"));
+            }, SoConfig.TCP()).getListenPort();
+            try (RealH2cClient client = new RealH2cClient(port)) {
+                client.writeAscii("GET / HTTP/9.1\r\nHost: localhost\r\n\r\n");
+                assertUnsupportedVersionResponse(client);
+            }
+        });
+    }
+
+    private static void assertUnsupportedVersionResponse(RealH2cClient client) throws IOException {
+        Http1Response response = client.readHttp1Response();
+        assertEquals(505, response.statusCode);
+        assertTrue(StringUtils.containsIgnoreCase(response.headerText, "content-type: text/plain"));
+        assertEquals("Unsupported HTTP major version for this connection. Use HTTP/1.0 or HTTP/1.1.", response.bodyText);
+        assertEquals(0, response.extraBytes.length);
+        assertEquals(-1, client.input.read());
+    }
+
+    @Test
     public void testAggDirectH2() throws Exception {
-        int port = findFreePort();
         NetManager neta = new NetManager();
         OkHttpClient client = h2PriorKnowledgeClient();
+
         try {
-            neta.bind(new InetSocketAddress("127.0.0.1", port), buildRouteServerProto(), SoConfig.TCP());
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
 
             Request request = new Request.Builder().url("http://127.0.0.1:" + port + "/direct").get().build();
+
             try (Response response = client.newCall(request).execute()) {
                 assertEquals(Protocol.H2_PRIOR_KNOWLEDGE, response.protocol());
                 assertEquals(200, response.code());
@@ -119,10 +195,9 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
     @Test
     public void testAggUpgradeToH2() throws Throwable {
-        int port = findFreePort();
         NetManager neta = new NetManager();
         try {
-            neta.bind(new InetSocketAddress("127.0.0.1", port), buildRouteServerProto(), SoConfig.TCP());
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
 
             try (RealH2cClient client = new RealH2cClient(port)) {
                 FullHttpResponse upgraded = client.upgrade("/upgrade");
@@ -141,10 +216,9 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
     @Test
     public void testAggHttp1ThenUpgradeToH2() throws Throwable {
-        int port = findFreePort();
         NetManager neta = new NetManager();
         try {
-            neta.bind(new InetSocketAddress("127.0.0.1", port), buildRouteServerProto(), SoConfig.TCP());
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
 
             try (RealH2cClient client = new RealH2cClient(port)) {
                 Http1Response http1 = client.http1Get("/before-upgrade");
@@ -202,7 +276,8 @@ public class RealAggregatorTest extends AbstractHttp2Test {
             writeAscii("GET " + path + " HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: " + ENCODED_SETTINGS + "\r\n\r\n");
             Http1Response response = readHttp1Response();
             assertTrue(response.headerText.startsWith("HTTP/1.1 101"));
-            assertTrue(response.headerText.toLowerCase().contains("upgrade: h2c"));
+            assertTrue(StringUtils.lowerCase(response.headerText, Locale.ROOT).contains("upgrade: h2c"));
+            acceptH2cUpgrade(this.h2Decoder);
             if (response.extraBytes.length > 0) {
                 decodeH2Bytes(response.extraBytes);
             }
@@ -212,14 +287,15 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         }
 
         private FullHttpResponse sendH2Get(int streamId, String path) throws Throwable {
+            prepareHttp2ResponseDecoder(this.h2Decoder, streamId, HttpMethod.GET, path);
             byte[] headerBlock = encodeHeaders(headers(HttpHeaderNames.PSEUDO_METHOD, HttpMethod.GET.name(), HttpHeaderNames.PSEUDO_PATH, path, HttpHeaderNames.PSEUDO_SCHEME, "http", HttpHeaderNames.PSEUDO_AUTHORITY, "example.com"));
             writeBytes(frame(headerBlock.length, Http2FrameType.HEADERS, Http2Flags.END_HEADERS | Http2Flags.END_STREAM, streamId, headerBlock));
             return awaitNextH2Response(5000L);
         }
 
         private FullHttpResponse awaitNextH2Response(long timeoutMs) throws Throwable {
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            while (System.currentTimeMillis() < deadline) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+            while (System.nanoTime() - deadline < 0) {
                 if (!this.pendingResponses.isEmpty()) {
                     return this.pendingResponses.poll();
                 }
@@ -229,6 +305,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
                     decodeH2Bytes(chunk);
                     continue;
                 }
+
                 Thread.sleep(10L);
             }
             throw new AssertionError("Timed out waiting for upgraded HTTP/2 response");
@@ -243,7 +320,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
                     free(Collections.singletonList(item));
                 }
             }
-            drainQueue(this.h2Decoder.channelOutbound());
+            free(drainQueue(this.h2Decoder.channelOutbound()));
         }
 
         private Http1Response readHttp1Response() throws IOException {
@@ -251,14 +328,17 @@ public class RealAggregatorTest extends AbstractHttp2Test {
             int headerEnd = -1;
             int bodyLength = -1;
             byte[] temp = new byte[4096];
+
             while (true) {
                 if (headerEnd >= 0 && buffer.size() >= headerEnd + Math.max(bodyLength, 0)) {
                     break;
                 }
+
                 int len = this.input.read(temp);
                 if (len < 0) {
                     throw new EOFException("socket closed while reading HTTP/1 response");
                 }
+
                 buffer.write(temp, 0, len);
                 byte[] all = buffer.toByteArray();
                 if (headerEnd < 0) {
@@ -283,6 +363,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
             if (len < 0) {
                 throw new EOFException("socket closed while reading HTTP/2 frames");
             }
+
             return Arrays.copyOf(buffer, len);
         }
 
@@ -297,15 +378,24 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
         @Override
         public void close() throws IOException {
-            free(this.pendingResponses);
-            free(castHttpObjects(drainQueue(this.h2Decoder.channelInbound())));
-            this.socket.close();
-            this.decoderNeta.shutdown();
+            try {
+                this.socket.close();
+            } finally {
+                try {
+                    this.decoderNeta.shutdown();
+                } finally {
+                    free(this.pendingResponses);
+                    this.pendingResponses.clear();
+                    free(drainQueue(this.h2Decoder.channelInbound()));
+                    free(drainQueue(this.h2Decoder.channelOutbound()));
+                    free(drainQueue(this.h2Decoder.channelEvents()));
+                }
+            }
         }
     }
 
     private static final class Http1Response {
-        private final int    statusCode;
+        private final int statusCode;
         private final String headerText;
         private final String bodyText;
         private final byte[] extraBytes;
@@ -315,6 +405,45 @@ public class RealAggregatorTest extends AbstractHttp2Test {
             this.headerText = headerText;
             this.bodyText = bodyText;
             this.extraBytes = extraBytes;
+        }
+
+        public int getStatusCode() {
+            return this.statusCode;
+        }
+
+        public String getHeaderText() {
+            return this.headerText;
+        }
+
+        public String getBodyText() {
+            return this.bodyText;
+        }
+
+        public byte[] getExtraBytes() {
+            return this.extraBytes;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof Http1Response other
+                && this.statusCode == other.statusCode
+                && java.util.Objects.equals(this.headerText, other.headerText)
+                && java.util.Objects.equals(this.bodyText, other.bodyText)
+                && java.util.Objects.equals(this.extraBytes, other.extraBytes);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.statusCode);
+            hash = 31 * hash + java.util.Objects.hashCode(this.headerText);
+            hash = 31 * hash + java.util.Objects.hashCode(this.bodyText);
+            hash = 31 * hash + java.util.Objects.hashCode(this.extraBytes);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Http1Response[statusCode=" + this.statusCode + ", headerText=" + this.headerText + ", bodyText=" + this.bodyText + ", extraBytes=" + this.extraBytes + "]";
         }
     }
 
@@ -328,12 +457,13 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     }
 
     private static int contentLength(byte[] raw, int headerEnd) {
-        String headerText = new String(raw, 0, headerEnd, StandardCharsets.US_ASCII).toLowerCase();
+        String headerText = StringUtils.lowerCase(new String(raw, 0, headerEnd, StandardCharsets.US_ASCII), Locale.ROOT);
         for (String line : headerText.split("\\r\\n")) {
             if (line.startsWith("content-length:")) {
                 return Integer.parseInt(line.substring("content-length:".length()).trim());
             }
         }
+
         return 0;
     }
 
@@ -357,10 +487,10 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
             while (src.hasMore()) {
                 HttpObject item = src.takeMessage();
-                if (!(item instanceof FullHttpRequest)) {
+                if (!(item instanceof FullHttpRequest request)) {
                     continue;
                 }
-                FullHttpRequest request = (FullHttpRequest) item;
+
                 try {
                     byte[] body = (this.routeTag + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
                     DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
@@ -369,7 +499,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
                     }
                     response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
                     response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
-                    context.sendData(response).get();
+                    context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
                 } finally {
                     request.release();
                 }
@@ -380,6 +510,26 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         @Override
         public boolean onEvent(ProtoContext context, SoEvent event) {
             return true;
+        }
+
+        public String getRouteTag() {
+            return this.routeTag;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof InlineDispatchHandler other
+                && java.util.Objects.equals(this.routeTag, other.routeTag);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hashCode(this.routeTag);
+        }
+
+        @Override
+        public String toString() {
+            return "InlineDispatchHandler[routeTag=" + this.routeTag + "]";
         }
     }
 }

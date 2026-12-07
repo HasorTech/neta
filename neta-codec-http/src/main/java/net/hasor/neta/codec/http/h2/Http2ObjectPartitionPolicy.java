@@ -12,6 +12,7 @@ import net.hasor.neta.channel.routing.PartitionDataKind;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
 import net.hasor.neta.channel.routing.ProtoPartitionPolicy;
+
 /**
  * HTTP/2 partition policy that prevents connection-level control events from leaking into
  * per-stream business handlers and strictly preserves stream lifecycle boundaries.
@@ -19,24 +20,21 @@ import net.hasor.neta.channel.routing.ProtoPartitionPolicy;
  * This policy is consulted only when the matching partition does not already exist.
  * Returning {@link ReceivePolicy#Drop} for an event means that the current event must not create a
  * new partition; it does not mean that the same class of HTTP/2 event is globally discarded.
- * Once a stream partition already exists, later RESET and GOAWAY events bypass this policy and are
- * handled by the lifecycle duplexer inside that partition.
+ * RESET and GOAWAY are processed by the connection-owned lifecycle registered through
+ * {@link Http2ObjectStreamManager}; affected existing partitions receive targeted notifications.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-04-03
  */
 public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
-    private volatile long lastAcceptedStreamId = Long.MAX_VALUE;
-
     @Override
     /**
      * Decides whether the current data should create a new partition.
-     */
-    public ReceivePolicy newPartition(ProtoContext context, ProtoPartitionControl control, PartitionKey key, PartitionDataKind kind, Object data) {
+     */ public ReceivePolicy newPartition(ProtoContext context, ProtoPartitionControl control, PartitionKey key, PartitionDataKind kind, Object data) {
         switch (kind) {
             case Event:
                 return this.partitionForEvent(control, key, data);
             case Message:
-                return this.partitionForStream(control, key);
+                return this.partitionForStream(context, control, key);
             default:
                 return ReceivePolicy.Drop;
         }
@@ -55,20 +53,14 @@ public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
         }
     }
 
-    void goawayEvent(AbstractHttp2Event eventData) {
-        if (eventData instanceof Http2GoawayEvent) {
-            Http2GoawayEvent goawayEvent = (Http2GoawayEvent) eventData;
-            this.lastAcceptedStreamId = Math.min(this.lastAcceptedStreamId, goawayEvent.lastAcceptedId());
-        }
+    boolean isRejected(ProtoContext context, long streamId) {
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        return connection != null && connection.isExcludedByGoaway(streamId);
     }
 
-    private ReceivePolicy partitionForStream(ProtoPartitionControl control, PartitionKey key) {
+    private ReceivePolicy partitionForStream(ProtoContext context, ProtoPartitionControl control, PartitionKey key) {
         if (key == null || PartitionKey.defaultKey().equals(key)) {
             return ReceivePolicy.Drop;
-        }
-
-        if (this.lastAcceptedStreamId == Long.MAX_VALUE) {
-            return ReceivePolicy.Accept;
         }
 
         long streamId;
@@ -78,12 +70,23 @@ public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
             return ReceivePolicy.Drop;
         }
 
-        if (streamId <= this.lastAcceptedStreamId) {
-            return ReceivePolicy.Accept;
+        if (this.isRejected(context, streamId)) {
+            // The connection is in graceful shutdown.
+            control.requestClose(key);
+            return ReceivePolicy.Drop;
         }
 
-        // The connection is in graceful shutdown.
-        control.requestClose(key);
-        return ReceivePolicy.Drop;
+        Http2DecoderContent connection = context.context(Http2DecoderContent.class);
+        if (connection != null) {
+            Http2Stream stream = connection.getStream(streamId);
+            if (stream == null && !connection.isIdleStream(streamId)) {
+                return ReceivePolicy.Drop;
+            }
+            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isTerminalObjectPublished()) {
+                // Completion can precede creation when all objects arrive in one decoder pass.
+                return ReceivePolicy.AcceptAndClose;
+            }
+        }
+        return ReceivePolicy.Accept;
     }
 }

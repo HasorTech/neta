@@ -6,22 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.SoRcvException;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import net.hasor.neta.codec.http.HttpProtocolConnectionException;
 import net.hasor.neta.codec.http.HttpProtocolException;
-import net.hasor.neta.codec.http.HttpProtocolOutOfBoundsException;
-import net.hasor.neta.codec.http.HttpProtocolStateException;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2FrameDecoderTest extends AbstractHttp2Test {
     @Test
@@ -54,6 +48,7 @@ public class Http2FrameDecoderTest extends AbstractHttp2Test {
                 ctx.addLastDecoder("h2-frame-decoder", new Http2FrameDecoder(false));
             }, VrtSoConfig.asClient());
 
+            assertEquals(1, receiveAndIntBound(pipe, ByteBuf.wrap(frame(0, Http2FrameType.SETTINGS, 0, 0))).size());
             byte[] payload = "Wiki".getBytes(StandardCharsets.US_ASCII);
             byte[] encoded = frame(payload.length, Http2FrameType.DATA, Http2Flags.END_STREAM, 3, payload);
 
@@ -80,7 +75,8 @@ public class Http2FrameDecoderTest extends AbstractHttp2Test {
 
             List<Throwable> errors = receiveAndIntError(pipe, ByteBuf.wrap("NOT A VALID HTTP/2 PREFACE!!".getBytes(StandardCharsets.US_ASCII)));
             Throwable root = assertSingleProtocolViolation(errors);
-            assertTrue(root instanceof HttpProtocolStateException);
+            assertInstanceOf(HttpProtocolConnectionException.class, root);
+            assertEquals(Http2ErrorCode.PROTOCOL_ERROR, ((HttpProtocolException) root).errorCode());
             assertTrue(root.getMessage().contains("invalid connection preface"));
             assertEquals(0, ((HttpProtocolException) root).streamId());
             assertTrue(receiveAndIntBound(pipe).isEmpty());
@@ -96,9 +92,11 @@ public class Http2FrameDecoderTest extends AbstractHttp2Test {
                 ctx.addLastDecoder("h2-frame-decoder", decoder);
             }, VrtSoConfig.asClient());
 
+            assertEquals(1, receiveAndIntBound(pipe, ByteBuf.wrap(frame(0, Http2FrameType.SETTINGS, 0, 0))).size());
             List<Throwable> errors = receiveAndIntError(pipe, ByteBuf.wrap(frameHeader(16385, Http2FrameType.DATA, Http2Flags.NONE, 1)));
             Throwable root = assertSingleProtocolViolation(errors);
-            assertTrue(root instanceof HttpProtocolOutOfBoundsException);
+            assertInstanceOf(HttpProtocolConnectionException.class, root);
+            assertEquals(Http2ErrorCode.FRAME_SIZE_ERROR, ((HttpProtocolException) root).errorCode());
             assertTrue(root.getMessage().contains("SETTINGS_MAX_FRAME_SIZE"));
             assertEquals(1, ((HttpProtocolException) root).streamId());
             assertTrue(receiveAndIntBound(pipe).isEmpty());
@@ -112,9 +110,42 @@ public class Http2FrameDecoderTest extends AbstractHttp2Test {
                 ctx.addLastDecoder("h2-frame-decoder", new Http2FrameDecoder(false));
             }, VrtSoConfig.asClient());
 
+            assertEquals(1, receiveAndIntBound(pipe, ByteBuf.wrap(frame(0, Http2FrameType.SETTINGS, 0, 0))).size());
             List<Http2Frame> frames = receiveAndIntBound(pipe, ByteBuf.wrap(frame(0, Http2FrameType.HEADERS, Http2Flags.END_HEADERS, 0x81234567)));
             assertEquals(1, frames.size());
             assertEquals(0x01234567, frames.get(0).streamId());
+        });
+    }
+
+    @Test
+    public void frameRelayRetainsDataPaddingAfterFragmentedInput() throws Throwable {
+        autoCloseNeta(neta -> {
+            for (boolean server : new boolean[] { false, true }) {
+                VirtualPipe upstream = openVirtualPipe(neta, ctx -> {
+                    ctx.addLastDecoder("frame-decoder", new Http2FrameDecoder(server));
+                }, server ? VrtSoConfig.asServer() : VrtSoConfig.asClient());
+                VirtualPipe downstream = openVirtualPipe(neta, ctx -> {
+                    ctx.addLastEncoder("frame-encoder", new Http2FrameEncoder());
+                }, server ? VrtSoConfig.asClient() : VrtSoConfig.asServer());
+
+                byte[] settings = frame(0, Http2FrameType.SETTINGS, 0, 0);
+                byte[] startup = server ? concat(CLIENT_PREFACE, settings) : settings;
+                assertEquals(1, receiveAndIntBound(upstream, ByteBuf.wrap(startup)).size());
+
+                for (int padding : new int[] { 0, 1, 255 }) {
+                    byte[] payload = new byte[2 + padding];
+                    payload[0] = (byte) padding;
+                    payload[1] = 'd';
+                    byte[] wire = frame(payload.length, Http2FrameType.DATA, Http2Flags.PADDED | Http2Flags.END_STREAM, 3, payload);
+                    int split = 10; // End the first read immediately after the Pad Length byte.
+                    assertTrue(receiveAndIntBound(upstream, ByteBuf.wrap(Arrays.copyOfRange(wire, 0, split))).isEmpty());
+                    List<Http2Frame> received = receiveAndIntBound(upstream, ByteBuf.wrap(Arrays.copyOfRange(wire, split, wire.length)));
+                    assertEquals(1, received.size());
+
+                    List<ByteBuf> output = sendAndOutBound(downstream, received.get(0));
+                    assertArrayEquals(wire, bytes(output.toArray(new ByteBuf[0])), "padding=" + padding);
+                }
+            }
         });
     }
 
@@ -123,7 +154,7 @@ public class Http2FrameDecoderTest extends AbstractHttp2Test {
         Throwable error = errors.get(0);
         assertTrue(error instanceof SoRcvException || error instanceof HttpProtocolException);
         Throwable root = error.getCause() != null ? error.getCause() : error;
-        assertTrue(root instanceof HttpProtocolException);
+        assertInstanceOf(HttpProtocolException.class, root);
         return root;
     }
 

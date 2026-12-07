@@ -7,7 +7,9 @@
  */
 package net.hasor.neta.codec.http.h2;
 /**
- * HTTP/2 connection settings defined by RFC 9113 Section 6.5.2.
+ * HTTP/2 SETTINGS parameters and local connection receive-credit policy.
+ * SETTINGS parameters follow RFC 9113 Section 6.5.2; local connection credit is
+ * advertised separately with WINDOW_UPDATE and is never serialized as a setting.
  * <p>
  * Settings parameters control connection-level behavior such as flow control, header table size,
  * and concurrency limits.
@@ -16,28 +18,28 @@ package net.hasor.neta.codec.http.h2;
  */
 public class Http2Settings {
     /** SETTINGS_HEADER_TABLE_SIZE (0x01), the HPACK header table size, defaulting to 4096. */
-    public static final int SETTINGS_HEADER_TABLE_SIZE       = 0x01;
+    public static final int     SETTINGS_HEADER_TABLE_SIZE       = 0x01;
     /** SETTINGS_ENABLE_PUSH (0x02), the server push switch, defaulting to 1 (enabled). */
-    public static final int SETTINGS_ENABLE_PUSH             = 0x02;
+    public static final int     SETTINGS_ENABLE_PUSH             = 0x02;
     /** SETTINGS_MAX_CONCURRENT_STREAMS (0x03), the maximum concurrent stream count, unlimited by default. */
-    public static final int SETTINGS_MAX_CONCURRENT_STREAMS  = 0x03;
+    public static final int     SETTINGS_MAX_CONCURRENT_STREAMS  = 0x03;
     /** SETTINGS_INITIAL_WINDOW_SIZE (0x04), the initial flow-control window size, defaulting to 65535. */
-    public static final int SETTINGS_INITIAL_WINDOW_SIZE     = 0x04;
+    public static final int     SETTINGS_INITIAL_WINDOW_SIZE     = 0x04;
     /** SETTINGS_MAX_FRAME_SIZE (0x05), the maximum frame payload size, defaulting to 16384. */
-    public static final int SETTINGS_MAX_FRAME_SIZE          = 0x05;
+    public static final int     SETTINGS_MAX_FRAME_SIZE          = 0x05;
     /** SETTINGS_MAX_HEADER_LIST_SIZE (0x06), the maximum header list size, unlimited by default. */
-    public static final int SETTINGS_MAX_HEADER_LIST_SIZE    = 0x06;
+    public static final int     SETTINGS_MAX_HEADER_LIST_SIZE    = 0x06;
     /** SETTINGS_ENABLE_CONNECT_PROTOCOL (0x08), the RFC 8441 extended CONNECT capability flag, disabled by default. */
-    public static final int SETTINGS_ENABLE_CONNECT_PROTOCOL = 0x08;
-
+    public static final int     SETTINGS_ENABLE_CONNECT_PROTOCOL = 0x08;
     /** Default values defined by RFC 9113. */
-    private long    headerTableSize      = 4096;
-    private boolean enablePush           = true;
-    private long    maxConcurrentStreams = Long.MAX_VALUE;
-    private int     initialWindowSize    = 65535;
-    private int     maxFrameSize         = 16384;
-    private long    maxHeaderListSize    = Long.MAX_VALUE;
-    private boolean enableConnectProtocol;
+    private             long    headerTableSize                  = 4096;
+    private             boolean enablePush                       = true;
+    private             long    maxConcurrentStreams             = Long.MAX_VALUE;
+    private             int     initialWindowSize                = 65535;
+    private             int     connectionWindowSize             = 65535;
+    private             int     maxFrameSize                     = 16384;
+    private             long    maxHeaderListSize                = Long.MAX_VALUE;
+    private             boolean enableConnectProtocol;
 
     public Http2Settings() {
     }
@@ -51,6 +53,7 @@ public class Http2Settings {
         this.enablePush = other.enablePush;
         this.maxConcurrentStreams = other.maxConcurrentStreams;
         this.initialWindowSize = other.initialWindowSize;
+        this.connectionWindowSize = other.connectionWindowSize;
         this.maxFrameSize = other.maxFrameSize;
         this.maxHeaderListSize = other.maxHeaderListSize;
         this.enableConnectProtocol = other.enableConnectProtocol;
@@ -113,6 +116,7 @@ public class Http2Settings {
         if (value < 0 || value > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("invalid HEADER_TABLE_SIZE: " + value);
         }
+
         this.headerTableSize = value;
         return this;
     }
@@ -150,7 +154,31 @@ public class Http2Settings {
         if (value < 0 || value > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("invalid MAX_CONCURRENT_STREAMS: " + value);
         }
+
         this.maxConcurrentStreams = value;
+        return this;
+    }
+
+    /**
+     * Returns the local connection receive window. It is advertised by WINDOW_UPDATE on stream
+     * zero, independently of SETTINGS_INITIAL_WINDOW_SIZE. Preserve the previous behavior where
+     * a larger initial stream window also increased the connection window.
+     */
+    public int connectionWindowSize() {
+        return Math.max(65535, Math.max(this.connectionWindowSize, this.initialWindowSize));
+    }
+
+    /**
+     * Configure local connection credit without increasing any stream's receive capacity.
+     * @param value connection receive window, from 65535 through Integer.MAX_VALUE
+     * @return this settings object
+     */
+    public Http2Settings connectionWindowSize(int value) {
+        if (value < 65535) {
+            throw new IllegalArgumentException("invalid connection receive window: " + value);
+        }
+
+        this.connectionWindowSize = value;
         return this;
     }
 
@@ -170,6 +198,7 @@ public class Http2Settings {
         if (value < 0) {
             throw new IllegalArgumentException("invalid INITIAL_WINDOW_SIZE: " + value);
         }
+
         this.initialWindowSize = value;
         return this;
     }
@@ -190,6 +219,7 @@ public class Http2Settings {
         if (value < 16384 || value > 16777215) {
             throw new IllegalArgumentException("invalid MAX_FRAME_SIZE: " + value + " (must be 16384..16777215)");
         }
+
         this.maxFrameSize = value;
         return this;
     }
@@ -227,6 +257,7 @@ public class Http2Settings {
         if (value < 0 || value > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("invalid MAX_HEADER_LIST_SIZE: " + value);
         }
+
         this.maxHeaderListSize = value;
         return this;
     }
@@ -243,21 +274,33 @@ public class Http2Settings {
                 headerTableSize(value);
                 break;
             case SETTINGS_ENABLE_PUSH:
+                if (value != 0 && value != 1) {
+                    throw new IllegalArgumentException("invalid ENABLE_PUSH: " + value);
+                }
                 enablePush(value != 0);
                 break;
             case SETTINGS_MAX_CONCURRENT_STREAMS:
                 maxConcurrentStreams(value);
                 break;
             case SETTINGS_INITIAL_WINDOW_SIZE:
+                if (value < 0 || value > Integer.MAX_VALUE) {
+                    throw new IllegalArgumentException("invalid INITIAL_WINDOW_SIZE: " + value);
+                }
                 initialWindowSize((int) value);
                 break;
             case SETTINGS_MAX_FRAME_SIZE:
+                if (value < 16384 || value > 16777215) {
+                    throw new IllegalArgumentException("invalid MAX_FRAME_SIZE: " + value);
+                }
                 maxFrameSize((int) value);
                 break;
             case SETTINGS_MAX_HEADER_LIST_SIZE:
                 maxHeaderListSize(value);
                 break;
             case SETTINGS_ENABLE_CONNECT_PROTOCOL:
+                if (value != 0 && value != 1) {
+                    throw new IllegalArgumentException("invalid ENABLE_CONNECT_PROTOCOL: " + value);
+                }
                 enableConnectProtocol(value != 0);
                 break;
             default:
@@ -266,8 +309,22 @@ public class Http2Settings {
         }
     }
 
+    @FunctionalInterface
+    interface EntryConsumer {
+        void accept(int id, long value);
+    }
+
+    static void forEachEntry(byte[] payload, int offset, int length, EntryConsumer consumer) {
+        int end = offset + length;
+        for (int i = offset; i < end; i += 6) {
+            int id = (Byte.toUnsignedInt(payload[i]) << 8) | Byte.toUnsignedInt(payload[i + 1]);
+            long value = Integer.toUnsignedLong(Http2Frame.readInt(payload, i + 2));
+            consumer.accept(id, value);
+        }
+    }
+
     @Override
     public String toString() {
-        return "Http2Settings{" + "headerTableSize=" + headerTableSize + ", enablePush=" + enablePush + ", maxConcurrentStreams=" + maxConcurrentStreams + ", initialWindowSize=" + initialWindowSize + ", maxFrameSize=" + maxFrameSize + ", maxHeaderListSize=" + maxHeaderListSize + ", enableConnectProtocol=" + enableConnectProtocol + '}';
+        return "Http2Settings{" + "headerTableSize=" + headerTableSize + ", enablePush=" + enablePush + ", maxConcurrentStreams=" + maxConcurrentStreams + ", initialWindowSize=" + initialWindowSize + ", connectionWindowSize=" + this.connectionWindowSize() + ", maxFrameSize=" + maxFrameSize + ", maxHeaderListSize=" + maxHeaderListSize + ", enableConnectProtocol=" + enableConnectProtocol + '}';
     }
 }
