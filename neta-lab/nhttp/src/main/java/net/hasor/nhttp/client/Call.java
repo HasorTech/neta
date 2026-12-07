@@ -6,10 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client;
-
 import java.io.IOException;
 import java.util.concurrent.CancellationException;
-
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.nhttp.request.Request;
 

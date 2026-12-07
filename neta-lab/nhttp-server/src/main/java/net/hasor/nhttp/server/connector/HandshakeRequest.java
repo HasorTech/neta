@@ -6,17 +6,18 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.SocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.codec.http.HttpBadRequestException;
 import net.hasor.neta.codec.http.HttpHeaderNames;
+import net.hasor.neta.codec.http.HttpMethod;
 import net.hasor.neta.codec.http.HttpVersion;
 import net.hasor.neta.codec.http.cookie.Cookie;
 import net.hasor.neta.codec.http.multipart.FileUpload;
@@ -34,30 +35,66 @@ import net.hasor.nhttp.server.SessionManager;
  * {@link net.hasor.nhttp.server.WebSocketSession#getUpgradeRequest()}.</p>
  *
  * <p>Only the request metadata available from the {@link WebSocketHandshakeEvent}
- * is exposed: URI, Host, Origin, and query parameters. Body methods return empty
+ * is exposed: method, HTTP version, target scheme, URI, Host, Origin, and query parameters.
+ * Missing opening metadata is not inferred from the WebSocket stream identifier.
+ * Body methods return empty
  * results; file upload and multipart are not supported.</p>
  *
  * @author 赵永春 (zyc@hasor.net)
  */
 public class HandshakeRequest implements ServletRequest {
-    private final WebSocketHandshakeEvent handshakeEvent;
-    private final NetChannel              channel;
-    private final boolean                 secure;
-    private final SessionManager          sessionManager;
-    private final Map<String, Object>     attributes = new LinkedHashMap<>();
-    private Map<String, List<String>>     parameterMap;
-    private HttpSession                   session;
+    private final WebSocketHandshakeEvent   handshakeEvent;
+    private final NetChannel                channel;
+    private final boolean                   secure;
+    private final SessionManager            sessionManager;
+    private final Map<String, Object>       attributes = new LinkedHashMap<>();
+    private       Map<String, List<String>> parameterMap;
+    private       HttpSession               session;
+    private final String                    requestPath;
+    private final String                    queryString;
+    private final String                    targetScheme;
+    private final String                    targetAuthority;
 
     public HandshakeRequest(WebSocketHandshakeEvent handshakeEvent, NetChannel channel, boolean secure, SessionManager sessionManager) {
         this.handshakeEvent = handshakeEvent;
         this.channel = channel;
         this.secure = secure;
         this.sessionManager = sessionManager;
+
+        String target = handshakeEvent.requestPath();
+        String scheme = handshakeEvent.requestScheme();
+        String authority = handshakeEvent.requestHost();
+        int pathStart = 0;
+        HttpVersion version = handshakeEvent.requestProtocolVersion();
+        boolean notOriginForm = target != null && !target.startsWith("/");
+        if (notOriginForm && version != null && version.majorVersion() == 1) {
+            int schemeEnd = target.indexOf(':');
+            if (schemeEnd > 0) {
+                scheme = target.substring(0, schemeEnd);
+                pathStart = schemeEnd + 1;
+                // The codec validates the target, including IPvFuture not supported by java.net.URI.
+                if (target.startsWith("//", pathStart)) {
+                    int authorityStart = pathStart + 2;
+                    pathStart = authorityStart;
+                    while (pathStart < target.length() && target.charAt(pathStart) != '/' && target.charAt(pathStart) != '?')
+                        pathStart++;
+                    authority = target.substring(authorityStart, pathStart);
+                }
+            }
+        }
+
+        this.targetScheme = scheme == null ? null : StringUtils.lowerCase(scheme, Locale.ROOT);
+        this.targetAuthority = authority;
+        int query = target == null ? -1 : target.indexOf('?', pathStart);
+        String path = target == null ? null : target.substring(pathStart, query < 0 ? target.length() : query);
+        this.requestPath = StringUtils.equals("", path) && (StringUtils.equalsIgnoreCase("http", this.targetScheme) || StringUtils.equalsIgnoreCase("https", this.targetScheme)) ? "/" : path;
+        this.queryString = query < 0 ? null : target.substring(query + 1);
     }
 
     @Override
     public String getMethod() {
-        return "GET";
+        HttpMethod method = this.handshakeEvent.requestMethod();
+        return method == null ? null : method.name();
     }
 
     @Override
@@ -67,26 +104,28 @@ public class HandshakeRequest implements ServletRequest {
 
     @Override
     public String getRequestPath() {
-        String uri = getRequestURI();
-        int q = uri.indexOf('?');
-        return q >= 0 ? uri.substring(0, q) : uri;
+        return this.requestPath;
     }
 
     @Override
     public String getQueryString() {
-        String uri = getRequestURI();
-        int q = uri.indexOf('?');
-        return q >= 0 ? uri.substring(q + 1) : null;
+        return this.queryString;
     }
 
     @Override
     public String getProtocol() {
-        return this.handshakeEvent.streamId() > 0 ? HttpVersion.HTTP_2_0.text() : HttpVersion.HTTP_1_1.text();
+        HttpVersion version = this.handshakeEvent.requestProtocolVersion();
+        return version == null ? null : version.text();
     }
 
     @Override
     public String getScheme() {
-        return this.secure ? "wss" : "ws";
+        if (this.targetScheme != null) {
+            return this.targetScheme;
+        }
+
+        HttpVersion version = this.handshakeEvent.requestProtocolVersion();
+        return version != null && version.majorVersion() == 1 ? this.secure ? "https" : "http" : null;
     }
 
     @Override
@@ -96,12 +135,13 @@ public class HandshakeRequest implements ServletRequest {
 
     @Override
     public String getHeader(String name) {
-        if (HttpHeaderNames.HOST.equalsIgnoreCase(name)) {
+        if (StringUtils.equalsIgnoreCase(HttpHeaderNames.HOST, name)) {
             return this.handshakeEvent.requestHost();
         }
-        if (HttpHeaderNames.ORIGIN.equalsIgnoreCase(name)) {
+        if (StringUtils.equalsIgnoreCase(HttpHeaderNames.ORIGIN, name)) {
             return this.handshakeEvent.requestOrigin();
         }
+
         return null;
     }
 
@@ -129,6 +169,7 @@ public class HandshakeRequest implements ServletRequest {
         if (value == null) {
             return defaultValue;
         }
+
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
@@ -162,12 +203,14 @@ public class HandshakeRequest implements ServletRequest {
     public Map<String, List<String>> getParameterMap() {
         if (this.parameterMap == null) {
             this.parameterMap = new LinkedHashMap<>();
+
             String qs = getQueryString();
-            if (qs != null && !qs.isEmpty()) {
+            if (StringUtils.isNotEmpty(qs)) {
                 for (String pair : qs.split("&")) {
-                    if (pair.isEmpty()) {
+                    if (StringUtils.isEmpty(pair)) {
                         continue;
                     }
+
                     int eq = pair.indexOf('=');
                     String key = decodeUrl(eq >= 0 ? pair.substring(0, eq) : pair);
                     String val = decodeUrl(eq >= 0 ? pair.substring(eq + 1) : "");
@@ -231,10 +274,10 @@ public class HandshakeRequest implements ServletRequest {
         if (this.sessionManager == null) {
             return null;
         }
-        // WebSocket upgrades arrive without a fresh cookie; session lookup only
         if (!create) {
             return null;
         }
+
         this.session = this.sessionManager.createSession();
         return this.session;
     }
@@ -256,27 +299,48 @@ public class HandshakeRequest implements ServletRequest {
 
     @Override
     public String getHost() {
-        String host = this.handshakeEvent.requestHost();
-        if (host == null) {
-            return null;
+        String authority = authority();
+        if (StringUtils.isEmpty(authority)) {
+            return authority;
         }
-        int colon = host.indexOf(':');
-        return colon >= 0 ? host.substring(0, colon) : host;
+
+        return authority.substring(0, hostEnd(authority));
     }
 
     @Override
     public int getPort() {
-        String host = this.handshakeEvent.requestHost();
-        if (host != null) {
-            int colon = host.lastIndexOf(':');
-            if (colon >= 0 && colon < host.length() - 1) {
+        String authority = authority();
+        if (StringUtils.isNotEmpty(authority)) {
+            int end = hostEnd(authority);
+            if (end + 1 < authority.length()) {
                 try {
-                    return Integer.parseInt(host.substring(colon + 1));
-                } catch (NumberFormatException ignored) {
+                    return Integer.parseInt(authority, end + 1, authority.length(), 10);
+                } catch (NumberFormatException failure) {
+                    throw new HttpBadRequestException("handshake port exceeds the supported integer range", failure);
                 }
             }
         }
-        return this.secure ? 443 : 80;
+
+        String scheme = getScheme();
+        return StringUtils.equalsIgnoreCase("https", scheme) ? 443 : StringUtils.equalsIgnoreCase("http", scheme) ? 80 : -1;
+    }
+
+    private String authority() {
+        return StringUtils.trim(this.targetAuthority);
+    }
+
+    private static int hostEnd(String authority) {
+        if (authority.charAt(0) == '[') {
+            int end = authority.indexOf(']');
+            if (end < 0 || end + 1 < authority.length() && authority.charAt(end + 1) != ':') {
+                throw new HttpBadRequestException("invalid handshake authority IP literal");
+            }
+
+            return end + 1;
+        }
+
+        int colon = authority.indexOf(':');
+        return colon < 0 ? authority.length() : colon;
     }
 
     @Override
@@ -300,7 +364,7 @@ public class HandshakeRequest implements ServletRequest {
 
     private static String decodeUrl(String value) {
         try {
-            return URLDecoder.decode(value, StandardCharsets.UTF_8.name());
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
         } catch (Exception e) {
             return value;
         }

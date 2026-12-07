@@ -6,14 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-import static org.junit.Assert.*;
-
 import java.util.Arrays;
-
-import org.junit.Test;
-
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpObject;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSupport {
     @Test
@@ -85,6 +82,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
                 .contentType("application/octet-stream")
                 .post(ContentBody.bytes(payload))
                 .build());
+
         // @formatter:on
         try {
             assertEquals("6", headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
@@ -97,7 +95,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
     }
 
     @Test
-    public void testExplicitHeadersAreNotOverriddenByAutoPopulation() throws Exception {
+    public void testDirectAuthorityComesFromTargetWhileExplicitBodyHeadersArePreserved() throws Exception {
         // @formatter:off
         HttpObject[] objects = write(new Request.Builder()
                 .url("http://127.0.0.1:8080/header/override")
@@ -108,7 +106,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
                 .build());
         // @formatter:on
         try {
-            assertEquals("gateway.example", headers(objects).getString(HttpHeaderNames.HOST));
+            assertEquals("127.0.0.1:8080", headers(objects).getString(HttpHeaderNames.HOST));
             assertEquals("application/custom", headers(objects).getString(HttpHeaderNames.CONTENT_TYPE));
             assertEquals("999", headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
         } finally {
@@ -142,6 +140,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
                 .header(HttpHeaderNames.TRANSFER_ENCODING, "gzip")
                 .post(ContentBody.bytes(payload))
                 .build());
+
         // @formatter:on
         try {
             assertEquals("gzip", headers(objects).getString(HttpHeaderNames.TRANSFER_ENCODING));
@@ -160,6 +159,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
                 .header(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(payload.length))
                 .post(ContentBody.stream(() -> new java.io.ByteArrayInputStream(payload)))
                 .build());
+
         // @formatter:on
         try {
             assertEquals(String.valueOf(payload.length), headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
@@ -180,6 +180,7 @@ public class RequestHttpObjectParameterizedTest extends RequestHttpObjectTestSup
                 .url(httpUrl)
                 .get()
                 .build());
+
         // @formatter:on
         try {
             assertEquals("/query/encoded?redirect=https%3A%2F%2Fexample.com%2Fa%2Bb", requestLine(objects).uri());

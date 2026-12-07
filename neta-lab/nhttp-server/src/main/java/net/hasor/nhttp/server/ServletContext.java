@@ -6,15 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-import net.hasor.neta.codec.http.cors.CorsConfig;
+import net.hasor.nhttp.server.cors.CorsConfig;
 
 /**
  * Servlet context interface, providing server-level configuration and registration.
  * @author 赵永春 (zyc@hasor.net)
  */
 public interface ServletContext {
-
-    // NOTE: NetaHttpServer forward reference — implementations return the live config.
 
     /** Returns the server name */
     String getServerName();

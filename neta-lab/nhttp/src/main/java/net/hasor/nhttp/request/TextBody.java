@@ -6,10 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /** Simple in-memory textual body. */
@@ -19,7 +18,7 @@ public final class TextBody extends ContentBody {
     private final String  mediaType;
 
     private TextBody(Builder builder) {
-        this.text = builder.text == null ? "" : builder.text;
+        this.text = StringUtils.defaultString(builder.text);
         this.charset = builder.charset == null ? StandardCharsets.UTF_8 : builder.charset;
         this.mediaType = builder.mediaType == null ? "text/plain" : builder.mediaType;
     }

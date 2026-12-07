@@ -6,10 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client;
-
 import java.io.Closeable;
 import java.io.IOException;
-
 import net.hasor.nhttp.request.Request;
 
 /**

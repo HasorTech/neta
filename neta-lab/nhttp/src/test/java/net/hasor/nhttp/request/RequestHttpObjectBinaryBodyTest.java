@@ -6,24 +6,22 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
-import static org.junit.Assert.*;
-
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
-import java.security.MessageDigest;
 import java.util.List;
 import java.util.zip.CRC32;
-
-import org.junit.Test;
-
+import net.hasor.cobble.codec.MD5;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.SwapFileByteBuf;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpObject;
+import net.hasor.neta.codec.http.HttpVersion;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSupport {
     @Test
@@ -35,6 +33,7 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
                 .contentType("application/octet-stream")
                 .post(ContentBody.stream(() -> new ByteArrayInputStream(payload), payload.length))
                 .build());
+
         // @formatter:on
         try {
             assertEquals(String.valueOf(payload.length), headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
@@ -56,6 +55,7 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
                 .contentType("application/octet-stream")
                 .post(ContentBody.stream(() -> new ByteArrayInputStream(payload)))
                 .build());
+
         // @formatter:on
         try {
             assertFalse(headers(objects).containsHeader(HttpHeaderNames.CONTENT_LENGTH));
@@ -77,6 +77,7 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
                 .contentType("application/octet-stream")
                 .post(ContentBody.stream(new ByteArrayInputStream(payload), payload.length))
                 .build());
+
         // @formatter:on
         try {
             assertEquals(String.valueOf(payload.length), headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
@@ -151,7 +152,7 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
         // @formatter:on
         try {
             assertEquals(1, contents(objects).size());
-            assertTrue(contents(objects).get(0).content() instanceof SwapFileByteBuf);
+            assertInstanceOf(SwapFileByteBuf.class, contents(objects).get(0).content());
             assertEquals(String.valueOf(payload.length), headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
             assertEquals(md5Hex(payload), md5Hex(objects));
             assertEquals(crc32(payload), crc32(objects));
@@ -185,6 +186,7 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
                 .url("http://127.0.0.1/stream/chunks")
                 .post(StreamBody.builder().inputStream(new ByteArrayInputStream(payload)).contentLength(payload.length).chunkSize(3).build())
                 .build());
+
         // @formatter:on
         try {
             List<HttpContent> contents = contents(objects);
@@ -199,21 +201,45 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
     }
 
     @Test
-    public void testHttp10UnknownLengthBodyDoesNotUseChunkedTransfer() throws Exception {
+    public void testHttp10UnknownLengthBodyUsesContentLength() throws Exception {
         byte[] payload = binaryPayload(25);
         // @formatter:off
         HttpObject[] objects = write(new Request.Builder()
                 .url("http://127.0.0.1/stream/http10")
                 .post(ContentBody.stream(() -> new ByteArrayInputStream(payload)))
-                .build(), net.hasor.neta.codec.http.HttpVersion.HTTP_1_0);
+                .build(), HttpVersion.HTTP_1_0);
+
         // @formatter:on
         try {
             assertFalse(headers(objects).containsHeader(HttpHeaderNames.TRANSFER_ENCODING));
-            assertFalse(headers(objects).containsHeader(HttpHeaderNames.CONTENT_LENGTH));
+            assertEquals("25", headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
             assertFalse(headers(objects).containsHeader(HttpHeaderNames.CONNECTION));
             assertEquals(md5Hex(payload), md5Hex(objects));
         } finally {
             release(objects);
+        }
+    }
+
+    @Test
+    public void testUnconfirmedPeerRejectsExplicitTransferEncodingBeforeOpeningBody() {
+        Request request = new Request.Builder().url("http://127.0.0.1/framing").header(HttpHeaderNames.TRANSFER_ENCODING, "chunked").post(ContentBody.stream(() -> fail("Framing must be checked before preparing the body"))).build();
+        HttpObjectWriter writer = new HttpObjectWriter();
+
+        IOException failure = assertThrows(IOException.class, () -> writer.write(request, HttpVersion.HTTP_1_1, false));
+        assertTrue(failure.getMessage().contains("confirmed HTTP/1.1 support"));
+    }
+
+    @Test
+    public void testSingleExchangeAddsCloseWithoutDiscardingOtherConnectionOptions() throws Exception {
+        HttpObjectWriter writer = HttpObjectWriter.singleExchange();
+        for (List<String> expected : List.of(List.of("TE, close-after", "close"), List.of("TE, cLoSe"))) {
+            Request request = new Request.Builder().url("http://127.0.0.1/framing").header(HttpHeaderNames.CONNECTION, expected.get(0)).header(HttpHeaderNames.TE, "trailers").build();
+            HttpObject[] objects = writer.write(request, HttpVersion.HTTP_1_1, false);
+            try {
+                assertEquals(expected, headers(objects).getValues(HttpHeaderNames.CONNECTION));
+            } finally {
+                release(objects);
+            }
         }
     }
 
@@ -222,18 +248,12 @@ public class RequestHttpObjectBinaryBodyTest extends RequestHttpObjectTestSuppor
         for (int i = 0; i < payload.length; i++) {
             payload[i] = (byte) (i * 31 + 7);
         }
+
         return payload;
     }
 
     private static String md5Hex(byte[] payload) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance("MD5");
-        digest.update(payload);
-        byte[] bytes = digest.digest();
-        StringBuilder builder = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) {
-            builder.append(String.format("%02x", b & 0xff));
-        }
-        return builder.toString();
+        return MD5.getMD5(payload);
     }
 
     private static long crc32(byte[] payload) {

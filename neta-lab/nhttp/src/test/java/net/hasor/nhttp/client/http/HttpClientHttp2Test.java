@@ -6,15 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.http;
-
-import static org.junit.Assert.assertEquals;
-
 import java.io.IOException;
-
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
 import net.hasor.neta.codec.http.HttpVersion;
 import net.hasor.nhttp.client.ClientTestSupport;
 import net.hasor.nhttp.client.HttpClient;
@@ -25,6 +17,10 @@ import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.NetaHttpServer;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * TLS + HTTP/2 integration tests for HttpClient.
@@ -34,13 +30,13 @@ public class HttpClientHttp2Test extends ClientTestSupport {
     private HttpClient     client;
     private int            port;
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         this.port = findFreePort();
         this.server = new NetaHttpServer();
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         if (this.client != null) {
             this.client.close();
@@ -63,7 +59,7 @@ public class HttpClientHttp2Test extends ClientTestSupport {
         this.server.startSSL(this.port);
         waitForServer();
 
-        this.client = HttpClient.newBuilder().ssl(trustAllClientSslConfig()).versionPolicy(HttpVersionPolicy.HTTP_2).connectTimeout(5_000).readTimeout(5_000).writeTimeout(5_000).callTimeout(5_000).build();
+        this.client = HttpClient.newBuilder().ssl(trustedClientSslConfig()).versionPolicy(HttpVersionPolicy.HTTP_2).connectTimeout(5_000).readTimeout(5_000).writeTimeout(5_000).callTimeout(5_000).build();
         Request request = new Request.Builder().url("https://127.0.0.1:" + this.port + "/hello").get().build();
 
         Response response = this.client.newCall(request).execute();

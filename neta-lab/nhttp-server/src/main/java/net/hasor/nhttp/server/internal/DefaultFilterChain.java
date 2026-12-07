@@ -18,7 +18,7 @@ import net.hasor.nhttp.server.*;
 public class DefaultFilterChain implements FilterChain {
     private final List<Filter> filters;
     private final HttpServlet  servlet;
-    private int                currentIndex = 0;
+    private       int          currentIndex = 0;
 
     public DefaultFilterChain(List<Filter> filters, HttpServlet servlet) {
         this.filters = filters;

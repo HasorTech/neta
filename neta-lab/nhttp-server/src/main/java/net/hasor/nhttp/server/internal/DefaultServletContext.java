@@ -8,9 +8,10 @@
 package net.hasor.nhttp.server.internal;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import net.hasor.neta.codec.http.cors.CorsConfig;
+import net.hasor.cobble.StringUtils;
 import net.hasor.nhttp.server.ServletContext;
 import net.hasor.nhttp.server.SessionManager;
+import net.hasor.nhttp.server.cors.CorsConfig;
 
 /**
  * Default implementation of {@link ServletContext}.
@@ -25,7 +26,7 @@ public class DefaultServletContext implements ServletContext {
 
     public DefaultServletContext(String serverName, String contextPath, CorsConfig corsConfig, SessionManager sessionManager) {
         this.serverName = serverName != null ? serverName : "Neta-HTTP";
-        this.contextPath = contextPath != null ? contextPath : "";
+        this.contextPath = StringUtils.defaultString(contextPath);
         this.corsConfig = corsConfig;
         this.sessionManager = sessionManager;
     }

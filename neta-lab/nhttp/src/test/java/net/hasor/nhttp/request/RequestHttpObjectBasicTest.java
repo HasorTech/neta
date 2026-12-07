@@ -6,17 +6,73 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
-import static org.junit.Assert.*;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpMethod;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpVersion;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class RequestHttpObjectBasicTest extends RequestHttpObjectTestSupport {
+    @Test
+    public void extendedConnectKeepsPathAndScheme() throws Exception {
+        HttpObject[] objects = write(new Request.Builder().url("https://example.test/socket?token=%2f").method(HttpMethod.CONNECT).header(HttpHeaderNames.PSEUDO_PROTOCOL, "websocket").build(), HttpVersion.HTTP_2_0);
+        try {
+            assertEquals("/socket?token=%2f", requestLine(objects).uri());
+            assertEquals("https", headers(objects).getString(HttpHeaderNames.PSEUDO_SCHEME));
+            assertEquals("websocket", headers(objects).getString(HttpHeaderNames.PSEUDO_PROTOCOL));
+        } finally {
+            release(objects);
+        }
+    }
+
+    @Test
+    public void http2SchemeComesFromTheRequestUri() throws Exception {
+        for (String scheme : new String[] { "http", "https" }) {
+            for (String override : new String[] { null, "X-Forwarded-Proto", HttpHeaderNames.PSEUDO_SCHEME }) {
+                Request.Builder request = new Request.Builder().url(scheme + "://example.test/scheme");
+                if (override != null) {
+                    request.header(override, StringUtils.equals(scheme, "http") ? "https" : "http");
+                }
+                HttpObject[] objects = write(request.build(), HttpVersion.HTTP_2_0);
+                try {
+                    assertEquals(scheme, headers(objects).getString(HttpHeaderNames.PSEUDO_SCHEME));
+                } finally {
+                    release(objects);
+                }
+            }
+        }
+        HttpObject[] objects = write(new Request.Builder().url("http://example.test/scheme").build(), HttpVersion.HTTP_1_1);
+        try {
+            assertFalse(headers(objects).containsHeader(HttpHeaderNames.PSEUDO_SCHEME));
+        } finally {
+            release(objects);
+        }
+        objects = write(new Request.Builder().url("https://example.test:8443/").method(HttpMethod.CONNECT).build(), HttpVersion.HTTP_2_0);
+        try {
+            assertFalse(headers(objects).containsHeader(HttpHeaderNames.PSEUDO_SCHEME));
+        } finally {
+            release(objects);
+        }
+    }
+
+    @Test
+    public void explicitEmptyQuerySurvivesRequestGeneration() throws Exception {
+        for (HttpVersion version : new HttpVersion[] { HttpVersion.HTTP_1_0, HttpVersion.HTTP_1_1, HttpVersion.HTTP_2_0 }) {
+            for (String path : new String[] { "/", "/query", "/a%2Fb/" }) {
+                for (String query : new String[] { "", "flag", "flag=", "x=%2F&&" }) {
+                    HttpObject[] objects = write(new Request.Builder().url("http://example.test" + path + "?" + query).build(), version);
+                    try {
+                        assertEquals(path + "?" + query, requestLine(objects).uri());
+                    } finally {
+                        release(objects);
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     public void testGetRequestWithoutBody() throws Exception {
         // @formatter:off
@@ -29,7 +85,7 @@ public class RequestHttpObjectBasicTest extends RequestHttpObjectTestSupport {
             assertEquals(HttpMethod.GET, requestLine(objects).method());
             assertEquals("/basic/get", requestLine(objects).uri());
             assertEquals("127.0.0.1", headers(objects).getString(HttpHeaderNames.HOST));
-            assertEquals("0", headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
+            assertFalse(headers(objects).containsHeader(HttpHeaderNames.CONTENT_LENGTH));
             assertEquals(3, objects.length);
             assertEquals(0, contents(objects).get(0).content().readableBytes());
         } finally {
@@ -48,7 +104,7 @@ public class RequestHttpObjectBasicTest extends RequestHttpObjectTestSupport {
         try {
             assertEquals(HttpMethod.DELETE, requestLine(objects).method());
             assertEquals("/basic/item/1", requestLine(objects).uri());
-            assertEquals("0", headers(objects).getString(HttpHeaderNames.CONTENT_LENGTH));
+            assertFalse(headers(objects).containsHeader(HttpHeaderNames.CONTENT_LENGTH));
             assertFalse(headers(objects).containsHeader(HttpHeaderNames.TRANSFER_ENCODING));
         } finally {
             release(objects);
@@ -85,6 +141,7 @@ public class RequestHttpObjectBasicTest extends RequestHttpObjectTestSupport {
                 .url(httpUrl)//
                 .get()//
                 .build());
+
         // @formatter:on
         try {
             assertEquals("/basic/query?name=%E5%86%AF.%E8%AF%BA%E4%BC%8A%E6%9B%BC&city=hz+west", requestLine(objects).uri());
@@ -128,20 +185,21 @@ public class RequestHttpObjectBasicTest extends RequestHttpObjectTestSupport {
     }
 
     @Test
-    public void testDefaultPortIsOmittedFromHostHeader() throws Exception {
+    public void testExplicitDefaultPortIsPreservedInHostHeader() throws Exception {
         // @formatter:off
         HttpObject[] httpObjects = write(new Request.Builder()//
                 .url("http://example.com:80/basic/host")//
                 .get()//
                 .build());
         HttpObject[] httpsObjects = write(new Request.Builder()//
-                .url("https://example.com:443/basic/host")//
+                .url("https://name:secret@[::1]:443/basic/host")//
                 .get()//
                 .build());
+
         // @formatter:on
         try {
-            assertEquals("example.com", headers(httpObjects).getString(HttpHeaderNames.HOST));
-            assertEquals("example.com", headers(httpsObjects).getString(HttpHeaderNames.HOST));
+            assertEquals("example.com:80", headers(httpObjects).getString(HttpHeaderNames.HOST));
+            assertEquals("[::1]:443", headers(httpsObjects).getString(HttpHeaderNames.HOST));
         } finally {
             release(httpObjects);
             release(httpsObjects);

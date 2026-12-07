@@ -6,10 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client;
-
 import java.io.Closeable;
 import java.io.IOException;
-
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.codec.http.websocket.WebSocketVersion;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -72,6 +70,11 @@ public class HttpClient implements Closeable {
             return this;
         }
 
+        /**
+         * Configures TLS trust/key material and protocol preferences.
+         * HTTPS calls always derive peer identity and SNI from the request URI and enable HTTPS
+         * identity verification; this setting cannot override that identity or disable its check.
+         */
         public Builder ssl(SslConfig sslConfig) {
             this.sslConfig = sslConfig;
             return this;

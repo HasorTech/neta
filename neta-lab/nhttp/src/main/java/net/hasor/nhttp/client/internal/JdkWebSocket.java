@@ -6,13 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.internal;
-
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-
-import net.hasor.nhttp.client.WebSocket;
+import net.hasor.cobble.StringUtils;
 import net.hasor.nhttp.client.WebSocketListener;
 import net.hasor.nhttp.request.Request;
 
@@ -20,34 +17,23 @@ import net.hasor.nhttp.request.Request;
  * WebSocket adapter backed by JDK HttpClient's websocket implementation.
  * @author 赵永春 (zyc@hasor.net)
  */
-class JdkWebSocket implements WebSocket {
-    private final Request                 request;
+class JdkWebSocket extends AbstractClientWebSocket {
     private final java.net.http.WebSocket webSocket;
-    private final long                    streamId;
     private final String                  subProtocol;
-    private final WebSocketListener       listener;
     private final long                    writeTimeoutMillis;
-    private final AtomicBoolean           open            = new AtomicBoolean(true);
-    private final AtomicBoolean           closingNotified = new AtomicBoolean(false);
-    private final AtomicBoolean           closedNotified  = new AtomicBoolean(false);
 
-    JdkWebSocket(Request request, java.net.http.WebSocket webSocket, long streamId, String subProtocol, WebSocketListener listener, long writeTimeoutMillis) {
-        this.request = request;
+    JdkWebSocket(Request request, java.net.http.WebSocket webSocket, WebSocketListener listener, long writeTimeoutMillis) {
+        super(request, listener);
+
         this.webSocket = webSocket;
-        this.streamId = streamId;
-        this.subProtocol = subProtocol;
-        this.listener = listener;
+        this.subProtocol = webSocket.getSubprotocol();
         this.writeTimeoutMillis = writeTimeoutMillis;
     }
 
     @Override
-    public Request request() {
-        return this.request;
-    }
-
-    @Override
     public long streamId() {
-        return this.streamId;
+        // The JDK WebSocket API does not expose the transport stream ID.
+        return -1L;
     }
 
     @Override
@@ -56,15 +42,15 @@ class JdkWebSocket implements WebSocket {
     }
 
     @Override
-    public boolean isOpen() {
-        return this.open.get() && !this.webSocket.isInputClosed() && !this.webSocket.isOutputClosed();
+    boolean isTransportOpen() {
+        return !this.webSocket.isInputClosed() && !this.webSocket.isOutputClosed();
     }
 
     @Override
     public void sendText(String message) throws IOException {
         this.ensureOpen();
         try {
-            this.webSocket.sendText(message == null ? "" : message, true).get(this.writeTimeoutMillis, TimeUnit.MILLISECONDS);
+            this.webSocket.sendText(StringUtils.defaultString(message), true).get(this.writeTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (Throwable e) {
             throw ClientRuntime.asIOException(e);
         }
@@ -101,92 +87,11 @@ class JdkWebSocket implements WebSocket {
     }
 
     @Override
-    public void close() throws IOException {
-        this.close(1000, "normal closure");
-    }
-
-    @Override
-    public void close(int statusCode, String reason) throws IOException {
-        if (this.open.compareAndSet(true, false)) {
-            this.fireClosing(statusCode, reason);
-        }
+    void closeTransport(int statusCode, String reason) throws IOException {
         try {
-            this.webSocket.sendClose(statusCode, reason == null ? "" : reason).get(this.writeTimeoutMillis, TimeUnit.MILLISECONDS);
+            this.webSocket.sendClose(statusCode, StringUtils.defaultString(reason)).get(this.writeTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (Throwable e) {
             throw ClientRuntime.asIOException(e);
-        } finally {
-            this.fireClosed(statusCode, reason);
-        }
-    }
-
-    void markClosed() {
-        this.open.set(false);
-    }
-
-    void fireOpen() {
-        try {
-            this.listener.onOpen(this);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    void fireText(String message) {
-        try {
-            this.listener.onText(this, message);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    void fireBinary(byte[] data) {
-        try {
-            this.listener.onBinary(this, data);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    void firePing(byte[] data) {
-        try {
-            this.listener.onPing(this, data);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    void firePong(byte[] data) {
-        try {
-            this.listener.onPong(this, data);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    void fireClosing(int statusCode, String reason) {
-        if (this.closingNotified.compareAndSet(false, true)) {
-            try {
-                this.listener.onClosing(this, statusCode, reason);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    void fireClosed(int statusCode, String reason) {
-        this.open.set(false);
-        if (this.closedNotified.compareAndSet(false, true)) {
-            try {
-                this.listener.onClosed(this, statusCode, reason);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    void fireFailure(Throwable error) {
-        try {
-            this.listener.onFailure(this, error);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void ensureOpen() throws IOException {
-        if (!this.isOpen()) {
-            throw new IOException("websocket is closed");
         }
     }
 }

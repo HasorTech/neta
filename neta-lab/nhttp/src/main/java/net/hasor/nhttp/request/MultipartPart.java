@@ -6,10 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.IOException;
-
 import net.hasor.cobble.StringUtils;
+import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpHeaderValues;
 import net.hasor.neta.codec.http.multipart.MultipartEncoder;
 
@@ -39,15 +38,48 @@ public final class MultipartPart {
 
     void writeTo(MultipartEncoder encoder) throws IOException {
         if (this.fileName == null) {
-            encoder.addField(this.name, this.value == null ? "" : this.value);
+            encoder.addField(this.name, StringUtils.defaultString(this.value));
             return;
         }
+
         PreparedBody prepared = this.body.prepare();
-        String contentType = prepared.defaultContentType();
-        if (StringUtils.isBlank(contentType)) {
-            contentType = HttpHeaderValues.APPLICATION_OCTET_STREAM;
+        Throwable failure = null;
+
+        try {
+            String contentType = prepared.defaultContentType();
+            if (StringUtils.isBlank(contentType)) {
+                contentType = HttpHeaderValues.APPLICATION_OCTET_STREAM;
+            }
+            encoder.addFile(this.name, this.fileName, contentType, ContentBodySupport.flatten(prepared.parts()));
+        } catch (IOException | RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            // Prepared fragments transfer ownership; the encoder keeps only the copied bytes.
+            Throwable releaseFailure = null;
+            for (ByteBuf part : prepared.parts()) {
+                try {
+                    part.release();
+                } catch (RuntimeException | Error e) {
+                    if (releaseFailure == null) {
+                        releaseFailure = e;
+                    } else if (releaseFailure != e) {
+                        releaseFailure.addSuppressed(e);
+                    }
+                }
+            }
+            if (releaseFailure != null) {
+                if (failure != null) {
+                    if (failure != releaseFailure) {
+                        failure.addSuppressed(releaseFailure);
+                    }
+                } else if (releaseFailure instanceof RuntimeException) {
+                    throw (RuntimeException) releaseFailure;
+                } else {
+                    throw (Error) releaseFailure;
+                }
+            }
         }
-        encoder.addFile(this.name, this.fileName, contentType, ContentBodySupport.flatten(prepared.parts()));
     }
 
     public static final class Builder {
@@ -83,7 +115,7 @@ public final class MultipartPart {
         /** Configures this part as a regular field in a multipart form body. */
         public Builder field(String name, String value) {
             this.name = name;
-            this.value = value == null ? "" : value;
+            this.value = StringUtils.defaultString(value);
             this.fileName = null;
             this.body = null;
             return this;
@@ -112,6 +144,7 @@ public final class MultipartPart {
             if (this.body == null) {
                 throw new IllegalArgumentException("multipart body must not be null");
             }
+
             return new MultipartPart(this);
         }
     }

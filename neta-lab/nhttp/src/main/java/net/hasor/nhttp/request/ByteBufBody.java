@@ -6,9 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.util.Objects;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /** Fixed-length body backed directly by an existing {@link ByteBuf}. */
@@ -35,7 +33,10 @@ public final class ByteBufBody extends ContentBody {
         private ByteBuf byteBuf;
         private String  defaultContentType;
 
-        /** Sets the source buffer that will be written as-is. */
+        /**
+         * Sets the source buffer whose reference will be transferred through {@link ContentBody#prepare()}.
+         * Retain a separate reference before submission if the caller needs to keep the buffer.
+         */
         public Builder byteBuf(ByteBuf byteBuf) {
             this.byteBuf = byteBuf;
             return this;

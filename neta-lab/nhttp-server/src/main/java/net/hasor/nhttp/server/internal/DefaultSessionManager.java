@@ -19,14 +19,15 @@ import net.hasor.nhttp.server.SessionManager;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class DefaultSessionManager implements SessionManager {
-    private final Map<String, DefaultHttpSession> sessions                   = new ConcurrentHashMap<>();
-    private volatile int                          defaultMaxInactiveInterval = 1800; // 30 minutes
+    private final    Map<String, DefaultHttpSession> sessions                   = new ConcurrentHashMap<>();
+    private volatile int                             defaultMaxInactiveInterval = 1800; // 30 minutes
 
     @Override
     public HttpSession getSession(String sessionId) {
         if (sessionId == null) {
             return null;
         }
+
         DefaultHttpSession session = this.sessions.get(sessionId);
         if (session == null) {
             return null;
@@ -35,6 +36,7 @@ public class DefaultSessionManager implements SessionManager {
             this.sessions.remove(sessionId);
             return null;
         }
+
         session.touch();
         return session;
     }

@@ -6,35 +6,22 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
-
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
-
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
-
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
-import net.hasor.neta.channel.NetListen;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslProtocol;
 import okhttp3.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests HTTP/2 over TLS (ALPN-negotiated h2) with large request bodies
@@ -46,22 +33,15 @@ import okhttp3.*;
  */
 public class Http2OverTlsUploadTest {
 
-    private NetManager   neta;
-    private NetListen    listen;
-    private int          port;
-    private OkHttpClient h2TlsClient;
-
-    private static int findFreePort() throws IOException {
-        try (ServerSocket ss = new ServerSocket(0)) {
-            return ss.getLocalPort();
-        }
-    }
+    private NetaHttpServer server;
+    private int            port;
+    private OkHttpClient   h2TlsClient;
 
     private static SslConfig serverSslConfig() {
         SslConfig sslConfig = new SslConfig();
         sslConfig.setAuthType(SslAuthKeyType.PEM);
-        sslConfig.setPemCertChain("ssl/ca/server.crt");
-        sslConfig.setPemPrivate("ssl/ca/server.pem");
+        sslConfig.setPemCertChain("ssl/interop-localhost.crt");
+        sslConfig.setPemPrivate("ssl/interop-localhost.key");
         sslConfig.setProtocols(new String[] { SslProtocol.TLS_v1_2 });
         return sslConfig;
     }
@@ -84,7 +64,6 @@ public class Http2OverTlsUploadTest {
 
         return new OkHttpClient.Builder()//
                 .sslSocketFactory(sslContext.getSocketFactory(), trustAll)//
-                .hostnameVerifier((hostname, session) -> true)//
                 .protocols(Arrays.asList(Protocol.HTTP_2, Protocol.HTTP_1_1))//
                 .connectTimeout(5, TimeUnit.SECONDS)//
                 .readTimeout(60, TimeUnit.SECONDS)//
@@ -93,53 +72,42 @@ public class Http2OverTlsUploadTest {
                 .build();
     }
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         Thread.sleep(50);
-        neta = new NetManager();
+        server = new NetaHttpServer();
         h2TlsClient = createH2TlsClient();
     }
 
-    @After
+    @AfterEach
     public void tearDown() {
         if (h2TlsClient != null) {
             h2TlsClient.dispatcher().executorService().shutdown();
             h2TlsClient.connectionPool().evictAll();
         }
-        if (neta != null) {
-            try {
-                neta.shutdown();
-            } catch (IOException ignore) {
-            }
+        if (server != null) {
+            server.stop();
         }
     }
 
     /**
      * Starts an HTTPS server with full ALPN-based h2 pipeline via NetaHttpServer.
-    * Pipeline: tls-detect → [tls branch: ssl → alpn-router → [h2 branch: h2-codec → h2-aggregator → h2-handler]]
+     * Pipeline: tls-detect → [tls branch: ssl → alpn-router → [h2 branch: h2-codec → h2-aggregator → h2-handler]]
      */
     private void startHttpsServer(HttpServlet... servlets) throws Exception {
         startHttpsServer(1024 * 1024, servlets);
     }
 
     private void startHttpsServer(int maxContentLength, HttpServlet... servlets) throws Exception {
-        port = findFreePort();
-
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.ssl(serverSslConfig());
-        httpServer.http2(true);
-        httpServer.maxContentLength(maxContentLength);
+        server.ssl(serverSslConfig());
+        server.http2(true);
+        server.maxContentLength(maxContentLength);
 
         for (HttpServlet servlet : servlets) {
-            httpServer.addServlet("/upload", servlet);
+            server.addServlet("/upload", servlet);
         }
 
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer init = httpServer.createHttpsAlpnInitializer();
-        InetSocketAddress addr = new InetSocketAddress("127.0.0.1", port);
-        listen = neta.bind(addr, init, SoConfig.TCP());
+        port = ServletTestTransport.start(server, true).getListenPort();
     }
 
     private HttpServlet echoLengthServlet() {
@@ -254,13 +222,10 @@ public class Http2OverTlsUploadTest {
 
     @Test
     public void testH2Tls_GetRequest() throws Exception {
-        port = findFreePort();
+        server.ssl(serverSslConfig());
+        server.http2(true);
 
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.ssl(serverSslConfig());
-        httpServer.http2(true);
-
-        httpServer.addServlet("/hello", new HttpServlet() {
+        server.addServlet("/hello", new HttpServlet() {
             @Override
             protected void doGet(ServletRequest req, ServletResponse resp) throws IOException {
                 resp.setContentType("text/plain");
@@ -268,11 +233,7 @@ public class Http2OverTlsUploadTest {
             }
         });
 
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer init = httpServer.createHttpsAlpnInitializer();
-        listen = neta.bind(new InetSocketAddress("127.0.0.1", port), init, SoConfig.TCP());
+        port = ServletTestTransport.start(server, true).getListenPort();
 
         Request request = new Request.Builder()//
                 .url("https://127.0.0.1:" + port + "/hello")//

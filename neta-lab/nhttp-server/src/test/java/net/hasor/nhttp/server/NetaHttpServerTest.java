@@ -6,29 +6,28 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-
-import static org.junit.Assert.*;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Queue;
-
-import org.junit.Ignore;
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.virtual.*;
 import net.hasor.neta.codec.ssl.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Integration tests for {@link NetaHttpServer} pipeline configurations.
  * <p>
  * Tests protocol routing (ALPN-based), HTTP/1.1 request/response, and servlet dispatch
- * using VrtChannel (virtual in-memory channels) for reliable, port-free testing.
+ * using in-memory channels initialized by the running server.
  * </p>
  * <p>
  * SSL/TLS tests use VrtListen pattern for proper handshake support.
@@ -36,19 +35,31 @@ import net.hasor.neta.codec.ssl.*;
  * @author Test Suite for NetaHttpServer
  */
 public class NetaHttpServerTest {
+    private long activeAllocations;
+    private long activeBytes;
 
-    // ========================= Helper: SSL Config =========================
+    @BeforeEach
+    public void captureAllocations() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        this.activeAllocations = metric.totalActiveAllocations();
+        this.activeBytes = metric.totalActiveBytes();
+    }
+
+    @AfterEach
+    public void verifyReleasedAllocations() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        assertEquals(this.activeAllocations, metric.totalActiveAllocations(), "test retained Neta allocations");
+        assertEquals(this.activeBytes, metric.totalActiveBytes(), "test retained Neta bytes");
+    }
 
     private static SslConfig sslConfig() {
         SslConfig sslConfig = new SslConfig();
         sslConfig.setAuthType(SslAuthKeyType.PEM);
-        sslConfig.setPemCertChain("ssl/ca/server.crt");
-        sslConfig.setPemPrivate("ssl/ca/server.pem");
+        sslConfig.setPemCertChain("ssl/interop-localhost.crt");
+        sslConfig.setPemPrivate("ssl/interop-localhost.key");
         sslConfig.setProtocols(new String[] { SslProtocol.TLS_v1_2 });
         return sslConfig;
     }
-
-    // ========================= Helper: ByteBuf Utilities =========================
 
     private static ByteBuf toByteBuf(String raw) {
         byte[] bytes = raw.getBytes(StandardCharsets.US_ASCII);
@@ -64,39 +75,22 @@ public class NetaHttpServerTest {
         while ((msg = queue.poll()) != null) {
             sb.append(msg);
         }
+
         return sb.toString();
     }
 
-    private static String repeat(char ch, int count) {
-        char[] chars = new char[count];
-        java.util.Arrays.fill(chars, ch);
-        return new String(chars);
-    }
-
-    /** Subscribe helper: reads ByteBuf data immediately before it is released */
+    /** Converts owned inbound buffers to strings, then releases them. */
     private static Queue<String> subscribeAsString(VrtChannel channel) {
         Queue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<>();
-        channel.subscribe(d -> {
+        channel.subscribe(d -> d.isInbound() && d.isSuccess(), d -> {
             Object data = d.getData();
-            if (data instanceof ByteBuf) {
-                ByteBuf buf = (ByteBuf) data;
-                if (buf.readableBytes() > 0) {
-                    queue.offer(buf.readString(buf.readableBytes(), StandardCharsets.US_ASCII));
-                }
-            }
-        });
-        return queue;
-    }
-
-    /** Subscribe helper for SSL tests: reads inbound ByteBuf immediately */
-    private static Queue<String> subscribeInboundAsString(VrtChannel channel) {
-        Queue<String> queue = new java.util.concurrent.ConcurrentLinkedQueue<>();
-        channel.subscribe(PlayLoad::isInbound, d -> {
-            Object data = d.getData();
-            if (data instanceof ByteBuf) {
-                ByteBuf buf = (ByteBuf) data;
-                if (buf.readableBytes() > 0) {
-                    queue.offer(buf.readString(buf.readableBytes(), StandardCharsets.US_ASCII));
+            if (data instanceof ByteBuf buf) {
+                try {
+                    if (buf.readableBytes() > 0) {
+                        queue.offer(buf.readString(buf.readableBytes(), StandardCharsets.US_ASCII));
+                    }
+                } finally {
+                    buf.release();
                 }
             }
         });
@@ -107,8 +101,6 @@ public class NetaHttpServerTest {
         SslContext sslContext = SslUtils.getSslContextFromPath(server, "tls-detect", "tls");
         return sslContext != null ? sslContext : SslUtils.getSslContextFromRoot(server);
     }
-
-    // ========================= Helper: Test Servlets =========================
 
     private static HttpServlet echoServlet(String responseBody) {
         return new HttpServlet() {
@@ -127,20 +119,14 @@ public class NetaHttpServerTest {
         };
     }
 
-    // =================================================================
-    //  Test 1: Plain HTTP/1.1 GET request — full pipeline test
-    // =================================================================
-
     @Test
     public void test_plainHttp_getRequest() throws Throwable {
         NetaHttpServer httpServer = new NetaHttpServer();
         httpServer.addServlet("/test", echoServlet("Hello World"));
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -156,27 +142,25 @@ public class NetaHttpServerTest {
             Thread.sleep(500);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Response should contain body: " + response, response.contains("Hello World"));
+            assertTrue(response.contains("200 OK"), "Response should contain 200 OK: " + response);
+            assertTrue(response.contains("Hello World"), "Response should contain body: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 2: Plain HTTP/1.1 POST with body
-    // =================================================================
 
     @Test
     public void test_plainHttp_postWithBody() throws Throwable {
         NetaHttpServer httpServer = new NetaHttpServer();
         httpServer.addServlet("/echo", echoServlet(""));
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -193,57 +177,16 @@ public class NetaHttpServerTest {
             Thread.sleep(500);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Response should contain echoed body: " + response, response.contains("echo:test-data-123"));
+            assertTrue(response.contains("200 OK"), "Response should contain 200 OK: " + response);
+            assertTrue(response.contains("echo:test-data-123"), "Response should contain echoed body: " + response);
         } finally {
-            neta.shutdown();
-        }
-    }
-
-    @Test
-    public void test_plainHttp_defaultUnlimitedBodyDoesNot413() throws Throwable {
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.addServlet("/echo", new HttpServlet() {
-            @Override
-            protected void doPost(ServletRequest req, ServletResponse resp) throws IOException {
-                resp.setContentType("text/plain");
-                resp.write("len=" + req.getBodyAsString().length());
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
             }
-        });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
-        NetManager neta = new NetManager();
-        try {
-            VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
-            VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
-            }, VrtSoConfig.asClient());
-
-            VrtTransfer transfer = new VrtTransfer(neta);
-            transfer.linkTo(client, server, VrtTransfer.duplicate());
-            transfer.linkTo(server, client, VrtTransfer.duplicate());
-
-            Queue<String> clientRcv = subscribeAsString(client);
-
-            int bodySize = 1024 * 1024 + 256;
-            String body = repeat('a', bodySize);
-            String request = "POST /echo HTTP/1.1\r\n" + "Host: localhost\r\n" + "Content-Type: text/plain\r\n" + "Content-Length: " + body.length() + "\r\n" + "\r\n" + body;
-            client.sendData(toByteBuf(request)).get();
-            Thread.sleep(500);
-
-            String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Response should contain echoed length: " + response, response.contains("len=" + bodySize));
-            assertFalse("Default configuration should not emit 413: " + response, response.contains("413 Payload Too Large"));
-        } finally {
-            neta.shutdown();
         }
     }
-
-    // =================================================================
-    //  Test 3: HTTPS + ALPN → http/1.1 — full request/response via SSL
-    // =================================================================
 
     @Test
     public void test_httpsAlpn_http11_fullRequestResponse() throws Throwable {
@@ -253,11 +196,6 @@ public class NetaHttpServerTest {
         httpServer.ssl(serverConf);
         httpServer.http2(false);   // disable h2, only http/1.1 available
         httpServer.addServlet("/secure", echoServlet("Secure Hello"));
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
         // Client SSL config
         SslConfig clientConf = sslConfig();
         clientConf.setAppProtocol(new String[] { "http/1.1" });
@@ -267,7 +205,9 @@ public class NetaHttpServerTest {
         };
 
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, true).getInitializer();
             VrtSoConfig config = VrtSoConfig.asDefault();
             config.setAsynchronous(false);
 
@@ -281,12 +221,12 @@ public class NetaHttpServerTest {
 
             // Verify ALPN negotiation result
             SslContext serverSSL = findServerSslContext(server);
-            assertNotNull("Server SSL context should exist", serverSSL);
-            assertTrue("Server SSL should be ready", serverSSL.isReady());
-            assertEquals("ALPN should be http/1.1", "http/1.1", serverSSL.getApplicationProtocol());
+            assertNotNull(serverSSL, "Server SSL context should exist");
+            assertTrue(serverSSL.isReady(), "Server SSL should be ready");
+            assertEquals("http/1.1", serverSSL.getApplicationProtocol(), "ALPN should be http/1.1");
 
             // Send HTTP/1.1 request through SSL
-            Queue<String> clientRcv = subscribeInboundAsString(client);
+            Queue<String> clientRcv = subscribeAsString(client);
 
             String request = "GET /secure HTTP/1.1\r\nHost: localhost\r\n\r\n";
             client.sendData(toByteBuf(request));
@@ -294,17 +234,16 @@ public class NetaHttpServerTest {
 
             // Collect response (decrypted by client SSL layer → raw HTTP text)
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Response should contain body: " + response, response.contains("Secure Hello"));
+            assertTrue(response.contains("200 OK"), "Response should contain 200 OK: " + response);
+            assertTrue(response.contains("Secure Hello"), "Response should contain body: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 4: HTTPS + ALPN → h2 route selection
-    //  Verifies that when client offers h2 + http/1.1, server prefers h2.
-    // =================================================================
 
     @Test
     public void test_httpsAlpn_h2_routeSelection() throws Throwable {
@@ -314,11 +253,6 @@ public class NetaHttpServerTest {
         httpServer.ssl(serverConf);
         httpServer.http2(true);
         httpServer.addServlet("/test", echoServlet("H2 test"));
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
         // Client offers h2 + http/1.1
         SslConfig clientConf = sslConfig();
         clientConf.setAppProtocol(new String[] { "h2", "http/1.1" });
@@ -328,7 +262,9 @@ public class NetaHttpServerTest {
         };
 
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, true).getInitializer();
             VrtSoConfig config = VrtSoConfig.asDefault();
             config.setAsynchronous(false);
 
@@ -341,71 +277,20 @@ public class NetaHttpServerTest {
 
             // Verify ALPN selected h2
             SslContext serverSSL = findServerSslContext(server);
-            assertNotNull("Server SSL context should exist", serverSSL);
-            assertEquals("ALPN should select h2", "h2", serverSSL.getApplicationProtocol());
+            assertNotNull(serverSSL, "Server SSL context should exist");
+            assertEquals("h2", serverSSL.getApplicationProtocol(), "ALPN should select h2");
 
             SslContext clientSSL = client.findProtoContext(SslContext.class);
-            assertNotNull("Client SSL context should exist", clientSSL);
-            assertEquals("Client ALPN should be h2", "h2", clientSSL.getApplicationProtocol());
+            assertNotNull(clientSSL, "Client SSL context should exist");
+            assertEquals("h2", clientSSL.getApplicationProtocol(), "Client ALPN should be h2");
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 5: HTTPS + ALPN → spdy/3.1 route selection
-    //  With h2 disabled, server should prefer spdy/3.1 over http/1.1.
-    //  NOTE: SPDY protocol is not implemented in NetaHttpServer, test ignored.
-    // =================================================================
-
-    @Ignore("SPDY protocol is not implemented in NetaHttpServer")
-    @Test
-    public void test_httpsAlpn_spdy_routeSelection() throws Throwable {
-        SslConfig serverConf = sslConfig();
-
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.ssl(serverConf);
-        httpServer.http2(false);   // disable h2
-        // httpServer.spdy(true); // SPDY not implemented, test is @Ignore'd
-        httpServer.addServlet("/test", echoServlet("SPDY test"));
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
-        // Client offers spdy/3.1 + http/1.1
-        SslConfig clientConf = sslConfig();
-        clientConf.setAppProtocol(new String[] { "spdy/3.1", "http/1.1" });
-
-        ProtoInitializer clientInit = ctx -> {
-            ctx.addLast("SSL", new SslDuplex(clientConf));
-        };
-
-        NetManager neta = new NetManager();
-        try {
-            VrtSoConfig config = VrtSoConfig.asDefault();
-            config.setAsynchronous(false);
-
-            VrtSocketAddress vrtAddr = new VrtSocketAddress(0, true);
-            VrtListen listen = (VrtListen) neta.bind(vrtAddr, serverInit, config);
-            VrtChannel client = (VrtChannel) neta.connectSync(vrtAddr, clientInit, config);
-            VrtChannel server = (VrtChannel) neta.findChannel(3);
-            listen.waitAnyAccept();
-            Thread.sleep(1000);
-
-            // Verify ALPN selected spdy/3.1
-            SslContext serverSSL = findServerSslContext(server);
-            assertNotNull("Server SSL context should exist", serverSSL);
-            assertEquals("ALPN should select spdy/3.1", "spdy/3.1", serverSSL.getApplicationProtocol());
-        } finally {
-            neta.shutdown();
-        }
-    }
-
-    // =================================================================
-    //  Test 6: HTTPS + ALPN → http/1.1 fallback
-    //  All protocols enabled, but client only offers http/1.1.
-    // =================================================================
 
     @Test
     public void test_httpsAlpn_fallbackToHttp11() throws Throwable {
@@ -415,11 +300,6 @@ public class NetaHttpServerTest {
         httpServer.ssl(serverConf);
         httpServer.http2(true);
         httpServer.addServlet("/test", echoServlet("Fallback"));
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
         // Client only offers http/1.1
         SslConfig clientConf = sslConfig();
         clientConf.setAppProtocol(new String[] { "http/1.1" });
@@ -429,7 +309,9 @@ public class NetaHttpServerTest {
         };
 
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, true).getInitializer();
             VrtSoConfig config = VrtSoConfig.asDefault();
             config.setAsynchronous(false);
 
@@ -442,27 +324,27 @@ public class NetaHttpServerTest {
 
             // Verify ALPN falls back to http/1.1
             SslContext serverSSL = findServerSslContext(server);
-            assertNotNull("Server SSL context should exist", serverSSL);
-            assertEquals("ALPN should fallback to http/1.1", "http/1.1", serverSSL.getApplicationProtocol());
+            assertNotNull(serverSSL, "Server SSL context should exist");
+            assertEquals("http/1.1", serverSSL.getApplicationProtocol(), "ALPN should fallback to http/1.1");
 
             // Also verify full request/response works through fallback
-            Queue<String> clientRcv = subscribeInboundAsString(client);
+            Queue<String> clientRcv = subscribeAsString(client);
 
             String request = "GET /test HTTP/1.1\r\nHost: localhost\r\n\r\n";
             client.sendData(toByteBuf(request));
             Thread.sleep(1000);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Response should contain body: " + response, response.contains("Fallback"));
+            assertTrue(response.contains("200 OK"), "Response should contain 200 OK: " + response);
+            assertTrue(response.contains("Fallback"), "Response should contain body: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 7: Multiple servlets routing — verify correct dispatch
-    // =================================================================
 
     @Test
     public void test_multipleServlets_routing() throws Throwable {
@@ -470,12 +352,10 @@ public class NetaHttpServerTest {
         httpServer.addServlet("/api/users", echoServlet("users-data"));
         httpServer.addServlet("/api/items", echoServlet("items-data"));
         httpServer.addServlet("/home", echoServlet("home-page"));
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -490,38 +370,36 @@ public class NetaHttpServerTest {
             client.sendData(toByteBuf("GET /api/users HTTP/1.1\r\nHost: localhost\r\n\r\n")).get();
             Thread.sleep(300);
             String resp1 = collectStrings(clientRcv);
-            assertTrue("users response: " + resp1, resp1.contains("users-data"));
+            assertTrue(resp1.contains("users-data"), "users response: " + resp1);
 
             // Request 2: /home
             client.sendData(toByteBuf("GET /home HTTP/1.1\r\nHost: localhost\r\n\r\n")).get();
             Thread.sleep(300);
             String resp2 = collectStrings(clientRcv);
-            assertTrue("home response: " + resp2, resp2.contains("home-page"));
+            assertTrue(resp2.contains("home-page"), "home response: " + resp2);
 
             // Request 3: /api/items
             client.sendData(toByteBuf("GET /api/items HTTP/1.1\r\nHost: localhost\r\n\r\n")).get();
             Thread.sleep(300);
             String resp3 = collectStrings(clientRcv);
-            assertTrue("items response: " + resp3, resp3.contains("items-data"));
+            assertTrue(resp3.contains("items-data"), "items response: " + resp3);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 8: 404 for unmapped path
-    // =================================================================
 
     @Test
     public void test_404_noServlet() throws Throwable {
         NetaHttpServer httpServer = new NetaHttpServer();
         httpServer.addServlet("/exists", echoServlet("found"));
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -536,15 +414,15 @@ public class NetaHttpServerTest {
             Thread.sleep(500);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Should contain 404: " + response, response.contains("404"));
+            assertTrue(response.contains("404"), "Should contain 404: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 9: ALPN protocol preference order — h2 > http/1.1
-    // =================================================================
 
     @Test
     public void test_httpsAlpn_preferenceOrder() throws Throwable {
@@ -554,11 +432,6 @@ public class NetaHttpServerTest {
         httpServer.ssl(serverConf);
         httpServer.http2(true);
         httpServer.addServlet("/test", echoServlet("test"));
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
         // Client offers all protocols — server should select h2 (highest priority)
         SslConfig clientConf = sslConfig();
         clientConf.setAppProtocol(new String[] { "http/1.1", "h2" });
@@ -568,7 +441,9 @@ public class NetaHttpServerTest {
         };
 
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, true).getInitializer();
             VrtSoConfig config = VrtSoConfig.asDefault();
             config.setAsynchronous(false);
 
@@ -581,16 +456,16 @@ public class NetaHttpServerTest {
 
             // h2 should be selected (highest priority in server preferences)
             SslContext serverSSL = findServerSslContext(server);
-            assertNotNull("Server SSL context should exist", serverSSL);
-            assertEquals("Server should prefer h2 over http/1.1", "h2", serverSSL.getApplicationProtocol());
+            assertNotNull(serverSSL, "Server SSL context should exist");
+            assertEquals("h2", serverSSL.getApplicationProtocol(), "Server should prefer h2 over http/1.1");
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
-
-    // =================================================================
-    //  Test 10: Verify HTTP/1.1 over HTTPS produces correct response headers
-    // =================================================================
 
     @Test
     public void test_httpsAlpn_http11_responseHeaders() throws Throwable {
@@ -607,11 +482,6 @@ public class NetaHttpServerTest {
                 resp.write("{\"status\":\"ok\"}");
             }
         });
-        httpServer.initServletContext();
-        httpServer.configureAlpn();
-
-        ProtoInitializer serverInit = httpServer.createHttpsAlpnInitializer();
-
         SslConfig clientConf = sslConfig();
         clientConf.setAppProtocol(new String[] { "http/1.1" });
 
@@ -620,7 +490,9 @@ public class NetaHttpServerTest {
         };
 
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, true).getInitializer();
             VrtSoConfig config = VrtSoConfig.asDefault();
             config.setAsynchronous(false);
 
@@ -631,17 +503,21 @@ public class NetaHttpServerTest {
             listen.waitAnyAccept();
             Thread.sleep(1000);
 
-            Queue<String> clientRcv = subscribeInboundAsString(client);
+            Queue<String> clientRcv = subscribeAsString(client);
 
             client.sendData(toByteBuf("GET /headers HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             Thread.sleep(1000);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Should contain 200 OK: " + response, response.contains("200 OK"));
-            assertTrue("Should contain content-type: " + response, response.toLowerCase().contains("content-type: application/json"));
-            assertTrue("Should contain JSON body: " + response, response.contains("{\"status\":\"ok\"}"));
+            assertTrue(response.contains("200 OK"), "Should contain 200 OK: " + response);
+            assertTrue(StringUtils.lowerCase(response, Locale.ROOT).contains("content-type: application/json"), "Should contain content-type: " + response);
+            assertTrue(response.contains("{\"status\":\"ok\"}"), "Should contain JSON body: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
 }

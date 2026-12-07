@@ -6,14 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
-import java.nio.charset.StandardCharsets;
-
+import java.util.function.Supplier;
+import net.hasor.cobble.ExceptionUtils;
 import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpChannel;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2GoawayEvent;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
@@ -41,7 +40,7 @@ import net.hasor.nhttp.server.internal.InternalBodyChannel;
  * <h3>maxContentLength guard</h3>
  * <p>When {@link ServerConfig#getMaxContentLength()} is positive, running byte count is tracked
  * across all {@link HttpContent} chunks. If the total exceeds that limit, the body channel is
- * closed and a 413 response is sent immediately. Non-positive values disable transport-level
+ * closed and a 413 response is ordered after any earlier HTTP/1 responses. Non-positive values disable transport-level
  * request body size enforcement.</p>
  *
  * <h3>HTTP/2 support</h3>
@@ -62,10 +61,12 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     private HttpRequest         pendingRequestLine;
     private DefaultHttpHeaders  accumulatedHeaders;
     private InternalBodyChannel currentBodyChannel;
+    private HttpResponseSink    currentResponseSink;
     private HttpVersion         activeProtocolVersion;
-    private long                activeStreamId     = -1;
-    private boolean             requestTerminated  = false;
+    private long                activeStreamId    = -1;
+    private boolean             requestTerminated = false;
     private long                receivedBodyBytes = 0;
+    private Supplier<Runnable>  waitForBodyAdmission;
 
     HttpRequestHandler(boolean secure, ServerConfig config, RequestDispatchCallback callback) {
         this.secure = secure;
@@ -80,6 +81,29 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     @Override
     public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) {
         while (src.hasMore()) {
+            HttpObject next = src.peekMessage();
+            if (next instanceof HttpContent content && !(next instanceof FullHttpRequest) && !this.requestTerminated && this.currentBodyChannel != null) {
+                boolean tooLarge = isContentLengthLimited() && content.content().readableBytes() > this.config.getMaxContentLength() - this.receivedBodyBytes;
+                if (!tooLarge) {
+                    InternalBodyChannel.Admission admission = this.currentBodyChannel.admit(content, this.waitForBodyAdmission);
+                    if (admission == InternalBodyChannel.Admission.WAITING) {
+                        // Multiplexed transports leave the connection available to other streams.
+                        boolean multiplexed = this.activeProtocolVersion.majorVersion() >= 2;
+                        boolean canWait = multiplexed ? src.queueSize() < src.getCapacity() : ctx.getChannel() instanceof TcpChannel;
+                        if (canWait) {
+                            return ProtoStatus.Next;
+                        }
+
+                        admission = InternalBodyChannel.Admission.REJECTED;
+                    }
+                    if (admission == InternalBodyChannel.Admission.REJECTED) {
+                        this.requestTerminated = true;
+                        sendErrorAndClose(ctx, 503, "Service Unavailable");
+                        continue;
+                    }
+                }
+            }
+
             HttpObject obj = src.takeMessage();
             if (obj == null) {
                 continue;
@@ -88,16 +112,12 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
             if (obj instanceof FullHttpRequest) {
                 onFullRequest(ctx, (FullHttpRequest) obj);
             } else if (obj instanceof HttpRequest && !(obj instanceof HttpHeaders)) {
-                // Start of a new request: save the request line, reset state
                 onRequestLine(obj);
             } else if (obj instanceof LastHttpHeaders) {
-                // End of headers section: fire the callback now
                 onLastHeaders(ctx, (LastHttpHeaders) obj);
             } else if (obj instanceof HttpHeaders) {
-                // A header block (not the last one): accumulate
                 onHeaderBlock((HttpHeaders) obj);
             } else if (obj instanceof HttpContent) {
-                // Body chunk (LastHttpContent is also an HttpContent)
                 onBodyChunk(ctx, (HttpContent) obj);
             }
         }
@@ -110,18 +130,24 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
 
     /** Resets per-request state when the request line arrives. */
     private void onRequestLine(HttpObject obj) {
+        clearPendingRequest();
         this.pendingRequestLine = (HttpRequest) obj;
         this.accumulatedHeaders = new DefaultHttpHeaders();
         resetRequestState();
         this.activeProtocolVersion = this.pendingRequestLine.protocolVersion();
         this.activeStreamId = this.pendingRequestLine.streamId();
-        closeBodyChannelIfPresent(); // safety: previous channel should already be closed
+        closeBodyChannelIfPresent();
+        this.currentResponseSink = null;
     }
 
     /** Appends a header block to the accumulated headers. */
     private void onHeaderBlock(HttpHeaders block) {
-        if (this.accumulatedHeaders != null) {
-            this.accumulatedHeaders.appendHeaders(block);
+        try {
+            if (this.accumulatedHeaders != null) {
+                this.accumulatedHeaders.appendHeaders(block);
+            }
+        } finally {
+            block.release();
         }
     }
 
@@ -130,13 +156,9 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
      * Also creates the {@link InternalBodyChannel} and the {@link ResponseSink}.
      */
     private void onLastHeaders(ProtoContext ctx, LastHttpHeaders last) {
+        onHeaderBlock(last);
         if (this.pendingRequestLine == null) {
-            return; // guard: should not happen in normal flow
-        }
-
-        // Append any trailing headers carried by LastHttpHeaders itself
-        if (this.accumulatedHeaders != null) {
-            this.accumulatedHeaders.appendHeaders(last);
+            return;
         }
 
         HttpRequest line = this.pendingRequestLine;
@@ -146,8 +168,14 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
         this.activeProtocolVersion = line.protocolVersion();
         this.activeStreamId = line.streamId();
         this.requestTerminated = false;
+        this.currentResponseSink = new HttpResponseSink(ctx, line, headers, this.config.getResponseOutputLimits());
 
-        if (rejectAtHeadersIfNeeded(ctx, line, headers)) {
+        HttpStatus expectation = HttpRequestAdmission.check(ctx, this.secure, line, headers, this.config.getMaxContentLength());
+        if (expectation != null && expectation != HttpStatus.CONTINUE) {
+            this.requestTerminated = true;
+            sendErrorAndClose(ctx, expectation.code(), expectation == HttpStatus.REQUEST_ENTITY_TOO_LARGE ? "Payload Too Large" : expectation.reasonPhrase());
+            line.release();
+            headers.release();
             return;
         }
 
@@ -156,28 +184,59 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
                 this.config.getBodyQueueCapacity(), //
                 this.config.getBackpressureStrategy(), //
                 channel);
+        InternalBodyChannel body = this.currentBodyChannel;
+        this.waitForBodyAdmission = () -> () -> {
+            try {
+                ctx.fireEventRcv(BodyChannel.class, body);
+            } catch (Throwable failure) {
+                throw ExceptionUtils.toRuntime(failure);
+            }
+        };
+        HttpResponseSink sink = this.currentResponseSink;
 
-        ResponseSink sink = createResponseSink(ctx, line);
+        boolean dispatched = false;
 
         try {
-            this.callback.onHttpRequest(ctx, line, headers, this.currentBodyChannel, sink, channel, this.secure);
+            this.callback.onHttpRequest(ctx, line, headers, body, sink, channel, this.secure);
+            dispatched = true;
+            if (expectation == HttpStatus.CONTINUE) {
+                this.callback.onHttpContinue(channel, sink.protocolVersion(), body, sink::sendContinue);
+            }
         } catch (Throwable e) {
             logger.warn("RequestDispatchCallback.onHttpRequest() threw an exception", e);
-            closeBodyChannelIfPresent();
+            try {
+                closeBodyChannelIfPresent();
+            } finally {
+                // A later continue-scheduling failure cannot reclaim the container's metadata.
+                if (!dispatched) {
+                    releaseMetadata(line, headers);
+                }
+            }
         }
     }
 
     /** Handles an aggregated request that already carries headers and terminal body content. */
     private void onFullRequest(ProtoContext ctx, FullHttpRequest request) {
+        clearPendingRequest();
         closeBodyChannelIfPresent();
 
         this.activeProtocolVersion = request.protocolVersion();
         this.activeStreamId = request.streamId();
         this.requestTerminated = false;
+        this.currentResponseSink = new HttpResponseSink(ctx, request, request, this.config.getResponseOutputLimits());
         this.receivedBodyBytes = request.content().readableBytes();
         if (isContentLengthLimited() && this.receivedBodyBytes > this.config.getMaxContentLength()) {
             request.release();
             sendErrorAndClose(ctx, 413, "Payload Too Large");
+            resetRequestState();
+            return;
+        }
+
+        HttpStatus expectation = HttpRequestAdmission.check(ctx, this.secure, request, request, this.config.getMaxContentLength());
+        if (expectation != null && expectation != HttpStatus.CONTINUE) {
+            this.requestTerminated = true;
+            sendErrorAndClose(ctx, expectation.code(), expectation == HttpStatus.REQUEST_ENTITY_TOO_LARGE ? "Payload Too Large" : expectation.reasonPhrase());
+            request.release();
             resetRequestState();
             return;
         }
@@ -188,18 +247,33 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
                 this.config.getBackpressureStrategy(), //
                 channel);
 
-        ResponseSink sink = createResponseSink(ctx, request);
+        InternalBodyChannel body = this.currentBodyChannel;
+        ResponseSink sink = this.currentResponseSink;
+        DefaultHttpRequest line = null;
+        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+
         try {
-            this.callback.onHttpRequest(ctx, request, request, this.currentBodyChannel, sink, channel, this.secure);
+            // Body consumption releases the full request, independently of container metadata.
+            line = new DefaultHttpRequest(request);
+            headers.appendHeaders(request);
+            headers.streamId(request.streamId());
+            if (request.isBad()) {
+                headers.markBad(request.badReason());
+            }
+            this.callback.onHttpRequest(ctx, line, headers, body, sink, channel, this.secure);
         } catch (Throwable e) {
             logger.warn("RequestDispatchCallback.onHttpRequest() threw an exception", e);
             closeBodyChannelIfPresent();
+            if (line != null) {
+                line.release();
+            }
+            headers.release();
             request.release();
             this.receivedBodyBytes = 0;
             return;
         }
 
-        boolean accepted = this.currentBodyChannel.offer(request);
+        boolean accepted = body.offer(request);
         if (!accepted) {
             sendErrorAndClose(ctx, 503, "Service Unavailable");
         }
@@ -219,10 +293,8 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
             return;
         }
 
-        // ① maxContentLength guard
         this.receivedBodyBytes += content.content().readableBytes();
         if (isContentLengthLimited() && this.receivedBodyBytes > this.config.getMaxContentLength()) {
-            closeBodyChannelIfPresent();
             this.requestTerminated = true;
             boolean lastChunk = content instanceof LastHttpContent;
             content.release();
@@ -236,12 +308,11 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
         if (this.currentBodyChannel != null) {
             boolean accepted = this.currentBodyChannel.offer(content);
             if (!accepted) {
-                // Back-pressure strategy gave up — send 503
                 this.requestTerminated = true;
                 sendErrorAndClose(ctx, 503, "Service Unavailable");
-                this.currentBodyChannel = null;
                 return;
             }
+
             if (content instanceof LastHttpContent) {
                 // Body complete; worker thread now drains the channel
                 this.currentBodyChannel = null;
@@ -263,7 +334,7 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     public boolean onEvent(ProtoContext ctx, SoEvent event) throws Throwable {
         Object data = event.getData();
         if (data instanceof Http2ResetEvent || data instanceof Http2GoawayEvent) {
-            closeBodyChannelIfPresent();
+            cancelRequest(ctx);
         }
         return true;
     }
@@ -271,20 +342,36 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     /** TCP close (HTTP/1.1) or partition close (HTTP/2). */
     @Override
     public void onClose(ProtoContext ctx) {
-        closeBodyChannelIfPresent();
+        cancelRequest(ctx);
+    }
+
+    private void cancelRequest(ProtoContext ctx) {
+        try {
+            if (this.currentResponseSink != null && this.currentResponseSink.cancel()) {
+                this.callback.onHttpCancelled((NetChannel) ctx.getChannel(), this.currentResponseSink);
+            }
+        } finally {
+            try {
+                closeBodyChannelIfPresent();
+            } finally {
+                clearPendingRequest();
+            }
+        }
     }
 
     @Override
     public ProtoStatus onError(ProtoContext ctx, Throwable e, ProtoExceptionHolder eh) {
-        closeBodyChannelIfPresent();
-        if (e instanceof HttpProtocolException) {
-            int code = protocolExceptionToStatusCode(e);
-            String msg = protocolExceptionToMessage(e);
+        clearPendingRequest();
+        if (e instanceof HttpProtocolException failure) {
+            int code = protocolExceptionToStatusCode(failure);
+            String msg = code == HttpStatus.NOT_IMPLEMENTED.code() ? HttpStatus.NOT_IMPLEMENTED.reasonPhrase() : protocolExceptionToMessage(failure);
             logger.warn("HTTP protocol error [" + code + "]: " + e.getMessage());
             sendErrorAndClose(ctx, code, msg);
             eh.clear();
             return ProtoStatus.Stop;
         }
+
+        closeBodyChannelIfPresent();
         return ProtoStatus.Next;
     }
 
@@ -292,75 +379,36 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     // Internal helpers
     // =========================================================================
 
-    /**
-     * Creates the appropriate {@link ResponseSink} for the given request.
-     * HTTP/2 requests carry a positive {@code streamId()} and use HTTP/2 DATA frames;
-     * all other requests use HTTP/1.1 framing.
-     */
-    private ResponseSink createResponseSink(ProtoContext ctx, HttpRequest line) {
-        if (line.protocolVersion() == HttpVersion.HTTP_2_0) {
-            return new Http2ResponseSink(ctx, line.streamId());
-        } else {
-            return new Http1ResponseSink(ctx, line.protocolVersion());
+    private void clearPendingRequest() {
+        HttpRequest line = this.pendingRequestLine;
+        HttpHeaders headers = this.accumulatedHeaders;
+        this.pendingRequestLine = null;
+        this.accumulatedHeaders = null;
+        releaseMetadata(line, headers);
+    }
+
+    private static void releaseMetadata(HttpRequest line, HttpHeaders headers) {
+        try {
+            if (line != null) {
+                line.release();
+            }
+        } finally {
+            if (headers != null) {
+                headers.release();
+            }
         }
     }
 
     private void closeBodyChannelIfPresent() {
-        if (this.currentBodyChannel != null) {
-            this.currentBodyChannel.close();
-            this.currentBodyChannel = null;
+        InternalBodyChannel body = this.currentBodyChannel;
+        this.currentBodyChannel = null;
+        if (body != null) {
+            body.close();
         }
-    }
-
-    private boolean rejectAtHeadersIfNeeded(ProtoContext ctx, HttpRequest line, HttpHeaders headers) {
-        long contentLength = headers != null ? headers.getLong(HttpHeaderNames.CONTENT_LENGTH, -1) : -1;
-        String expect = headers != null ? headers.getString(HttpHeaderNames.EXPECT) : null;
-        HttpVersion version = line != null ? line.protocolVersion() : this.activeProtocolVersion;
-        long streamId = line != null ? line.streamId() : this.activeStreamId;
-        boolean contentLengthLimited = isContentLengthLimited();
-
-        if (expect != null) {
-            String expectValue = expect.trim();
-            if (!expectValue.isEmpty()) {
-                if (!HttpHeaderValues.CONTINUE.equalsIgnoreCase(expectValue)) {
-                    this.requestTerminated = true;
-                    sendErrorAndClose(ctx, 417, "Expectation Failed");
-                    return true;
-                }
-                if (contentLengthLimited && contentLength >= 0 && contentLength > this.config.getMaxContentLength()) {
-                    this.requestTerminated = true;
-                    sendErrorAndClose(ctx, 413, "Payload Too Large");
-                    return true;
-                }
-                sendContinueResponse(ctx, version, streamId);
-            }
-        }
-
-        if (contentLengthLimited && contentLength >= 0 && contentLength > this.config.getMaxContentLength()) {
-            this.requestTerminated = true;
-            sendErrorAndClose(ctx, 413, "Payload Too Large");
-            return true;
-        }
-
-        return false;
     }
 
     private boolean isContentLengthLimited() {
         return this.config.getMaxContentLength() > 0;
-    }
-
-    private void sendContinueResponse(ProtoContext ctx, HttpVersion version, long streamId) {
-        try {
-            DefaultFullHttpResponse response = new DefaultFullHttpResponse(version != null ? version : HttpVersion.HTTP_1_1, HttpStatus.CONTINUE, ByteBuf.EMPTY);
-            response.setHeader(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
-            if (streamId > 0) {
-                response.streamId(streamId);
-            }
-            ctx.sendEncoded(response);
-        } catch (Throwable t) {
-            logger.warn("Failed to send 100-continue response", t);
-            ctx.getChannel().closeNow();
-        }
     }
 
     private void resetRequestState() {
@@ -368,25 +416,39 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
         this.requestTerminated = false;
         this.activeProtocolVersion = null;
         this.activeStreamId = -1;
+        if (this.currentResponseSink != null && this.currentResponseSink.protocolVersion().majorVersion() < 2) {
+            this.currentResponseSink = null;
+        }
     }
 
     private void sendErrorAndClose(ProtoContext ctx, int code, String message) {
         try {
-            String body = "<html><body><h1>" + code + " " + htmlEscape(message) + "</h1></body></html>";
-            ByteBuf content = ByteBuf.wrap(body.getBytes(StandardCharsets.UTF_8));
-            HttpVersion version = this.activeProtocolVersion != null ? this.activeProtocolVersion : HttpVersion.HTTP_1_1;
-            DefaultFullHttpResponse response = new DefaultFullHttpResponse(version, HttpStatus.valueOf(code), content);
-            if (this.activeStreamId > 0) {
-                response.streamId(this.activeStreamId);
+            HttpResponseSink sink = this.currentResponseSink;
+            if (sink == null) {
+                sink = new HttpResponseSink(ctx, this.activeProtocolVersion, this.activeStreamId, this.config.getResponseOutputLimits());
+                this.currentResponseSink = sink;
             }
-            response.setHeader(HttpHeaderNames.CONTENT_TYPE, HttpHeaderValues.TEXT_HTML + "; charset=UTF-8");
-            response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(content.readableBytes()));
-            if (version.majorVersion() < 2) {
-                response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
-                ctx.sendEncoded(response).onFinal(f -> ctx.getChannel().closeNow());
-            } else {
-                response.removeHeader(HttpHeaderNames.CONNECTION);
-                ctx.sendEncoded(response);
+
+            Runnable response = sink.reject(code, message);
+            if (response == null) {
+                return;
+            }
+
+            InternalBodyChannel body = this.currentBodyChannel;
+            this.currentBodyChannel = null;
+            HttpProtocolException failure = new HttpProtocolException(HttpStatus.valueOf(code), message);
+            Runnable finish = body == null ? response : () -> {
+                body.fail(failure);
+                response.run();
+            };
+
+            try {
+                // Register the terminal response position before a woken worker can release it.
+                this.callback.onHttpRejected((NetChannel) ctx.getChannel(), sink.protocolVersion(), body, finish);
+            } finally {
+                if (body != null) {
+                    body.fail(failure);
+                }
             }
         } catch (Throwable t) {
             logger.warn("Failed to send error response", t);
@@ -394,15 +456,13 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
         }
     }
 
-    private static String htmlEscape(String text) {
-        if (text == null) {
-            return "";
+    private static int protocolExceptionToStatusCode(HttpProtocolException e) {
+        if (HttpStatus.HTTP_VERSION_NOT_SUPPORTED.equals(e.status())) {
+            return e.statusCode();
         }
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-    }
-
-    private static int protocolExceptionToStatusCode(Throwable e) {
-        if (e instanceof HttpInitialLineTooLongException) {
+        if (e instanceof HttpSizeLimitException limit && HttpStatus.NOT_IMPLEMENTED.equals(limit.status())) {
+            return HttpStatus.NOT_IMPLEMENTED.code();
+        } else if (e instanceof HttpInitialLineTooLongException) {
             return 414;
         } else if (e instanceof HttpHeaderTooLargeException) {
             return 431;
@@ -413,7 +473,10 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
         }
     }
 
-    private static String protocolExceptionToMessage(Throwable e) {
+    private static String protocolExceptionToMessage(HttpProtocolException e) {
+        if (HttpStatus.HTTP_VERSION_NOT_SUPPORTED.equals(e.status())) {
+            return e.getMessage();
+        }
         if (e instanceof HttpInitialLineTooLongException) {
             return "URI Too Long";
         } else if (e instanceof HttpHeaderTooLargeException) {

@@ -6,10 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpHeaderValues;
 
@@ -20,7 +19,7 @@ public final class JsonBody extends ContentBody {
     private final String  mediaType;
 
     private JsonBody(Builder builder) {
-        this.jsonText = builder.jsonText == null ? "" : builder.jsonText;
+        this.jsonText = StringUtils.defaultString(builder.jsonText);
         this.charset = builder.charset == null ? StandardCharsets.UTF_8 : builder.charset;
         this.mediaType = builder.mediaType == null ? HttpHeaderValues.APPLICATION_JSON : builder.mediaType;
     }

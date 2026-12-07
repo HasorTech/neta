@@ -6,21 +6,22 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.websocket;
-
-import static org.junit.Assert.*;
-
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
-
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.codec.http.HttpHeaderNames;
+import net.hasor.neta.codec.http.HttpServerDuplex;
+import net.hasor.neta.codec.http.websocket.WebSocketFrameDuplex;
+import net.hasor.neta.codec.http.websocket.WebSocketMessageDuplex;
+import net.hasor.neta.codec.http.websocket.WebSocketServerHandshakeDuplex;
+import net.hasor.neta.codec.http.websocket.WebSocketVersion;
 import net.hasor.nhttp.client.ClientTestSupport;
 import net.hasor.nhttp.client.HttpClient;
 import net.hasor.nhttp.client.WebSocket;
@@ -29,6 +30,11 @@ import net.hasor.nhttp.request.Request;
 import net.hasor.nhttp.server.NetaHttpServer;
 import net.hasor.nhttp.server.WebSocketHandler;
 import net.hasor.nhttp.server.WebSocketSession;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * WebSocket integration tests for the new client API.
@@ -38,19 +44,70 @@ public class WebSocketClientTest extends ClientTestSupport {
     private HttpClient     client;
     private int            port;
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         this.port = findFreePort();
         this.server = new NetaHttpServer();
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         if (this.client != null) {
             this.client.close();
         }
         if (this.server != null) {
             this.server.stop();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void appliesRefererRulesToPlaintextWebSocketHandshakes() throws Exception {
+        LinkedBlockingQueue<List<String>> receivedReferers = new LinkedBlockingQueue<>();
+        NetManager peer = new NetManager();
+        this.client = HttpClient.newBuilder().connectTimeout(4000).webSocketOpenTimeout(4000).build();
+        try {
+            NetListen listener = peer.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+                ctx.addLast("http", new HttpServerDuplex());
+                ctx.addLast("ws-handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (request, reply) -> {
+                    receivedReferers.add(List.copyOf(request.headers().getValues(HttpHeaderNames.REFERER)));
+                    reply.accept();
+                }));
+                ctx.addLast("ws-frames", new WebSocketFrameDuplex(WebSocketVersion.V13));
+                ctx.addLast("ws-messages", new WebSocketMessageDuplex());
+            }, SoConfig.TCP());
+
+            String url = "ws://127.0.0.1:" + listener.getListenPort() + "/ws/referer";
+            for (String referer : List.of("/before#private", "https://example.test/before#private", "https://marker@example.test/", "//marker@example.test/")) {
+                Request request = new Request.Builder().url(url).header("ReFeReR", referer).build();
+                Throwable error = assertThrows(ExecutionException.class, () -> {
+                    try (WebSocket opened = this.client.openWebSocket(request, null).get(4, TimeUnit.SECONDS)) {
+                        assertTrue(opened.isOpen());
+                    }
+                }).getCause();
+                assertInstanceOf(IOException.class, error);
+                assertTrue(StringUtils.startsWith(error.getMessage(), "Referer must not contain"), error.toString());
+                assertTrue(receivedReferers.isEmpty());
+            }
+
+            for (String referer : List.of("HtTpS://example.test/before", "WSS://example.test/before")) {
+                Request request = new Request.Builder().url(url).header("ReFeReR", referer).build();
+                try (WebSocket opened = this.client.openWebSocket(request, null).get(4, TimeUnit.SECONDS)) {
+                    assertTrue(opened.isOpen());
+                    assertEquals(List.of(), receivedReferers.poll(4, TimeUnit.SECONDS), referer);
+                    assertEquals(referer, request.header(HttpHeaderNames.REFERER));
+                }
+            }
+
+            for (String referer : List.of("about:blank", "../before%23fragment?q=@query%40value", "//example.test/before", "http://example.test/before")) {
+                Request request = new Request.Builder().url(url).header("ReFeReR", referer).build();
+                try (WebSocket opened = this.client.openWebSocket(request, null).get(4, TimeUnit.SECONDS)) {
+                    assertTrue(opened.isOpen());
+                    assertEquals(List.of(referer), receivedReferers.poll(4, TimeUnit.SECONDS));
+                }
+            }
+        } finally {
+            peer.shutdown();
         }
     }
 
@@ -104,13 +161,15 @@ public class WebSocketClientTest extends ClientTestSupport {
         assertEquals(request, webSocket.request());
 
         webSocket.sendText("hello");
+
         assertTrue(messageLatch.await(5, TimeUnit.SECONDS));
         assertEquals(1, messages.size());
         assertEquals("echo:hello", messages.get(0));
 
         webSocket.close(1000, "test done");
+
         assertTrue(closeLatch.await(5, TimeUnit.SECONDS));
         assertFalse(webSocket.isOpen());
-        assertNull(String.valueOf(errorRef.get()), errorRef.get());
+        assertNull(errorRef.get(), String.valueOf(errorRef.get()));
     }
 }

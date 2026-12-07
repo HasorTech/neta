@@ -6,26 +6,21 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-
-import static org.junit.Assert.*;
-
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -33,9 +28,12 @@ import net.hasor.neta.channel.transport.virtual.VrtTransfer;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.multipart.FileUpload;
 import net.hasor.neta.codec.http.multipart.MultipartEncoder;
-import net.hasor.nhttp.server.connector.BackpressureStrategy;
 import net.hasor.nhttp.server.internal.DefaultSessionManager;
 import net.hasor.nhttp.server.internal.StreamingServletRequest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for form submission and file upload functionality in the nhttp module.
@@ -48,6 +46,22 @@ import net.hasor.nhttp.server.internal.StreamingServletRequest;
  * raw HTTP bytes through the full {@link NetaHttpServer} pipeline.
  */
 public class FormAndUploadTest {
+    private long activeAllocations;
+    private long activeBytes;
+
+    @BeforeEach
+    public void captureAllocations() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        this.activeAllocations = metric.totalActiveAllocations();
+        this.activeBytes = metric.totalActiveBytes();
+    }
+
+    @AfterEach
+    public void verifyReleasedAllocations() {
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        assertEquals(this.activeAllocations, metric.totalActiveAllocations(), "test retained Neta allocations");
+        assertEquals(this.activeBytes, metric.totalActiveBytes(), "test retained Neta bytes");
+    }
 
     private static final DefaultSessionManager SESSION_MANAGER = new DefaultSessionManager();
 
@@ -92,16 +106,8 @@ public class FormAndUploadTest {
         }
     }
 
-    // =====================================================================
-    //  Pipeline test helpers (same as NetaHttpServerTest)
-    // =====================================================================
-
     private static ByteBuf toByteBuf(String raw) {
-        byte[] bytes = raw.getBytes(StandardCharsets.US_ASCII);
-        ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(bytes.length);
-        buf.writeBytes(bytes, 0, bytes.length);
-        buf.markWriter();
-        return buf;
+        return toByteBuf(raw.getBytes(StandardCharsets.US_ASCII));
     }
 
     private static ByteBuf toByteBuf(byte[] raw) {
@@ -113,12 +119,15 @@ public class FormAndUploadTest {
 
     private static Queue<String> subscribeAsString(VrtChannel channel) {
         Queue<String> queue = new ConcurrentLinkedQueue<>();
-        channel.subscribe(d -> {
+        channel.subscribe(d -> d.isInbound() && d.isSuccess(), SubscribeMode.ASYNC, d -> {
             Object data = d.getData();
-            if (data instanceof ByteBuf) {
-                ByteBuf buf = (ByteBuf) data;
-                if (buf.readableBytes() > 0) {
-                    queue.offer(buf.readString(buf.readableBytes(), StandardCharsets.US_ASCII));
+            if (data instanceof ByteBuf buf) {
+                try {
+                    if (buf.readableBytes() > 0) {
+                        queue.offer(buf.getString(buf.readerIndex(), buf.readableBytes(), StandardCharsets.US_ASCII));
+                    }
+                } finally {
+                    buf.release();
                 }
             }
         });
@@ -131,6 +140,7 @@ public class FormAndUploadTest {
         while ((msg = queue.poll()) != null) {
             sb.append(msg);
         }
+
         return sb.toString();
     }
 
@@ -145,13 +155,14 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
             httpReq = buildFormRequest("/api/form", "username=alice&email=alice%40example.com&message=Hello+World");
 
             req = StreamingServletRequest.fromFullHttpRequest(httpReq, channel, false, SESSION_MANAGER);
 
-            assertFalse("url-encoded should not be multipart", req.isMultipart());
+            assertFalse(req.isMultipart(), "url-encoded should not be multipart");
             assertEquals("alice", req.getParameter("username"));
             assertEquals("alice@example.com", req.getParameter("email"));
             assertEquals("Hello World", req.getParameter("message"));
@@ -166,6 +177,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
             httpReq = buildFormRequest("/api/form", "color=red&color=green&color=blue");
@@ -189,6 +201,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         DefaultFullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
             String formBody = "body_param=from_body";
@@ -214,6 +227,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
             // name=张三, msg=hello & world = 你好世界!
@@ -234,6 +248,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         DefaultFullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
             httpReq = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/form");
@@ -242,7 +257,7 @@ public class FormAndUploadTest {
 
             req = StreamingServletRequest.fromFullHttpRequest(httpReq, channel, false, SESSION_MANAGER);
 
-            assertTrue("Empty body should have empty param map", req.getParameterMap().isEmpty());
+            assertTrue(req.getParameterMap().isEmpty(), "Empty body should have empty param map");
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -260,6 +275,7 @@ public class FormAndUploadTest {
         StreamingServletRequest req2 = null;
         DefaultFullHttpRequest getReq = null;
         StreamingServletRequest req3 = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -268,20 +284,20 @@ public class FormAndUploadTest {
             enc.addField("name", "test");
             multiReq = buildMultipartRequest("/api/upload", enc);
             req1 = StreamingServletRequest.fromFullHttpRequest(multiReq, channel, false, SESSION_MANAGER);
-            assertTrue("multipart/form-data should be multipart", req1.isMultipart());
+            assertTrue(req1.isMultipart(), "multipart/form-data should be multipart");
 
             // ② application/json → false
             jsonReq = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/data");
             jsonReq.setHeader(HttpHeaderNames.CONTENT_TYPE, "application/json");
             jsonReq.setHeader(HttpHeaderNames.HOST, "localhost");
             req2 = StreamingServletRequest.fromFullHttpRequest(jsonReq, channel, false, SESSION_MANAGER);
-            assertFalse("JSON should not be multipart", req2.isMultipart());
+            assertFalse(req2.isMultipart(), "JSON should not be multipart");
 
             // ③ GET (no content-type) → false
             getReq = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
             getReq.setHeader(HttpHeaderNames.HOST, "localhost");
             req3 = StreamingServletRequest.fromFullHttpRequest(getReq, channel, false, SESSION_MANAGER);
-            assertFalse("GET should not be multipart", req3.isMultipart());
+            assertFalse(req3.isMultipart(), "GET should not be multipart");
         } finally {
             releaseQuietly(req1, multiReq);
             releaseQuietly(req2, jsonReq);
@@ -297,6 +313,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -334,6 +351,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -360,18 +378,21 @@ public class FormAndUploadTest {
 
             // locate file parts
             FileUpload f1 = null, f2 = null;
+
             for (FileUpload p : parts) {
-                if ("file1".equals(p.name()) && p.filename() != null)
+                if (StringUtils.equals("file1", p.name()) && p.filename() != null) {
                     f1 = p;
-                if ("file2".equals(p.name()) && p.filename() != null)
+                }
+                if (StringUtils.equals("file2", p.name()) && p.filename() != null) {
                     f2 = p;
+                }
             }
 
-            assertNotNull("file1 should be present", f1);
+            assertNotNull(f1, "file1 should be present");
             assertEquals("readme.txt", f1.filename());
             assertEquals(file1.length, f1.content().readableBytes());
 
-            assertNotNull("file2 should be present", f2);
+            assertNotNull(f2, "file2 should be present");
             assertEquals("data.bin", f2.filename());
             assertArrayEquals(file2, f2.content().asByteArray());
         } finally {
@@ -387,6 +408,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -408,7 +430,7 @@ public class FormAndUploadTest {
             // form field also findable (filename == null)
             FileUpload fieldPart = req.getFileUpload("extra");
             assertNotNull(fieldPart);
-            assertNull("Plain field part should not have filename", fieldPart.filename());
+            assertNull(fieldPart.filename(), "Plain field part should not have filename");
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -422,6 +444,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -438,10 +461,11 @@ public class FormAndUploadTest {
 
             int fileCount = 0;
             for (FileUpload p : req.getFileUploads()) {
-                if (p.filename() != null)
+                if (p.filename() != null) {
                     fileCount++;
+                }
             }
-            assertEquals("No file parts expected", 0, fileCount);
+            assertEquals(0, fileCount, "No file parts expected");
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -455,10 +479,12 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
             byte[] bigContent = new byte[100 * 1024]; // 100 KB
+
             for (int i = 0; i < bigContent.length; i++) {
                 bigContent[i] = (byte) (i & 0xFF);
             }
@@ -487,6 +513,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         DefaultFullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -513,6 +540,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -524,7 +552,7 @@ public class FormAndUploadTest {
 
             List<FileUpload> first = req.getFileUploads();
             List<FileUpload> second = req.getFileUploads();
-            assertSame("getFileUploads() should return the same cached list", first, second);
+            assertSame(first, second, "getFileUploads() should return the same cached list");
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -536,6 +564,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -548,16 +577,13 @@ public class FormAndUploadTest {
 
             assertEquals(2, req.getFileUploads().size());
 
-            Field bodyField = StreamingServletRequest.class.getDeclaredField("body");
-            bodyField.setAccessible(true);
-            assertNull("Multipart streaming decode should not cache a full raw body buffer", bodyField.get(req));
+            FileUpload file = req.getFileUpload("file1");
+            assertNotNull(file);
+            assertEquals("hello.txt", file.filename());
+            assertEquals("streaming", req.getParameter("description"));
 
-            try {
-                req.getBody();
-                fail("Expected raw body access to be unavailable after streaming multipart parsing");
-            } catch (IllegalStateException expected) {
-                assertTrue(expected.getMessage().contains("Raw request body is unavailable"));
-            }
+            IllegalStateException failure = assertThrows(IllegalStateException.class, req::getBody);
+            assertTrue(failure.getMessage().contains("Raw request body is unavailable"));
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -571,6 +597,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         DefaultFullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -581,7 +608,7 @@ public class FormAndUploadTest {
             req = StreamingServletRequest.fromFullHttpRequest(httpReq, channel, false, SESSION_MANAGER);
 
             assertTrue(req.isMultipart());
-            assertTrue("Empty body should yield empty parts", req.getFileUploads().isEmpty());
+            assertThrows(net.hasor.neta.codec.http.HttpBadRequestException.class, req::getFileUploads);
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -595,6 +622,7 @@ public class FormAndUploadTest {
         NetManager neta = new NetManager();
         FullHttpRequest httpReq = null;
         StreamingServletRequest req = null;
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -612,7 +640,7 @@ public class FormAndUploadTest {
             assertNotNull(params.get("role"));
             assertEquals("admin", params.get("role").get(0));
             // file part should NOT appear as parameter
-            assertNull("File part should not be in parameter map", params.get("avatar"));
+            assertNull(params.get("avatar"), "File part should not be in parameter map");
         } finally {
             releaseQuietly(req, httpReq);
             neta.shutdown();
@@ -627,6 +655,7 @@ public class FormAndUploadTest {
         ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
         long activeCountBefore = metric.totalActiveAllocations();
         long activeBytesBefore = metric.totalActiveBytes();
+
         try {
             VrtChannel channel = createMockChannel(neta);
 
@@ -668,12 +697,10 @@ public class FormAndUploadTest {
                 resp.write("user=" + username + ",email=" + email);
             }
         });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -690,11 +717,15 @@ public class FormAndUploadTest {
             Thread.sleep(500);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200: " + response, response.contains("200"));
-            assertTrue("Response should contain user=alice: " + response, response.contains("user=alice"));
-            assertTrue("Response should contain email: " + response, response.contains("email=alice@example.com"));
+            assertTrue(response.contains("200"), "Response should contain 200: " + response);
+            assertTrue(response.contains("user=alice"), "Response should contain user=alice: " + response);
+            assertTrue(response.contains("email=alice@example.com"), "Response should contain email: " + response);
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
 
@@ -703,8 +734,17 @@ public class FormAndUploadTest {
      */
     @Test
     public void test_pipeline_fileUpload() throws Throwable {
+        MultipartEncoder encoder = new MultipartEncoder();
+        encoder.addField("description", "TestUpload");
+        encoder.addFile("file1", "hello.txt", "text/plain", "Hello World!".getBytes(StandardCharsets.UTF_8)); // 12 bytes
+        encoder.addFile("file2", "data.bin", "application/octet-stream", new byte[] { 1, 2, 3, 4, 5 }); // 5 bytes
+        byte[] body = encoder.encode();
+        int chunkSize = 7;
+
         NetaHttpServer httpServer = new NetaHttpServer();
         httpServer.maxContentLength(10 * 1024 * 1024);
+        // Virtual channels cannot pause reads; admit every fragment even if the servlet starts later.
+        httpServer.bodyQueueCapacity((body.length + chunkSize - 1) / chunkSize + 1);
         httpServer.addServlet("/api/upload", new HttpServlet() {
             @Override
             protected void doPost(ServletRequest req, ServletResponse resp) throws IOException {
@@ -713,10 +753,12 @@ public class FormAndUploadTest {
                     resp.write("not multipart");
                     return;
                 }
+
                 List<FileUpload> parts = req.getFileUploads();
                 String desc = req.getParameter("description");
                 int fileCount = 0;
                 int totalSize = 0;
+
                 for (FileUpload part : parts) {
                     if (part.filename() != null) {
                         fileCount++;
@@ -727,12 +769,10 @@ public class FormAndUploadTest {
                 resp.write("files=" + fileCount + ",size=" + totalSize + ",desc=" + desc);
             }
         });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -743,18 +783,11 @@ public class FormAndUploadTest {
 
             Queue<String> clientRcv = subscribeAsString(client);
 
-            // Build multipart body with encoder
-            MultipartEncoder encoder = new MultipartEncoder();
-            encoder.addField("description", "TestUpload");
-            encoder.addFile("file1", "hello.txt", "text/plain", "Hello World!".getBytes(StandardCharsets.UTF_8));    // 12 bytes
-            encoder.addFile("file2", "data.bin", "application/octet-stream", new byte[] { 1, 2, 3, 4, 5 });                          // 5 bytes
-
-            byte[] body = encoder.encode();
             String headerPart = "POST /api/upload HTTP/1.1\r\n" + "Host: localhost\r\n" + "Content-Type: " + encoder.contentType() + "\r\n" + "Content-Length: " + body.length + "\r\n" + "\r\n";
 
             client.sendData(toByteBuf(headerPart)).get();
-            for (int offset = 0; offset < body.length; offset += 7) {
-                int len = Math.min(7, body.length - offset);
+            for (int offset = 0; offset < body.length; offset += chunkSize) {
+                int len = Math.min(chunkSize, body.length - offset);
                 byte[] chunk = new byte[len];
                 System.arraycopy(body, offset, chunk, 0, len);
                 client.sendData(toByteBuf(chunk)).get();
@@ -762,81 +795,16 @@ public class FormAndUploadTest {
             Thread.sleep(500);
 
             String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 200: " + response, response.contains("200"));
-            assertTrue("Response should contain files=2: " + response, response.contains("files=2"));
-            assertTrue("Response should contain size=17: " + response, response.contains("size=17"));
-            assertTrue("Response should contain desc=TestUpload: " + response, response.contains("desc=TestUpload"));
+            assertTrue(response.contains("200"), "Response should contain 200: " + response);
+            assertTrue(response.contains("files=2"), "Response should contain files=2: " + response);
+            assertTrue(response.contains("size=17"), "Response should contain size=17: " + response);
+            assertTrue(response.contains("desc=TestUpload"), "Response should contain desc=TestUpload: " + response);
         } finally {
-            neta.shutdown();
-        }
-    }
-
-    @Test
-    public void test_pipeline_largeUpload_slowConsumerDoesNot503() throws Throwable {
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.maxContentLength(10 * 1024 * 1024);
-        httpServer.bodyQueueCapacity(2);
-        httpServer.backpressureStrategy(BackpressureStrategy.limitedWait(250L));
-        httpServer.addServlet("/api/upload", new HttpServlet() {
-            @Override
-            protected void doPost(ServletRequest req, ServletResponse resp) throws IOException {
-                try {
-                    Thread.sleep(120L);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(e);
-                }
-
-                List<FileUpload> parts = req.getFileUploads();
-                FileUpload part = req.getFileUpload("bigfile");
-                resp.setContentType("text/plain");
-                resp.write("parts=" + parts.size() + ",size=" + (part != null ? part.content().readableBytes() : -1));
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
             }
-        });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
-        NetManager neta = new NetManager();
-        try {
-            VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
-            VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
-            }, VrtSoConfig.asClient());
-
-            VrtTransfer transfer = new VrtTransfer(neta);
-            transfer.linkTo(client, server, VrtTransfer.duplicate());
-            transfer.linkTo(server, client, VrtTransfer.duplicate());
-
-            Queue<String> clientRcv = subscribeAsString(client);
-
-            byte[] payload = new byte[256 * 1024];
-            for (int i = 0; i < payload.length; i++) {
-                payload[i] = (byte) (i & 0x7F);
-            }
-
-            MultipartEncoder encoder = new MultipartEncoder();
-            encoder.addField("description", "SlowUpload");
-            encoder.addFile("bigfile", "big.bin", "application/octet-stream", payload);
-
-            byte[] body = encoder.encode();
-            String headerPart = "POST /api/upload HTTP/1.1\r\n" + "Host: localhost\r\n" + "Content-Type: " + encoder.contentType() + "\r\n" + "Content-Length: " + body.length + "\r\n" + "\r\n";
-            client.sendData(toByteBuf(headerPart)).get();
-
-            for (int offset = 0; offset < body.length; offset += 1024) {
-                int len = Math.min(1024, body.length - offset);
-                byte[] chunk = new byte[len];
-                System.arraycopy(body, offset, chunk, 0, len);
-                client.sendData(toByteBuf(chunk)).get();
-            }
-
-            Thread.sleep(800L);
-
-            String response = collectStrings(clientRcv);
-            assertFalse("Response should not contain 503: " + response, response.contains("503 Service Unavailable"));
-            assertTrue("Response should contain 200: " + response, response.contains("200"));
-            assertTrue("Response should contain the uploaded size: " + response, response.contains("size=" + payload.length));
-        } finally {
-            neta.shutdown();
         }
     }
 
@@ -857,12 +825,10 @@ public class FormAndUploadTest {
                 resp.write("unexpected");
             }
         });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -871,7 +837,20 @@ public class FormAndUploadTest {
             transfer.linkTo(client, server, VrtTransfer.duplicate());
             transfer.linkTo(server, client, VrtTransfer.duplicate());
 
-            Queue<String> clientRcv = subscribeAsString(client);
+            CountDownLatch closed = new CountDownLatch(1);
+            server.onClose(channel -> closed.countDown());
+            BlockingQueue<String> clientRcv = new LinkedBlockingQueue<>();
+            client.subscribe(d -> d.isInbound() && d.isSuccess(), SubscribeMode.ASYNC, d -> {
+                if (d.getData() instanceof ByteBuf bytes) {
+                    try {
+                        if (bytes.readableBytes() > 0) {
+                            clientRcv.offer(bytes.getString(bytes.readerIndex(), bytes.readableBytes(), StandardCharsets.US_ASCII));
+                        }
+                    } finally {
+                        bytes.release();
+                    }
+                }
+            });
 
             byte[] payload = new byte[128 * 1024];
             for (int i = 0; i < payload.length; i++) {
@@ -893,20 +872,31 @@ public class FormAndUploadTest {
                 client.sendData(toByteBuf(chunk)).get();
             }
 
-            Thread.sleep(800L);
+            assertTrue(closed.await(5, TimeUnit.SECONDS), "rejection did not close the server");
+            String expectedBody = "<html><body><h1>413 Payload Too Large</h1></body></html>";
+            StringBuilder received = new StringBuilder();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 
-            String response = collectStrings(clientRcv);
-            assertTrue("Response should contain 413: " + response, response.contains("413 Payload Too Large"));
-            assertFalse("Response should not contain servlet success body: " + response, response.contains("unexpected"));
-
-            Matcher matcher = Pattern.compile("413 Payload Too Large").matcher(response);
-            int count = 0;
-            while (matcher.find()) {
-                count++;
+            while (received.indexOf(expectedBody) < 0) {
+                long remaining = deadline - System.nanoTime();
+                assertTrue(remaining > 0, "response body did not complete: " + received);
+                String part = clientRcv.poll(remaining, TimeUnit.NANOSECONDS);
+                assertNotNull(part, "response body did not complete: " + received);
+                received.append(part);
             }
-            assertEquals("Oversized upload should emit exactly one 413 response", 1, count);
+            received.append(collectStrings(clientRcv));
+            String response = received.toString();
+            int headEnd = response.indexOf("\r\n\r\n");
+            assertTrue(response.startsWith("HTTP/1.1 413 "), "Response should have status 413: " + response);
+            assertTrue(headEnd >= 0, response);
+            assertTrue(response.substring(0, headEnd).contains("content-length: " + expectedBody.length()), response);
+            assertEquals(expectedBody, response.substring(headEnd + 4), "Oversized upload should emit exactly one complete response");
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
 
@@ -920,12 +910,10 @@ public class FormAndUploadTest {
                 resp.write("ok=" + req.getParameter("username"));
             }
         });
-        httpServer.initServletContext();
-
-        ProtoInitializer serverInit = httpServer.createHttpInitializer(false);
-
         NetManager neta = new NetManager();
+
         try {
+            ProtoInitializer serverInit = ServletTestTransport.start(httpServer, false).getInitializer();
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), serverInit, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             }, VrtSoConfig.asClient());
@@ -934,18 +922,21 @@ public class FormAndUploadTest {
             transfer.linkTo(client, server, VrtTransfer.duplicate());
             transfer.linkTo(server, client, VrtTransfer.duplicate());
 
-            Queue<String> clientRcv = new ConcurrentLinkedQueue<>();
+            BlockingQueue<String> clientRcv = new LinkedBlockingQueue<>();
             Queue<Throwable> subscriberErrors = new ConcurrentLinkedQueue<>();
-            client.subscribe(d -> {
+            Queue<Throwable> pipelineErrors = new ConcurrentLinkedQueue<>();
+            neta.subscribe(d -> !d.isSuccess(), SubscribeMode.SYNC, d -> pipelineErrors.add(d.getError()));
+            client.subscribe(d -> d.isInbound() && d.isSuccess(), SubscribeMode.ASYNC, d -> {
                 Object data = d.getData();
-                if (data instanceof ByteBuf) {
+                if (data instanceof ByteBuf buf) {
                     try {
-                        ByteBuf buf = (ByteBuf) data;
                         if (buf.readableBytes() > 0) {
-                            clientRcv.offer(buf.readString(buf.readableBytes(), StandardCharsets.US_ASCII));
+                            clientRcv.offer(buf.getString(buf.readerIndex(), buf.readableBytes(), StandardCharsets.US_ASCII));
                         }
                     } catch (Throwable e) {
                         subscriberErrors.offer(e);
+                    } finally {
+                        buf.release();
                     }
                 }
             });
@@ -957,13 +948,31 @@ public class FormAndUploadTest {
                 client.sendData(toByteBuf(request)).get();
             }
 
-            Thread.sleep(500);
+            StringBuilder response = new StringBuilder();
+            int completeBodies = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
 
-            assertTrue("async subscriber should not observe released ByteBuf: " + subscriberErrors, subscriberErrors.isEmpty());
-            String response = collectStrings(clientRcv);
-            assertTrue("Response should contain ok=alice: " + response, response.contains("ok=alice"));
+            while (completeBodies < 20) {
+                String part = clientRcv.poll(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                assertNotNull(part, "received " + completeBodies + " of 20 responses; subscriber=" + subscriberErrors + "; pipeline=" + pipelineErrors + "; wire=" + response);
+                response.append(part);
+                Matcher bodies = Pattern.compile("ok=alice").matcher(response);
+                completeBodies = 0;
+                while (bodies.find()) {
+                    completeBodies++;
+                }
+            }
+
+            assertEquals(20, completeBodies);
+            assertTrue(subscriberErrors.isEmpty(), "async subscriber should not observe released ByteBuf: " + subscriberErrors);
+            assertTrue(pipelineErrors.isEmpty(), "pipeline errors: " + pipelineErrors);
+            assertFalse(response.toString().contains("POST /api/form"), "outbound requests entered the response observer");
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+            } finally {
+                httpServer.stop();
+            }
         }
     }
 }

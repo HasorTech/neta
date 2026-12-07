@@ -6,12 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
 import net.hasor.nhttp.server.ServerConfig;
 
@@ -33,6 +33,7 @@ import net.hasor.nhttp.server.ServerConfig;
  */
 public class HttpConnector implements Connector {
     private final WebSocketHandshakeAuthorizer wsAuthorizer;
+    private final TcpSoConfig                  tcpConfig;
 
     private volatile NetListen         listen;
     private volatile InetSocketAddress localAddress;
@@ -42,7 +43,13 @@ public class HttpConnector implements Connector {
      *                     may be {@code null} to reject all WebSocket upgrades
      */
     public HttpConnector(WebSocketHandshakeAuthorizer wsAuthorizer) {
+        this(wsAuthorizer, null);
+    }
+
+    /** Creates a connector using the supplied TCP transport configuration or the defaults. */
+    public HttpConnector(WebSocketHandshakeAuthorizer wsAuthorizer, TcpSoConfig tcpConfig) {
         this.wsAuthorizer = wsAuthorizer;
+        this.tcpConfig = tcpConfig != null ? tcpConfig : SoConfig.TCP();
     }
 
     @Override
@@ -53,7 +60,7 @@ public class HttpConnector implements Connector {
     @Override
     public void start(NetManager netManager, InetSocketAddress address, ServerConfig config, RequestDispatchCallback callback) throws Exception {
         ProtoInitializer pipeline = PipelineFactory.createHttpPipeline(config, callback, false, this.wsAuthorizer);
-        this.listen = netManager.bind(address, pipeline, SoConfig.TCP());
+        this.listen = netManager.bind(address, pipeline, this.tcpConfig);
         this.localAddress = (InetSocketAddress) this.listen.getLocalAddr();
     }
 

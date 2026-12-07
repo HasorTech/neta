@@ -6,17 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
-import static org.junit.Assert.*;
-
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import org.junit.Test;
-
-import net.hasor.nhttp.server.container.ServletDispatcher;
 import net.hasor.nhttp.server.*;
+import net.hasor.nhttp.server.container.ServletDispatcher;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for {@link ServletDispatcher}.
@@ -127,6 +123,7 @@ public class ServletDispatcherTest {
 
         MockServletResponse response = new MockServletResponse();
         dispatcher.dispatch(mockRequest("/test"), response);
+
         assertEquals(1, filterCalled.get());
         assertEquals(1, servletCalled.get());
     }

@@ -6,11 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.net.URI;
 import java.util.*;
 import java.util.function.Consumer;
-
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpMethod;
@@ -27,6 +26,8 @@ import net.hasor.neta.codec.http.cookie.DefaultCookie;
  * @author 赵永春 (zyc@hasor.net)
  */
 public final class Request {
+    private static final ContentBody EMPTY_BODY = ContentBody.empty();
+
     private final URI                       uri;
     private final HttpMethod                method;
     private final Map<String, List<String>> headers;
@@ -35,7 +36,7 @@ public final class Request {
     private Request(Builder builder) {
         this.uri = builder.uri;
         this.method = builder.method == null ? HttpMethod.GET : builder.method;
-        this.body = builder.body == null ? ContentBody.empty() : builder.body;
+        this.body = builder.body;
         this.headers = deepUnmodifiable(builder.headers);
     }
 
@@ -73,25 +74,29 @@ public final class Request {
         return this.method;
     }
 
-    /** Returns the logical message body model associated with this request. */
+    /** Returns the supplied body or an empty body when the request has none. */
     public ContentBody body() {
-        return this.body;
+        return this.body == null ? EMPTY_BODY : this.body;
     }
 
-    /** Returns whether a header with the exact configured field-name exists. */
+    boolean hasExplicitBody() {
+        return this.body != null;
+    }
+
+    /** Returns whether a header exists, using case-insensitive HTTP field names. */
     public boolean containsHeader(String name) {
-        return this.headers.containsKey(name);
+        return this.headers.containsKey(headerKey(this.headers, name));
     }
 
     /** Returns the first configured value for a header field, or {@code null} when absent. */
     public String header(String name) {
-        List<String> values = this.headers.get(name);
-        return values == null || values.isEmpty() ? null : values.get(0);
+        List<String> values = this.headers.get(headerKey(this.headers, name));
+        return CollectionUtils.isEmpty(values) ? null : values.get(0);
     }
 
     /** Returns all configured values for a header field in insertion order. */
     public List<String> headers(String name) {
-        List<String> values = this.headers.get(name);
+        List<String> values = this.headers.get(headerKey(this.headers, name));
         return values == null ? Collections.emptyList() : values;
     }
 
@@ -100,34 +105,36 @@ public final class Request {
         return this.headers;
     }
 
-    Map<String, List<String>> headerMap() {
-        return this.headers;
-    }
-
     /**
-     * Builds the HTTP/1.x request-target in origin-form, that is {@code absolute-path[?query]}, as
-     * described by RFC 9112 Section 3.2.
+     * Builds the request-target according to the method and CONNECT mode. Ordinary requests use
+     * origin-form; classic CONNECT uses authority-form and server-wide OPTIONS uses asterisk-form.
      */
-    String requestTarget() {
+    String requestTarget(boolean classicConnect) {
+        if (classicConnect) {
+            int port = this.uri.getPort();
+            return this.uri.getHost() + ":" + (port < 0 ? defaultPort(this.uri.getScheme()) : port);
+        }
+
         String path = this.uri.getRawPath();
+        String query = this.uri.getRawQuery();
         if (StringUtils.isBlank(path)) {
+            if (HttpMethod.OPTIONS.equals(this.method) && query == null) {
+                return "*";
+            }
             path = "/";
         }
-        String query = this.uri.getRawQuery();
-        return StringUtils.isBlank(query) ? path : path + "?" + query;
+        return query == null ? path : path + "?" + query;
     }
 
-    /**
-     * Builds the {@code Host} field value in {@code host[:port]} form, omitting the default port so
-     * the emitted authority stays aligned with RFC 9110/RFC 9112 host field conventions.
-     */
-    String hostHeader() {
-        String host = this.uri.getHost();
-        int port = this.uri.getPort();
-        if (port < 0 || port == defaultPort(this.uri.getScheme())) {
-            return host;
+    /** Returns the target URI authority without user information. */
+    String targetAuthority() {
+        if (this.uri.getHost() == null) {
+            return null;
         }
-        return host + ':' + port;
+
+        String authority = this.uri.getRawAuthority();
+        String userInfo = this.uri.getRawUserInfo();
+        return userInfo == null ? authority : authority.substring(userInfo.length() + 1);
     }
 
     private static int defaultPort(String scheme) {
@@ -142,14 +149,48 @@ public final class Request {
         for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
             target.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(entry.getValue())));
         }
+
         return Collections.unmodifiableMap(target);
     }
 
+    private static String headerKey(Map<String, List<String>> headers, String name) {
+        if (name == null || headers.containsKey(name)) {
+            return name;
+        }
+
+        // Match HTTP's ASCII casing without turning invalid Unicode names into valid fields.
+        for (String key : headers.keySet()) {
+            if (key.length() != name.length()) {
+                continue;
+            }
+
+            int index = 0;
+            for (; index < name.length(); index++) {
+                char left = key.charAt(index);
+                char right = name.charAt(index);
+                if (left >= 'A' && left <= 'Z') {
+                    left += 'a' - 'A';
+                }
+                if (right >= 'A' && right <= 'Z') {
+                    right += 'a' - 'A';
+                }
+                if (left != right) {
+                    break;
+                }
+            }
+            if (index == name.length()) {
+                return key;
+            }
+        }
+
+        return name;
+    }
+
     public static final class Builder {
-        private URI                             uri;
-        private HttpMethod                      method  = HttpMethod.GET;
+        private       URI                       uri;
+        private       HttpMethod                method  = HttpMethod.GET;
         private final Map<String, List<String>> headers = new LinkedHashMap<>();
-        private ContentBody                     body    = ContentBody.empty();
+        private       ContentBody               body;
 
         /** Sets the target URL from a raw string. */
         public Builder url(String url) {
@@ -162,6 +203,7 @@ public final class Request {
             if (httpUrl == null) {
                 throw new IllegalArgumentException("url must not be null");
             }
+
             this.uri = httpUrl.toUri();
             return this;
         }
@@ -180,6 +222,7 @@ public final class Request {
             if (this.uri == null) {
                 throw new IllegalStateException("url must be set before query parameters");
             }
+
             this.uri = HttpUrl.builder(this.uri).addQueryParameter(name, value).build().toUri();
             return this;
         }
@@ -204,7 +247,7 @@ public final class Request {
         /** Configures a body-less {@code GET} request. */
         public Builder get() {
             this.method = HttpMethod.GET;
-            this.body = ContentBody.empty();
+            this.body = null;
             return this;
         }
 
@@ -226,7 +269,7 @@ public final class Request {
         /** Configures a body-less {@code DELETE} request. */
         public Builder delete() {
             this.method = HttpMethod.DELETE;
-            this.body = ContentBody.empty();
+            this.body = null;
             return this;
         }
 
@@ -237,7 +280,7 @@ public final class Request {
 
         /** Sets the logical message body model used during later serialization. */
         public Builder body(ContentBody body) {
-            this.body = body == null ? ContentBody.empty() : body;
+            this.body = body;
             return this;
         }
 
@@ -246,7 +289,8 @@ public final class Request {
             if (StringUtils.isBlank(name)) {
                 throw new IllegalArgumentException("header name must not be blank");
             }
-            this.headers.computeIfAbsent(name, key -> new ArrayList<>()).add(value == null ? "" : value);
+
+            this.headers.computeIfAbsent(headerKey(this.headers, name), key -> new ArrayList<>()).add(StringUtils.defaultString(value));
             return this;
         }
 
@@ -255,9 +299,10 @@ public final class Request {
             if (StringUtils.isBlank(name)) {
                 throw new IllegalArgumentException("header name must not be blank");
             }
+
             ArrayList<String> values = new ArrayList<>();
-            values.add(value == null ? "" : value);
-            this.headers.put(name, values);
+            values.add(StringUtils.defaultString(value));
+            this.headers.put(headerKey(this.headers, name), values);
             return this;
         }
 
@@ -272,7 +317,7 @@ public final class Request {
          */
         public Builder cookie(String name, String value) {
             String encodedCookie = CookieEncoder.encode(new DefaultCookie(name, value));
-            List<String> values = this.headers.computeIfAbsent(HttpHeaderNames.COOKIE, key -> new ArrayList<>());
+            List<String> values = this.headers.computeIfAbsent(headerKey(this.headers, HttpHeaderNames.COOKIE), key -> new ArrayList<>());
             if (values.isEmpty()) {
                 values.add(encodedCookie);
             } else {

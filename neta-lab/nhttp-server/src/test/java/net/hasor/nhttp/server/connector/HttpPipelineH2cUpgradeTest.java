@@ -6,49 +6,25 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
-
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Base64;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHelper;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
-import net.hasor.neta.codec.http.DefaultFullHttpRequest;
-import net.hasor.neta.codec.http.DefaultFullHttpResponse;
-import net.hasor.neta.codec.http.HttpClientDuplexAggregator;
-import net.hasor.neta.codec.http.DefaultHttpHeaders;
-import net.hasor.neta.codec.http.FullHttpResponse;
-import net.hasor.neta.codec.http.HttpHeaderNames;
-import net.hasor.neta.codec.http.HttpHeaders;
-import net.hasor.neta.codec.http.HttpMethod;
-import net.hasor.neta.codec.http.HttpObject;
-import net.hasor.neta.codec.http.HttpRequest;
-import net.hasor.neta.codec.http.HttpStatus;
+import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.h2.Http2Context;
+import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
-import net.hasor.neta.codec.http.HttpVersion;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeEvent;
 import net.hasor.nhttp.server.ServerConfig;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Regression tests for the plain HTTP pipeline h2c branch arrangement.
@@ -73,6 +49,7 @@ public class HttpPipelineH2cUpgradeTest {
                         DefaultHttpHeaders headers = new DefaultHttpHeaders();
                         headers.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=UTF-8");
                         headers.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
+
                         responseSink.sendHeaders(HttpStatus.OK.code(), headers, false);
                         responseSink.sendContent(ByteBuf.wrap(body), true);
                         responseSink.flush();
@@ -97,11 +74,7 @@ public class HttpPipelineH2cUpgradeTest {
             WebSocketHandshakeAuthorizer wsAuthorizer = (request, handshakeCallback) -> handshakeCallback.accept();
 
             VirtualPipe serverPipe = openVirtualPipe(neta, PipelineFactory.createHttpPipeline(config, callback, false, wsAuthorizer), VrtSoConfig.asServer());
-                VirtualPipe clientDecoder = openVirtualPipe(neta, ctx -> ProtoHelper.standard()
-                    .nextDuplex("h2-frame", new Http2FrameDuplex(false))
-                    .nextDuplex("h2-message", new Http2ObjectDuplex(false))
-                    .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH))
-                    .config(ctx), VrtSoConfig.asClient());
+            VirtualPipe clientDecoder = openVirtualPipe(neta, ctx -> ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH)).config(ctx), VrtSoConfig.asClient());
 
             serverPipe.channel().receiveData(ByteBuf.wrap(ascii("GET /upgrade HTTP/1.1\r\n" + "Host: example.com\r\n" + "Connection: Upgrade, HTTP2-Settings\r\n" + "Upgrade: h2c\r\n" + "HTTP2-Settings: " + ENCODED_SETTINGS + "\r\n" + "\r\n")));
 
@@ -115,7 +88,8 @@ public class HttpPipelineH2cUpgradeTest {
 
             String responseHead = new String(firstOutbound, 0, headerEnd, StandardCharsets.US_ASCII);
             assertTrue(responseHead.startsWith("HTTP/1.1 101"));
-            assertTrue(responseHead.toLowerCase().contains("upgrade: h2c"));
+            assertTrue(StringUtils.lowerCase(responseHead, Locale.ROOT).contains("upgrade: h2c"));
+            ((Http2ContextImpl) clientDecoder.channel().findProtoContext(Http2Context.class)).openH2cUpgradeStream(1);
 
             clientDecoder.channel().receiveData(ByteBuf.wrap(Arrays.copyOfRange(firstOutbound, headerEnd, firstOutbound.length)));
             assertTrue(waitUntil(() -> !clientDecoder.channelInbound().isEmpty(), 1000L));
@@ -131,6 +105,7 @@ public class HttpPipelineH2cUpgradeTest {
             releaseByteBufs(drainQueue(clientDecoder.channelOutbound()));
 
             DefaultFullHttpRequest afterRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/after");
+            afterRequest.scheme("http");
             afterRequest.streamId(3);
             afterRequest.setHeader(HttpHeaderNames.HOST, "example.com");
             clientDecoder.channel().sendData(afterRequest).get();
@@ -159,29 +134,7 @@ public class HttpPipelineH2cUpgradeTest {
 
     private static VirtualPipe openVirtualPipe(NetManager neta, ProtoInitializer initializer, VrtSoConfig config) throws Throwable {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, config);
-        Queue<Object> inbound = new ConcurrentLinkedQueue<Object>();
-        Queue<Object> outbound = new ConcurrentLinkedQueue<Object>();
-        Queue<Throwable> inboundErrors = new ConcurrentLinkedQueue<Throwable>();
-        Queue<Throwable> outboundErrors = new ConcurrentLinkedQueue<Throwable>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
-            if (payload.getData() != null) {
-                inbound.offer(payload.getData());
-            }
-        });
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> {
-            Object data = payload.getData();
-            if (data == null) {
-                return;
-            }
-            if (data instanceof ByteBuf) {
-                outbound.offer(((ByteBuf) data).retain());
-            } else {
-                outbound.offer(data);
-            }
-        });
-        channel.subscribe(payload -> payload.isInbound() && !payload.isSuccess(), SubscribeMode.SYNC, payload -> inboundErrors.offer(payload.getError()));
-        channel.subscribe(payload -> payload.isOutbound() && !payload.isSuccess(), SubscribeMode.SYNC, payload -> outboundErrors.offer(payload.getError()));
-        return new VirtualPipe(channel, inbound, outbound, inboundErrors, outboundErrors);
+        return new VirtualPipe(channel);
     }
 
     private static byte[] ascii(String data) {
@@ -200,10 +153,12 @@ public class HttpPipelineH2cUpgradeTest {
 
         byte[] result = new byte[total];
         int offset = 0;
+
         for (byte[] part : parts) {
             System.arraycopy(part, 0, result, offset, part.length);
             offset += part.length;
         }
+
         return result;
     }
 
@@ -224,6 +179,7 @@ public class HttpPipelineH2cUpgradeTest {
             }
             Thread.sleep(10L);
         }
+
         return check.ok();
     }
 
@@ -232,10 +188,10 @@ public class HttpPipelineH2cUpgradeTest {
         int total = 0;
         Object item;
         while ((item = queue.poll()) != null) {
-            if (!(item instanceof ByteBuf)) {
+            if (!(item instanceof ByteBuf buf)) {
                 continue;
             }
-            ByteBuf buf = (ByteBuf) item;
+
             try {
                 byte[] part = new byte[buf.readableBytes()];
                 buf.readBytes(part);
@@ -247,10 +203,12 @@ public class HttpPipelineH2cUpgradeTest {
         }
         byte[] result = new byte[total];
         int offset = 0;
+
         for (byte[] part : parts) {
             System.arraycopy(part, 0, result, offset, part.length);
             offset += part.length;
         }
+
         return result;
     }
 
@@ -258,10 +216,10 @@ public class HttpPipelineH2cUpgradeTest {
         List<T> result = new ArrayList<T>();
         Object item;
         while ((item = queue.poll()) != null) {
-            @SuppressWarnings("unchecked")
-            T cast = (T) item;
+            @SuppressWarnings("unchecked") T cast = (T) item;
             result.add(cast);
         }
+
         return result;
     }
 
@@ -301,17 +259,32 @@ public class HttpPipelineH2cUpgradeTest {
 
     private static class VirtualPipe {
         private final VrtChannel       channel;
-        private final Queue<Object>    channelInbound;
-        private final Queue<Object>    channelOutbound;
-        private final Queue<Throwable> channelInboundErrors;
-        private final Queue<Throwable> channelOutboundErrors;
+        private final Queue<Object>    channelInbound        = new ConcurrentLinkedQueue<>();
+        private final Queue<Object>    channelOutbound       = new ConcurrentLinkedQueue<>();
+        private final Queue<Throwable> channelInboundErrors  = new ConcurrentLinkedQueue<>();
+        private final Queue<Throwable> channelOutboundErrors = new ConcurrentLinkedQueue<>();
 
-        private VirtualPipe(VrtChannel channel, Queue<Object> channelInbound, Queue<Object> channelOutbound, Queue<Throwable> channelInboundErrors, Queue<Throwable> channelOutboundErrors) {
+        private VirtualPipe(VrtChannel channel) {
             this.channel = channel;
-            this.channelInbound = channelInbound;
-            this.channelOutbound = channelOutbound;
-            this.channelInboundErrors = channelInboundErrors;
-            this.channelOutboundErrors = channelOutboundErrors;
+            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+                if (payload.getData() != null) {
+                    this.channelInbound.offer(payload.getData());
+                }
+            });
+            channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> {
+                Object data = payload.getData();
+                if (data == null) {
+                    return;
+                }
+
+                if (data instanceof ByteBuf) {
+                    this.channelOutbound.offer(((ByteBuf) data).retain());
+                } else {
+                    this.channelOutbound.offer(data);
+                }
+            });
+            channel.subscribe(payload -> payload.isInbound() && !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.channelInboundErrors.offer(payload.getError()));
+            channel.subscribe(payload -> payload.isOutbound() && !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.channelOutboundErrors.offer(payload.getError()));
         }
 
         private VrtChannel channel() {

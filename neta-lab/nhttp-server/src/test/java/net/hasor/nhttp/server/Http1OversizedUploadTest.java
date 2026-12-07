@@ -6,54 +6,35 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
-
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.IOException;
-import java.net.Socket;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
-import net.hasor.neta.channel.NetListen;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Protocol;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import net.hasor.cobble.StringUtils;
+import okhttp3.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Verifies that oversized HTTP/1.1 uploads terminate promptly instead of hanging the client.
  */
 public class Http1OversizedUploadTest {
-    private NetManager   neta;
-    private NetListen    listen;
-    private int          port;
-    private OkHttpClient http11Client;
+    private NetaHttpServer server;
+    private int            port;
+    private OkHttpClient   http11Client;
 
-    private static int findFreePort() throws IOException {
-        try (ServerSocket ss = new ServerSocket(0)) {
-            return ss.getLocalPort();
-        }
-    }
-
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         Thread.sleep(50L);
-        this.neta = new NetManager();
+        this.server = new NetaHttpServer();
         this.http11Client = new OkHttpClient.Builder()//
                 .protocols(Collections.singletonList(Protocol.HTTP_1_1))//
                 .connectTimeout(5, TimeUnit.SECONDS)//
@@ -63,31 +44,22 @@ public class Http1OversizedUploadTest {
                 .build();
     }
 
-    @After
+    @AfterEach
     public void tearDown() {
         if (this.http11Client != null) {
             this.http11Client.dispatcher().executorService().shutdown();
             this.http11Client.connectionPool().evictAll();
         }
-        if (this.neta != null) {
-            try {
-                this.neta.shutdown();
-            } catch (IOException ignore) {
-            }
+        if (this.server != null) {
+            this.server.stop();
         }
     }
 
     private void startHttpServer(int maxContentLength, HttpServlet servlet) throws Exception {
-        this.port = findFreePort();
-
-        NetaHttpServer httpServer = new NetaHttpServer();
-        httpServer.http2(false);
-        httpServer.maxContentLength(maxContentLength);
-        httpServer.addServlet("/upload", servlet);
-        httpServer.initServletContext();
-
-        ProtoInitializer init = httpServer.createHttpInitializer(false);
-        this.listen = this.neta.bind(new InetSocketAddress("127.0.0.1", this.port), init, SoConfig.TCP());
+        this.server.http2(false);
+        this.server.maxContentLength(maxContentLength);
+        this.server.addServlet("/upload", servlet);
+        this.port = ServletTestTransport.start(this.server, false).getListenPort();
     }
 
     @Test
@@ -122,7 +94,7 @@ public class Http1OversizedUploadTest {
 
         assertEquals(413, response.code());
         assertEquals(Protocol.HTTP_1_1, response.protocol());
-        assertTrue("Oversized upload should fail promptly, elapsed=" + elapsedMillis + "ms", elapsedMillis < 10_000L);
+        assertTrue(elapsedMillis < 10_000L, "Oversized upload should fail promptly, elapsed=" + elapsedMillis + "ms");
         assertNotNull(response.body());
         String responseBody = response.body().string();
         assertTrue(responseBody.contains("413 Payload Too Large"));
@@ -143,18 +115,13 @@ public class Http1OversizedUploadTest {
             socket.setSoTimeout(5_000);
 
             OutputStream out = socket.getOutputStream();
-            String request = "POST /upload HTTP/1.1\r\n" +
-                    "Host: 127.0.0.1\r\n" +
-                    "Content-Type: application/octet-stream\r\n" +
-                    "Content-Length: 297698873\r\n" +
-                    "Expect: 100-continue\r\n" +
-                    "\r\n";
-            out.write(request.getBytes("US-ASCII"));
+            String request = "POST /upload HTTP/1.1\r\n" + "Host: 127.0.0.1\r\n" + "Content-Type: application/octet-stream\r\n" + "Content-Length: 297698873\r\n" + "Expect: 100-continue\r\n" + "\r\n";
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
             String responseHead = readHttpHead(socket.getInputStream());
-            assertTrue("Expected immediate 413 response, actual=" + responseHead, responseHead.contains("HTTP/1.1 413"));
-            assertTrue("Expected connection close header, actual=" + responseHead, responseHead.toLowerCase().contains("connection: close"));
+            assertTrue(responseHead.contains("HTTP/1.1 413"), "Expected immediate 413 response, actual=" + responseHead);
+            assertTrue(StringUtils.lowerCase(responseHead, Locale.ROOT).contains("connection: close"), "Expected connection close header, actual=" + responseHead);
         }
     }
 
@@ -173,16 +140,12 @@ public class Http1OversizedUploadTest {
             socket.setSoTimeout(5_000);
 
             OutputStream out = socket.getOutputStream();
-            String request = "POST /upload HTTP/1.1\r\n" +
-                    "Host: 127.0.0.1\r\n" +
-                    "Content-Type: application/octet-stream\r\n" +
-                    "Content-Length: 297698873\r\n" +
-                    "\r\n";
-            out.write(request.getBytes("US-ASCII"));
+            String request = "POST /upload HTTP/1.1\r\n" + "Host: 127.0.0.1\r\n" + "Content-Type: application/octet-stream\r\n" + "Content-Length: 297698873\r\n" + "\r\n";
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
             String responseHead = readHttpHead(socket.getInputStream());
-            assertTrue("Expected immediate 413 response, actual=" + responseHead, responseHead.contains("HTTP/1.1 413"));
+            assertTrue(responseHead.contains("HTTP/1.1 413"), "Expected immediate 413 response, actual=" + responseHead);
         }
     }
 
@@ -205,6 +168,7 @@ public class Http1OversizedUploadTest {
                 matched = 0;
             }
         }
+
         return builder.toString();
     }
 }

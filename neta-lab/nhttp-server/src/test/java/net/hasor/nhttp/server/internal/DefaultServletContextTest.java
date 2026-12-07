@@ -6,12 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
-import static org.junit.Assert.*;
-
-import org.junit.Test;
-
-import net.hasor.neta.codec.http.cors.CorsConfig;
+import net.hasor.nhttp.server.cors.CorsConfig;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for {@link DefaultServletContext}.

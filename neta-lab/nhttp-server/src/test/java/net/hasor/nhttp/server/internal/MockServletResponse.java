@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.cookie.Cookie;
 import net.hasor.nhttp.server.ServletResponse;
@@ -21,9 +23,9 @@ import net.hasor.nhttp.server.ServletResponse;
 public class MockServletResponse implements ServletResponse {
     private final Map<String, List<String>> headers    = new LinkedHashMap<>();
     private final ByteArrayOutputStream     body       = new ByteArrayOutputStream();
-    private int                             statusCode = 200;
-    private boolean                         committed  = false;
-    private String                          contentType;
+    private       int                       statusCode = 200;
+    private       boolean                   committed  = false;
+    private       String                    contentType;
 
     @Override
     public int getStatus() {
@@ -39,23 +41,23 @@ public class MockServletResponse implements ServletResponse {
     public void setHeader(String name, String value) {
         List<String> list = new ArrayList<>();
         list.add(value);
-        this.headers.put(name.toLowerCase(), list);
+        this.headers.put(StringUtils.lowerCase(name, Locale.ROOT), list);
     }
 
     @Override
     public void addHeader(String name, String value) {
-        this.headers.computeIfAbsent(name.toLowerCase(), k -> new ArrayList<>()).add(value);
+        this.headers.computeIfAbsent(StringUtils.lowerCase(name, Locale.ROOT), k -> new ArrayList<>()).add(value);
     }
 
     @Override
     public String getHeader(String name) {
-        List<String> values = this.headers.get(name.toLowerCase());
-        return (values != null && !values.isEmpty()) ? values.get(0) : null;
+        List<String> values = this.headers.get(StringUtils.lowerCase(name, Locale.ROOT));
+        return (CollectionUtils.isNotEmpty(values)) ? values.get(0) : null;
     }
 
     @Override
     public Collection<String> getHeaders(String name) {
-        List<String> values = this.headers.get(name.toLowerCase());
+        List<String> values = this.headers.get(StringUtils.lowerCase(name, Locale.ROOT));
         return values != null ? values : Collections.emptyList();
     }
 
@@ -66,7 +68,7 @@ public class MockServletResponse implements ServletResponse {
 
     @Override
     public boolean containsHeader(String name) {
-        return this.headers.containsKey(name.toLowerCase());
+        return this.headers.containsKey(StringUtils.lowerCase(name, Locale.ROOT));
     }
 
     @Override

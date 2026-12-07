@@ -6,11 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeEvent;
 import net.hasor.nhttp.server.WebSocketHandler;
@@ -18,8 +18,7 @@ import net.hasor.nhttp.server.WebSocketSession;
 
 /**
  * IO-thread handler that intercepts {@link WebSocketHandshakeEvent} to notify the
- * container layer of a new WebSocket connection, and forwards connection-close
- * notifications on TCP disconnect.
+ * container layer of a new WebSocket connection and delivers errors to its handler.
  *
  * <h3>Responsibilities</h3>
  * <ol>
@@ -27,11 +26,9 @@ import net.hasor.nhttp.server.WebSocketSession;
  *       {@link RequestDispatchCallback#onWebSocketOpen} so the container can create
  *       the {@link WebSocketSession} and invoke the application
  *       {@link WebSocketHandler}. The container stores the handler and session in
- *       {@code context.rootContext()} for retrieval by
- *       {@link WebSocketFrameHandler}.</li>
- *   <li>On TCP close ({@link #onClose}): delegates to
- *       {@link RequestDispatchCallback#onConnectionClose} so the container can
- *       clean up any active WebSocket or HTTP session on this connection.</li>
+ *       the local application context for retrieval by
+ *       {@link WebSocketMessageHandler}.</li>
+ *   <li>On a protocol error: notifies the active WebSocket handler.</li>
  *   <li>{@link #onMessage}: pass-through — forwards every {@link HttpObject}
  *       downstream unchanged.</li>
  * </ol>
@@ -56,12 +53,19 @@ class WebSocketLifecycleHandler implements ProtoHandler<HttpObject, HttpObject> 
     @Override
     public boolean onEvent(ProtoContext ctx, SoEvent event) {
         Object data = event.getData();
-        if (data instanceof WebSocketHandshakeEvent) {
-            WebSocketHandshakeEvent handshake = (WebSocketHandshakeEvent) data;
-            // Skip if container already registered a session on this context (e.g. reconnect race)
-            if (ctx.rootContext(WebSocketSession.class) != null) {
+        if (data instanceof WebSocketHandshakeEvent handshake) {
+            PartitionKey partition = PartitionKey.findKey(ctx);
+            // Only validate an explicit stream partition.
+            if (handshake.streamId() > 0 && partition != null && !PartitionKey.defaultKey().equals(partition) &&
+                    // It must match the handshake stream.
+                    !PartitionKey.newKey(handshake.streamId()).equals(partition)) {
                 return true;
             }
+            // The container registers the session when it delivers the first handshake.
+            if (ctx.context(WebSocketSession.class) != null) {
+                return true;
+            }
+
             NetChannel channel = (NetChannel) ctx.getChannel();
             try {
                 this.callback.onWebSocketOpen(ctx, handshake, channel, this.secure);
@@ -74,8 +78,7 @@ class WebSocketLifecycleHandler implements ProtoHandler<HttpObject, HttpObject> 
 
     @Override
     public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst) {
-        // Pass every HttpObject downstream unchanged
-        while (src.hasMore()) {
+        while (src.hasMore() && dst.hasSlot()) {
             dst.offerMessage(src.takeMessage());
         }
         return ProtoStatus.Next;
@@ -97,9 +100,8 @@ class WebSocketLifecycleHandler implements ProtoHandler<HttpObject, HttpObject> 
 
     @Override
     public ProtoStatus onError(ProtoContext ctx, Throwable e, ProtoExceptionHolder eh) {
-        // Forward error to an active WebSocket handler if present
-        WebSocketHandler wsHandler = ctx.rootContext(WebSocketHandler.class);
-        WebSocketSession wsSession = ctx.rootContext(WebSocketSession.class);
+        WebSocketHandler wsHandler = ctx.context(WebSocketHandler.class);
+        WebSocketSession wsSession = ctx.context(WebSocketSession.class);
         if (wsHandler != null && wsSession != null) {
             try {
                 wsHandler.onError(wsSession, e);

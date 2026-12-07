@@ -6,14 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /**
@@ -141,7 +139,8 @@ public abstract class ContentBody {
      * Creates a {@code multipart/form-data} body.
      * <p>
      * The final boundary parameter and part framing follow the multipart rules implemented by
-     * {@link MultipartEncoder}, matching RFC 7578-style form uploads.
+     * {@link net.hasor.neta.codec.http.multipart.MultipartEncoder MultipartEncoder},
+     * matching RFC 7578-style form uploads.
      */
     public static ContentBody multipart(Consumer<MultipartBody.Builder> consumer) {
         MultipartBody.Builder builder = multipartBuilder();
@@ -186,6 +185,10 @@ public abstract class ContentBody {
     /**
      * Materializes this logical body into immutable prepared parts so the writer can determine wire
      * framing such as {@code Content-Length} versus chunked transfer coding.
+     * <p>A successful result transfers one owned reference per buffer entry to its consumer. The
+     * consumer must release those references after copying/discarding the data, or transfer them to
+     * the outbound content objects. A caller keeping a buffer beyond that lifetime must retain its
+     * own reference.</p>
      */
     public final PreparedBody prepare() throws IOException {
         return this.doPrepare();

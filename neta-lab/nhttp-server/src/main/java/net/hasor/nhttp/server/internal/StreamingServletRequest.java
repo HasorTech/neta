@@ -6,19 +6,18 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UnsupportedEncodingException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.SocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-
-import net.hasor.cobble.logging.Logger;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufInputStream;
@@ -29,6 +28,7 @@ import net.hasor.neta.codec.http.cookie.Cookie;
 import net.hasor.neta.codec.http.cookie.DefaultCookie;
 import net.hasor.neta.codec.http.multipart.FileUpload;
 import net.hasor.neta.codec.http.multipart.MultipartDecoder;
+import net.hasor.neta.codec.http.multipart.MultipartLimits;
 import net.hasor.nhttp.server.*;
 import net.hasor.nhttp.server.connector.BackpressureStrategy;
 
@@ -42,14 +42,12 @@ import net.hasor.nhttp.server.connector.BackpressureStrategy;
  *
  * <h3>Body-drain timeout</h3>
  * <p>Each chunk read attempt uses {@code chunkReadTimeoutMillis} as the per-chunk wait.
- * If a chunk does not arrive in time, reading stops and the accumulated bytes are returned
- * as the partial body.</p>
+ * Incomplete, timed-out or interrupted reads fail; partial bytes are never published as a
+ * complete body. The failure is retained for subsequent body-dependent accessors.</p>
  *
  * @author 赵永春 (zyc@hasor.net)
  */
 public class StreamingServletRequest implements ServletRequest {
-    private static final Logger logger = Logger.getLogger(StreamingServletRequest.class);
-
     public static StreamingServletRequest fromFullHttpRequest(FullHttpRequest httpRequest, NetChannel channel, boolean secure, SessionManager sessionManager) {
         return fromFullHttpRequest(httpRequest, channel, secure, sessionManager, 30_000L);
     }
@@ -68,27 +66,37 @@ public class StreamingServletRequest implements ServletRequest {
     private final boolean             secure;
     private final SessionManager      sessionManager;
     private final long                chunkReadTimeoutMillis;
+    private final MultipartLimits     multipartLimits;
     private final Map<String, Object> attributes = new LinkedHashMap<>();
 
     // Lazily parsed / computed fields
     private String                    cachedPath;
     private String                    cachedQueryString;
-    private boolean                   pathParsed      = false;
+    private String                    targetAuthority;
+    private String                    targetScheme;
+    private boolean                   pathParsed                       = false;
     private Map<String, List<String>> parameterMap;
     private List<Cookie>              cookies;
     private HttpSession               session;
     private ByteBuf                   body;           // null until drained
-    private boolean                   bodyDrained     = false;
+    private boolean                   bodyDrained                      = false;
+    private RuntimeException          bodyFailure;
     private List<FileUpload>          fileUploads;
-    private boolean                   multipartParsed = false;
+    private boolean                   multipartParsed                  = false;
     private boolean                   rawBodyUnavailableAfterMultipart = false;
-    private boolean                   released        = false;
+    private boolean                   released                         = false;
 
     // Async processing support
-    private Supplier<InternalAsyncContext> asyncContextSupplier; // injected by container before dispatch
-    private InternalAsyncContext           asyncContext;          // non-null after startAsync()
-    private DispatcherType                 dispatcherType = DispatcherType.NORMAL;
-    private String                         asyncDispatchPath;     // non-null during async dispatch
+    private          Supplier<InternalAsyncContext> asyncContextSupplier; // injected by container before dispatch
+    private          InternalAsyncContext           asyncContext;          // non-null after startAsync()
+    private volatile boolean                        asyncStarted;
+    private          DispatcherType                 dispatcherType = DispatcherType.NORMAL;
+    private          String                         asyncDispatchPath;     // non-null during async dispatch
+
+    /** Adapts an admitted server request using the limits of its running connector. */
+    public StreamingServletRequest(RequestContext request, SessionManager sessionManager, ServerConfig config) {
+        this(request.httpRequest, request.httpHeaders, request.bodyChannel, request.channel, request.secure, sessionManager, config.getRequestTimeoutMillis(), config.getMultipartLimits());
+    }
 
     /**
      * @param requestLine           HTTP request line (method / URI / version)
@@ -100,6 +108,11 @@ public class StreamingServletRequest implements ServletRequest {
      * @param chunkReadTimeoutMillis maximum wait per body chunk (ms); 0 = use 30 s default
      */
     public StreamingServletRequest(HttpRequest requestLine, HttpHeaders requestHeaders, InternalBodyChannel bodyChannel, NetChannel channel, boolean secure, SessionManager sessionManager, long chunkReadTimeoutMillis) {
+        this(requestLine, requestHeaders, bodyChannel, channel, secure, sessionManager, chunkReadTimeoutMillis, MultipartLimits.DEFAULT);
+    }
+
+    /** Creates a request adapter with explicit multipart resource budgets. */
+    public StreamingServletRequest(HttpRequest requestLine, HttpHeaders requestHeaders, InternalBodyChannel bodyChannel, NetChannel channel, boolean secure, SessionManager sessionManager, long chunkReadTimeoutMillis, MultipartLimits multipartLimits) {
         this.requestLine = Objects.requireNonNull(requestLine);
         this.requestHeaders = Objects.requireNonNull(requestHeaders);
         this.bodyChannel = Objects.requireNonNull(bodyChannel);
@@ -107,6 +120,7 @@ public class StreamingServletRequest implements ServletRequest {
         this.secure = secure;
         this.sessionManager = sessionManager;
         this.chunkReadTimeoutMillis = (chunkReadTimeoutMillis > 0) ? chunkReadTimeoutMillis : 30_000L;
+        this.multipartLimits = Objects.requireNonNull(multipartLimits, "multipartLimits");
     }
 
     // =========================================================================
@@ -129,6 +143,7 @@ public class StreamingServletRequest implements ServletRequest {
         if (this.asyncDispatchPath != null) {
             return this.asyncDispatchPath;
         }
+
         parsePath();
         return this.cachedPath;
     }
@@ -143,16 +158,58 @@ public class StreamingServletRequest implements ServletRequest {
         if (this.pathParsed) {
             return;
         }
-        this.pathParsed = true;
+
         String uri = this.requestLine.uri();
-        int idx = uri.indexOf('?');
+        this.targetAuthority = null;
+        this.targetScheme = this.requestLine.scheme();
+        if (this.targetScheme != null) {
+            this.targetScheme = StringUtils.lowerCase(this.targetScheme, Locale.ROOT);
+        }
+        boolean http2 = this.requestLine.protocolVersion().majorVersion() == 2;
+        if (HttpMethod.CONNECT.equals(this.requestLine.method()) && (!http2 || !this.requestHeaders.containsHeader(HttpHeaderNames.PSEUDO_PROTOCOL))) {
+            this.targetAuthority = uri;
+            this.cachedPath = "";
+            this.cachedQueryString = null;
+            this.pathParsed = true;
+            return;
+        }
+
+        int pathStart = 0;
+        if (!http2 && !uri.startsWith("/") && !StringUtils.equals(uri, "*")) {
+            int schemeEnd = uri.indexOf(':');
+            if (schemeEnd <= 0) {
+                throw new HttpBadRequestException("invalid absolute request target");
+            }
+
+            this.targetScheme = StringUtils.lowerCase(uri.substring(0, schemeEnd), Locale.ROOT);
+            this.targetAuthority = "";
+            pathStart = schemeEnd + 1;
+            // The codec already validates syntax, including IPvFuture that java.net.URI cannot parse.
+            if (uri.startsWith("//", pathStart)) {
+                int authorityStart = pathStart + 2;
+                pathStart = authorityStart;
+                while (pathStart < uri.length() && uri.charAt(pathStart) != '/' && uri.charAt(pathStart) != '?') {
+                    if (uri.charAt(pathStart) == '@') {
+                        authorityStart = pathStart + 1;
+                    }
+                    pathStart++;
+                }
+                this.targetAuthority = uri.substring(authorityStart, pathStart);
+            }
+        }
+
+        int idx = uri.indexOf('?', pathStart);
         if (idx >= 0) {
-            this.cachedPath = uri.substring(0, idx);
+            this.cachedPath = uri.substring(pathStart, idx);
             this.cachedQueryString = uri.substring(idx + 1);
         } else {
-            this.cachedPath = uri;
+            this.cachedPath = uri.substring(pathStart);
             this.cachedQueryString = null;
         }
+        if (StringUtils.isEmpty(this.cachedPath) && !HttpMethod.OPTIONS.equals(this.requestLine.method()) && (StringUtils.equalsIgnoreCase("http", this.targetScheme) || StringUtils.equalsIgnoreCase("https", this.targetScheme))) {
+            this.cachedPath = "/";
+        }
+        this.pathParsed = true;
     }
 
     @Override
@@ -162,7 +219,8 @@ public class StreamingServletRequest implements ServletRequest {
 
     @Override
     public String getScheme() {
-        return this.secure ? "https" : "http";
+        parsePath();
+        return this.targetScheme != null ? this.targetScheme : this.secure ? "https" : "http";
     }
 
     @Override
@@ -211,7 +269,7 @@ public class StreamingServletRequest implements ServletRequest {
     @Override
     public String getParameter(String name) {
         List<String> values = getParameterValues(name);
-        return (values != null && !values.isEmpty()) ? values.get(0) : null;
+        return (CollectionUtils.isNotEmpty(values)) ? values.get(0) : null;
     }
 
     @Override
@@ -221,33 +279,71 @@ public class StreamingServletRequest implements ServletRequest {
 
     @Override
     public Map<String, List<String>> getParameterMap() {
+        checkBodyFailure();
         if (this.parameterMap == null) {
-            this.parameterMap = new LinkedHashMap<>();
+            Map<String, List<String>> parameters = new LinkedHashMap<>();
             // Query-string parameters
             String qs = getQueryString();
-            if (qs != null && !qs.isEmpty()) {
-                parseParams(qs, this.parameterMap);
+            if (StringUtils.isNotEmpty(qs)) {
+                parseParams(qs, parameters);
             }
+
             // Form body (application/x-www-form-urlencoded)
-            String ct = getContentType();
-            if (ct != null && ct.toLowerCase().contains(HttpHeaderValues.APPLICATION_X_WWW_FORM_URLENCODED)) {
+            if (hasMediaType(HttpHeaderValues.APPLICATION_X_WWW_FORM_URLENCODED)) {
                 ByteBuf buf = getBody();
                 if (buf != null && buf.readableBytes() > 0) {
-                    String formBody = buf.getString(buf.readerIndex(), buf.readableBytes(), StandardCharsets.UTF_8);
-                    parseParams(formBody, this.parameterMap);
+                    String formBody = buf.getString(0, buf.readableBytes(), StandardCharsets.UTF_8);
+                    parseParams(formBody, parameters);
                 }
             }
+
             // Plain text fields from multipart
             if (isMultipart()) {
-                for (FileUpload part : getFileUploads()) {
-                    if (part.filename() == null) {
-                        String value = part.content().getString(part.content().readerIndex(), part.content().readableBytes(), StandardCharsets.UTF_8);
-                        this.parameterMap.computeIfAbsent(part.name(), k -> new ArrayList<>()).add(value);
+                try {
+                    List<FileUpload> parts = getFileUploads();
+                    Charset formCharset = multipartDefaultCharset(parts);
+
+                    for (FileUpload part : parts) {
+                        if (part.filename() == null) {
+                            String type = part.contentType();
+                            String declared = MultipartHeaderParameters.charset(type);
+                            Charset fallback = MultipartHeaderParameters.isPlainText(type) ? formCharset : StandardCharsets.UTF_8;
+                            if (StringUtils.equals("_charset_", part.name())) {
+                                fallback = StandardCharsets.US_ASCII;
+                            }
+                            Charset charset = declared == null ? fallback : multipartCharset(declared);
+                            String value = part.content().getString(0, part.content().readableBytes(), charset);
+                            parameters.computeIfAbsent(part.name(), k -> new ArrayList<>()).add(value);
+                        }
                     }
+                } catch (RuntimeException failure) {
+                    throw failBody(failure);
                 }
             }
+
+            this.parameterMap = parameters;
         }
         return Collections.unmodifiableMap(this.parameterMap);
+    }
+
+    private static Charset multipartDefaultCharset(List<FileUpload> parts) {
+        // The default may follow the fields that use it; inspect the complete part list first.
+        for (FileUpload part : parts) {
+            if (part.filename() == null && StringUtils.equals("_charset_", part.name())) {
+                String declared = MultipartHeaderParameters.charset(part.contentType());
+                Charset labelCharset = declared == null ? StandardCharsets.US_ASCII : multipartCharset(declared);
+                return multipartCharset(part.content().getString(0, part.content().readableBytes(), labelCharset).trim());
+            }
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    private static Charset multipartCharset(String name) {
+        try {
+            return Charset.forName(name);
+        } catch (IllegalArgumentException invalid) {
+            throw new HttpBadRequestException("Unsupported or invalid multipart charset", invalid);
+        }
     }
 
     // =========================================================================
@@ -269,7 +365,7 @@ public class StreamingServletRequest implements ServletRequest {
     @Override
     public Cookie getCookie(String name) {
         for (Cookie c : getCookies()) {
-            if (c.name().equals(name)) {
+            if (StringUtils.equals(c.name(), name)) {
                 return c;
             }
         }
@@ -282,8 +378,45 @@ public class StreamingServletRequest implements ServletRequest {
 
     @Override
     public boolean isMultipart() {
-        String ct = getContentType();
-        return ct != null && ct.toLowerCase().contains(HttpHeaderValues.MULTIPART_FORM_DATA);
+        return hasMediaType(HttpHeaderValues.MULTIPART_FORM_DATA);
+    }
+
+    private boolean hasMediaType(String expected) {
+        return hasMediaType(getContentType(), expected);
+    }
+
+    private static boolean hasMediaType(String contentType, String expected) {
+        if (contentType == null) {
+            return false;
+        }
+
+        // Match only type/subtype; a parameter value can contain another media type.
+        int start = 0;
+        int end = contentType.indexOf(';');
+        if (end < 0) {
+            end = contentType.length();
+        }
+        while (start < end && (contentType.charAt(start) == ' ' || contentType.charAt(start) == '\t')) {
+            start++;
+        }
+        while (end > start && (contentType.charAt(end - 1) == ' ' || contentType.charAt(end - 1) == '\t')) {
+            end--;
+        }
+        if (end - start != expected.length()) {
+            return false;
+        }
+
+        for (int i = 0; i < expected.length(); i++) {
+            char ch = contentType.charAt(start + i);
+            if (ch >= 'A' && ch <= 'Z') {
+                ch += 'a' - 'A';
+            }
+            if (ch != expected.charAt(i)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     @Override
@@ -295,7 +428,7 @@ public class StreamingServletRequest implements ServletRequest {
     @Override
     public FileUpload getFileUpload(String fieldName) {
         for (FileUpload part : getFileUploads()) {
-            if (part.name().equals(fieldName)) {
+            if (StringUtils.equals(part.name(), fieldName)) {
                 return part;
             }
         }
@@ -303,35 +436,37 @@ public class StreamingServletRequest implements ServletRequest {
     }
 
     private void parseMultipart() {
+        checkBodyFailure();
         if (this.multipartParsed) {
             return;
         }
-        this.multipartParsed = true;
         if (!isMultipart()) {
             this.fileUploads = Collections.emptyList();
-            return;
-        }
-        String boundary = MultipartDecoder.extractBoundary(getContentType());
-        if (boundary == null || boundary.isEmpty()) {
-            this.fileUploads = Collections.emptyList();
-            return;
-        }
-        if (this.bodyDrained) {
-            ByteBuf buf = this.body;
-            if (buf == null || buf.readableBytes() == 0) {
-                this.fileUploads = Collections.emptyList();
-                return;
-            }
-            this.fileUploads = MultipartDecoder.decode(buf, boundary);
+            this.multipartParsed = true;
             return;
         }
 
-        this.bodyDrained = true;
-        this.rawBodyUnavailableAfterMultipart = true;
-        this.body = null;
-        this.fileUploads = StreamingMultipartDecoder.decode(this.bodyChannel, boundary, this.chunkReadTimeoutMillis);
-        if (this.fileUploads == null || this.fileUploads.isEmpty()) {
-            this.fileUploads = Collections.emptyList();
+        String boundary = MultipartDecoder.extractBoundary(getContentType());
+        try {
+            if (boundary == null) {
+                throw new HttpBadRequestException("Missing or invalid multipart boundary");
+            }
+
+            if (this.bodyDrained) {
+                ByteBuf buf = this.body;
+                if (buf == null || buf.readableBytes() == 0) {
+                    throw new HttpBadRequestException("Missing multipart opening boundary");
+                } else {
+                    this.fileUploads = StreamingMultipartDecoder.decode(new ByteBufInputStream(buf.slice(0, buf.readableBytes()), true), boundary, this.multipartLimits);
+                }
+            } else {
+                this.fileUploads = StreamingMultipartDecoder.decode(this.bodyChannel, boundary, this.chunkReadTimeoutMillis, this.multipartLimits);
+                this.bodyDrained = true;
+                this.rawBodyUnavailableAfterMultipart = true;
+            }
+            this.multipartParsed = true;
+        } catch (RuntimeException e) {
+            throw failBody(e);
         }
     }
 
@@ -343,15 +478,17 @@ public class StreamingServletRequest implements ServletRequest {
      * Returns the fully-drained request body as a {@link ByteBuf}.
      *
      * <p>On the first call this blocks the worker thread, reading chunks from
-     * {@link InternalBodyChannel} until the body is complete or a per-chunk timeout expires.
-     * The result is cached for subsequent calls. Returns {@code null} / zero-readable-bytes
-     * when there is no body.</p>
+     * {@link InternalBodyChannel} until the terminal content is consumed. Incomplete reads
+     * throw {@link HttpProtocolException}; only a complete body is cached. Returns
+     * {@code null} when a successfully completed body is empty.</p>
      */
     @Override
     public ByteBuf getBody() {
+        checkBodyFailure();
         if (this.rawBodyUnavailableAfterMultipart && this.body == null) {
             throw new IllegalStateException("Raw request body is unavailable after streaming multipart parsing. Call getBody() before multipart accessors if you need the full raw body.");
         }
+
         drainBodyIfNeeded();
         return this.body;
     }
@@ -362,6 +499,7 @@ public class StreamingServletRequest implements ServletRequest {
         if (buf == null || buf.readableBytes() == 0) {
             return new java.io.ByteArrayInputStream(new byte[0]);
         }
+
         return new ByteBufInputStream(buf);
     }
 
@@ -376,7 +514,8 @@ public class StreamingServletRequest implements ServletRequest {
         if (buf == null || buf.readableBytes() == 0) {
             return "";
         }
-        return buf.getString(buf.readerIndex(), buf.readableBytes(), Charset.forName(charset));
+
+        return buf.getString(0, buf.readableBytes(), Charset.forName(charset));
     }
 
     /**
@@ -385,50 +524,77 @@ public class StreamingServletRequest implements ServletRequest {
      * still read through the stream before completing the request.
      */
     public void discardUnreadBody() {
+        checkBodyFailure();
         if (this.bodyDrained) {
             return;
         }
-        this.bodyDrained = true;
 
-        try {
-            while (!this.bodyChannel.isComplete()) {
-                HttpContent chunk = this.bodyChannel.read(this.chunkReadTimeoutMillis, TimeUnit.MILLISECONDS);
-                if (chunk == null) {
-                    break;
-                }
-                chunk.release();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            logger.warn("Body discard interrupted for channel " + this.channel.getChannelId());
+        try (BodyChannelInputStream in = new BodyChannelInputStream(this.bodyChannel, this.chunkReadTimeoutMillis)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        } catch (IOException e) {
+            throw failBody(new UncheckedIOException(e));
+        } catch (RuntimeException e) {
+            throw failBody(e);
         }
+        this.bodyDrained = true;
         this.body = null;
     }
 
     /**
      * Releases cached request resources and closes the underlying body channel.
-     * Safe to call multiple times.
+     * All owned resources are attempted even if cleanup fails; the first failure is rethrown
+     * with later failures suppressed. Safe to call multiple times, including after failure.
      */
     public void release() {
         if (this.released) {
             return;
         }
+
         this.released = true;
 
-        this.bodyChannel.close();
-
-        if (this.fileUploads != null) {
-            for (FileUpload fileUpload : this.fileUploads) {
-                if (fileUpload != null) {
-                    fileUpload.release();
-                }
-            }
-            this.fileUploads = Collections.emptyList();
+        Throwable failure = null;
+        try {
+            this.bodyChannel.close();
+        } catch (RuntimeException | Error thrown) {
+            failure = thrown;
         }
 
-        if (this.body != null) {
-            this.body.release();
-            this.body = null;
+        List<FileUpload> uploads = this.fileUploads;
+        this.fileUploads = Collections.emptyList();
+        if (uploads != null) {
+            for (FileUpload fileUpload : uploads) {
+                if (fileUpload != null) {
+                    try {
+                        fileUpload.release();
+                    } catch (RuntimeException | Error thrown) {
+                        if (failure == null) {
+                            failure = thrown;
+                        } else if (failure != thrown) {
+                            failure.addSuppressed(thrown);
+                        }
+                    }
+                }
+            }
+        }
+
+        ByteBuf cachedBody = this.body;
+        this.body = null;
+        if (cachedBody != null) {
+            try {
+                cachedBody.release();
+            } catch (RuntimeException | Error thrown) {
+                if (failure == null) {
+                    failure = thrown;
+                } else if (failure != thrown) {
+                    failure.addSuppressed(thrown);
+                }
+            }
+        }
+        if (failure instanceof Error) {
+            throw (Error) failure;
+        }
+        if (failure != null) {
+            throw (RuntimeException) failure;
         }
     }
 
@@ -437,44 +603,54 @@ public class StreamingServletRequest implements ServletRequest {
      * Blocking; must be called from the worker thread.
      */
     private void drainBodyIfNeeded() {
+        checkBodyFailure();
         if (this.bodyDrained) {
             return;
         }
-        this.bodyDrained = true;
 
         ByteBuf bodyBuffer = ByteBufAllocator.DEFAULT.swapFile();
         ByteBufOutputStream out = new ByteBufOutputStream(bodyBuffer);
+        boolean published = false;
+
         try {
-            while (!this.bodyChannel.isComplete()) {
-                HttpContent chunk = this.bodyChannel.read(this.chunkReadTimeoutMillis, TimeUnit.MILLISECONDS);
-                if (chunk == null) {
-                    break; // timeout or channel closed
-                }
-                try {
-                    ByteBuf content = chunk.content();
-                    if (content != null && content.readableBytes() > 0) {
-                        byte[] bytes = new byte[content.readableBytes()];
-                        content.readBytes(bytes, 0, bytes.length);
-                        out.write(bytes);
-                    }
-                } catch (IOException e) {
-                    logger.warn("Error writing body chunk", e);
-                    break;
-                } finally {
-                    chunk.release();
-                }
+            try (BodyChannelInputStream in = new BodyChannelInputStream(this.bodyChannel, this.chunkReadTimeoutMillis)) {
+                in.transferTo(out);
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            logger.warn("Body drain interrupted for channel " + this.channel.getChannelId());
+            if (out.writtenBytes() > 0) {
+                bodyBuffer.markWriter();
+                this.body = bodyBuffer;
+                published = true;
+            }
+            this.bodyDrained = true;
+        } catch (IOException e) {
+            throw failBody(new UncheckedIOException(e));
+        } catch (RuntimeException e) {
+            throw failBody(e);
+        } finally {
+            if (!published) {
+                bodyBuffer.release();
+            }
         }
-        if (out.writtenBytes() > 0) {
-            out.buffer().markWriter();
-            this.body = out.buffer();
-        } else {
-            bodyBuffer.free();
-            this.body = null;
+    }
+
+    private void checkBodyFailure() {
+        if (this.bodyFailure != null) {
+            throw this.bodyFailure;
         }
+    }
+
+    private RuntimeException failBody(RuntimeException failure) {
+        if (this.bodyFailure == null) {
+            this.bodyFailure = failure;
+        }
+        try {
+            this.bodyChannel.close();
+        } catch (RuntimeException | Error cleanup) {
+            if (cleanup != this.bodyFailure) {
+                this.bodyFailure.addSuppressed(cleanup);
+            }
+        }
+        return this.bodyFailure;
     }
 
     // =========================================================================
@@ -486,6 +662,7 @@ public class StreamingServletRequest implements ServletRequest {
         if (this.session != null && this.session.isValid()) {
             return this.session;
         }
+
         Cookie sessionCookie = getCookie("NSESSIONID");
         if (sessionCookie != null) {
             this.session = this.sessionManager.getSession(sessionCookie.value());
@@ -520,27 +697,61 @@ public class StreamingServletRequest implements ServletRequest {
 
     @Override
     public String getHost() {
-        String host = this.requestHeaders.getString(HttpHeaderNames.HOST);
-        if (host == null) {
+        String authority = effectiveAuthority();
+        if (StringUtils.isEmpty(authority)) {
             return null;
         }
-        int colon = host.indexOf(':');
-        return (colon >= 0) ? host.substring(0, colon) : host;
+
+        return authority.substring(0, hostEnd(authority));
     }
 
     @Override
     public int getPort() {
-        String host = this.requestHeaders.getString(HttpHeaderNames.HOST);
-        if (host != null) {
-            int colon = host.indexOf(':');
-            if (colon >= 0) {
+        String authority = effectiveAuthority();
+        if (StringUtils.isNotEmpty(authority)) {
+            int end = hostEnd(authority);
+            if (end + 1 < authority.length()) {
                 try {
-                    return Integer.parseInt(host.substring(colon + 1));
-                } catch (NumberFormatException ignore) {
+                    return Integer.parseInt(authority, end + 1, authority.length(), 10);
+                } catch (NumberFormatException failure) {
+                    throw new HttpBadRequestException("effective request port exceeds the supported integer range", failure);
                 }
             }
         }
-        return this.secure ? 443 : 80;
+        String scheme = getScheme();
+        return StringUtils.equalsIgnoreCase("https", scheme) ? 443 : StringUtils.equalsIgnoreCase("http", scheme) ? 80 : -1;
+    }
+
+    private String effectiveAuthority() {
+        parsePath();
+        String authority = this.targetAuthority != null ? this.targetAuthority : this.requestHeaders.getString(HttpHeaderNames.HOST);
+        if (authority == null) {
+            return null;
+        }
+
+        authority = authority.trim();
+        if (this.requestLine.protocolVersion().majorVersion() == 2) {
+            // HTTP/2 maps the complete authority, including non-HTTP userinfo, into Host.
+            int userEnd = authority.indexOf('@');
+            if (userEnd >= 0) {
+                authority = authority.substring(userEnd + 1);
+            }
+        }
+        return authority;
+    }
+
+    private static int hostEnd(String authority) {
+        if (authority.charAt(0) == '[') {
+            int end = authority.indexOf(']');
+            if (end < 0) {
+                throw new HttpBadRequestException("unterminated authority IP literal");
+            }
+
+            return end + 1;
+        }
+
+        int end = authority.indexOf(':');
+        return end < 0 ? authority.length() : end;
     }
 
     // =========================================================================
@@ -576,12 +787,18 @@ public class StreamingServletRequest implements ServletRequest {
     }
 
     /**
-     * Clears the current async context so that {@link #isAsyncStarted()} returns {@code false}.
-     * Called by the container before re-dispatching an async request; if the re-dispatch
-     * servlet calls {@link #startAsync()} again a fresh context is created via the supplier.
+     * Enters a redispatch while retaining the request's single async lifecycle owner.
      */
     public void resetAsyncState() {
-        this.asyncContext = null;
+        this.asyncContext.enterDispatch();
+        this.asyncStarted = false;
+    }
+
+    /** Ends the container callback before arming its async timeout or delivering completion. */
+    public void onContainerReturn() {
+        if (this.asyncContext != null) {
+            this.asyncContext.onContainerReturn();
+        }
     }
 
     /**
@@ -606,18 +823,28 @@ public class StreamingServletRequest implements ServletRequest {
         if (this.asyncContextSupplier == null) {
             throw new UnsupportedOperationException("Async processing is not supported in this context.");
         }
+        if (this.asyncStarted) {
+            throw new IllegalStateException("Async processing was already started during this dispatch");
+        }
+
         if (this.asyncContext == null) {
             this.asyncContext = this.asyncContextSupplier.get();
+            this.asyncStarted = true;
         } else {
-            // Re-entry: notify existing listeners then return the same context
-            this.asyncContext.fireOnStartAsync();
+            this.asyncStarted = true;
+            try {
+                this.asyncContext.fireOnStartAsync();
+            } catch (RuntimeException | Error failure) {
+                this.asyncStarted = false;
+                throw failure;
+            }
         }
         return this.asyncContext;
     }
 
     @Override
     public boolean isAsyncStarted() {
-        return this.asyncContext != null;
+        return this.asyncStarted && this.asyncContext.isAsyncStarted();
     }
 
     @Override
@@ -653,29 +880,25 @@ public class StreamingServletRequest implements ServletRequest {
 
     private static void parseParams(String query, Map<String, List<String>> out) {
         for (String pair : query.split("&")) {
-            if (pair.isEmpty()) {
+            if (StringUtils.isEmpty(pair)) {
                 continue;
             }
+
             int eq = pair.indexOf('=');
             String key, value;
-            try {
-                if (eq >= 0) {
-                    key = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
-                    value = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
-                } else {
-                    key = URLDecoder.decode(pair, "UTF-8");
-                    value = "";
-                }
-            } catch (UnsupportedEncodingException e) {
-                key = pair.substring(0, eq >= 0 ? eq : pair.length());
-                value = (eq >= 0) ? pair.substring(eq + 1) : "";
+            if (eq >= 0) {
+                key = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                value = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            } else {
+                key = URLDecoder.decode(pair, StandardCharsets.UTF_8);
+                value = "";
             }
             out.computeIfAbsent(key, k -> new ArrayList<>()).add(value);
         }
     }
 
     private static void parseCookieHeader(String headerValue, List<Cookie> out) {
-        if (headerValue == null || headerValue.isEmpty()) {
+        if (StringUtils.isEmpty(headerValue)) {
             return;
         }
         for (String part : headerValue.split(";")) {

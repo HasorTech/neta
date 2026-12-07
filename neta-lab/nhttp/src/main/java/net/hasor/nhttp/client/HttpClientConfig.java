@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client;
-
 import net.hasor.neta.codec.http.websocket.WebSocketVersion;
 import net.hasor.neta.codec.ssl.SslConfig;
 

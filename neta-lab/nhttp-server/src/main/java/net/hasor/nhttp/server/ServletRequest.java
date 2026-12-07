@@ -43,7 +43,7 @@ public interface ServletRequest {
     /** Returns the HTTP protocol version string (e.g., "HTTP/1.1") */
     String getProtocol();
 
-    /** Returns the scheme ("http" or "https") */
+    /** Returns the effective target URI scheme; an absolute target takes precedence over the connection scheme. */
     String getScheme();
 
     /** Returns true if the request was made over HTTPS */
@@ -129,10 +129,10 @@ public interface ServletRequest {
     /** Returns the local address the server is listening on */
     SocketAddress getLocalAddress();
 
-    /** Returns the Host header value */
+    /** Returns the effective target host without its port, retaining IP-literal brackets, or null if no authority is present. */
     String getHost();
 
-    /** Returns the port from the Host header, or the default port */
+    /** Returns the effective target port, its scheme's default, or -1 if no default is defined. */
     int getPort();
 
     // --- Attributes (request-scoped storage) ---

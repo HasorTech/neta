@@ -6,15 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.http;
-
-import static org.junit.Assert.assertEquals;
-
 import java.io.IOException;
-
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
 import net.hasor.nhttp.client.ClientTestSupport;
 import net.hasor.nhttp.client.HttpClient;
 import net.hasor.nhttp.client.Response;
@@ -23,6 +15,10 @@ import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.NetaHttpServer;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Integration tests for the new HttpClient public API.
@@ -32,13 +28,13 @@ public class HttpClientBasicTest extends ClientTestSupport {
     private HttpClient     client;
     private int            port;
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         this.port = findFreePort();
         this.server = new NetaHttpServer();
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         if (this.client != null) {
             this.client.close();

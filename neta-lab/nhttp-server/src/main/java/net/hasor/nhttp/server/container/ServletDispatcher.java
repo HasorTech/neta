@@ -6,15 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.container;
-
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.nhttp.server.*;
 
 /**
@@ -43,8 +39,8 @@ public class ServletDispatcher {
     // Guarded by 'lock'
     private final List<ServletMapping>          servletMappings   = new ArrayList<>();
     private final List<FilterMapping>           filterMappings    = new ArrayList<>();
-    private final Map<String, WebSocketMapping> webSocketMappings = new LinkedHashMap<>();
-    private HttpServlet                         defaultServlet;
+    private final Map<String, WebSocketHandler> webSocketMappings = new LinkedHashMap<>();
+    private       HttpServlet                   defaultServlet;
 
     // -------------------------------------------------------------------------
     // Registration (write-locked)
@@ -74,7 +70,7 @@ public class ServletDispatcher {
     public void addWebSocket(String path, WebSocketHandler handler) {
         this.lock.writeLock().lock();
         try {
-            this.webSocketMappings.put(normalizePath(path), new WebSocketMapping(path, handler));
+            this.webSocketMappings.put(normalizePath(path), handler);
         } finally {
             this.lock.writeLock().unlock();
         }
@@ -101,8 +97,7 @@ public class ServletDispatcher {
     public WebSocketHandler findWebSocketHandler(String path) {
         this.lock.readLock().lock();
         try {
-            WebSocketMapping mapping = this.webSocketMappings.get(normalizePath(path));
-            return mapping != null ? mapping.handler : null;
+            return this.webSocketMappings.get(normalizePath(path));
         } finally {
             this.lock.readLock().unlock();
         }
@@ -214,9 +209,11 @@ public class ServletDispatcher {
                 return mapping.servlet;
             }
         }
+
         // 2. Longest path-prefix match
         HttpServlet bestMatch = null;
         int bestLength = -1;
+
         for (ServletMapping mapping : this.servletMappings) {
             int len = matchPathPrefixLength(mapping.pattern, path);
             if (len > bestLength) {
@@ -227,12 +224,14 @@ public class ServletDispatcher {
         if (bestMatch != null) {
             return bestMatch;
         }
+
         // 3. Extension match
         for (ServletMapping mapping : this.servletMappings) {
             if (matchExtension(mapping.pattern, path)) {
                 return mapping.servlet;
             }
         }
+
         return null;
     }
 
@@ -243,18 +242,20 @@ public class ServletDispatcher {
                 result.add(mapping.filter);
             }
         }
+
         return result;
     }
 
     private static FilterChain buildFilterChain(List<Filter> filters, HttpServlet servlet) {
-        // Build the chain tail: call the servlet
-        FilterChain tail = (req, resp) -> servlet.service(req, resp);
-        // Wrap filters around the tail in reverse order so the first filter runs first
+        FilterChain tail = servlet::service;
+
+        // The first registered filter wraps all later filters.
         for (int i = filters.size() - 1; i >= 0; i--) {
             Filter filter = filters.get(i);
             FilterChain next = tail;
             tail = (req, resp) -> filter.doFilter(req, resp, next);
         }
+
         return tail;
     }
 
@@ -267,7 +268,7 @@ public class ServletDispatcher {
     }
 
     private static boolean matchExact(String pattern, String path) {
-        return pattern.equals(path);
+        return StringUtils.equals(pattern, path);
     }
 
     /**
@@ -278,10 +279,12 @@ public class ServletDispatcher {
         if (!pattern.endsWith("/*")) {
             return -1;
         }
+
         String prefix = pattern.substring(0, pattern.length() - 2);
-        if (path.equals(prefix) || path.startsWith(prefix + "/")) {
+        if (StringUtils.equals(path, prefix) || path.startsWith(prefix + "/")) {
             return prefix.length();
         }
+
         return -1;
     }
 
@@ -290,48 +293,45 @@ public class ServletDispatcher {
         if (!pattern.startsWith("*.")) {
             return false;
         }
+
         String extension = pattern.substring(1); // ".html"
         return path.endsWith(extension);
     }
 
     private static String normalizePath(String path) {
-        if (path == null || path.isEmpty()) {
+        if (StringUtils.isEmpty(path)) {
             return "/";
         }
         return path.startsWith("/") ? path : "/" + path;
     }
 
     // -------------------------------------------------------------------------
-    // Inner mapping records
+    // Servlet and filter mappings
     // -------------------------------------------------------------------------
 
-    private static final class ServletMapping {
-        final String      pattern;
-        final HttpServlet servlet;
+    private record ServletMapping(String pattern, HttpServlet servlet) {
 
-        ServletMapping(String pattern, HttpServlet servlet) {
-            this.pattern = pattern;
-            this.servlet = servlet;
+        @Override
+            public boolean equals(Object obj) {
+                return obj instanceof ServletMapping other && Objects.equals(this.pattern, other.pattern) && Objects.equals(this.servlet, other.servlet);
+            }
+
+        @Override
+            public String toString() {
+                return "ServletMapping[pattern=" + this.pattern + ", servlet=" + this.servlet + "]";
+            }
         }
-    }
 
-    private static final class FilterMapping {
-        final String pattern;
-        final Filter filter;
+    private record FilterMapping(String pattern, Filter filter) {
 
-        FilterMapping(String pattern, Filter filter) {
-            this.pattern = pattern;
-            this.filter = filter;
+        @Override
+            public boolean equals(Object obj) {
+                return obj instanceof FilterMapping other && Objects.equals(this.pattern, other.pattern) && Objects.equals(this.filter, other.filter);
+            }
+
+        @Override
+            public String toString() {
+                return "FilterMapping[pattern=" + this.pattern + ", filter=" + this.filter + "]";
+            }
         }
-    }
-
-    private static final class WebSocketMapping {
-        final String           path;
-        final WebSocketHandler handler;
-
-        WebSocketMapping(String path, WebSocketHandler handler) {
-            this.path = path;
-            this.handler = handler;
-        }
-    }
 }

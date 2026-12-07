@@ -6,11 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /**
@@ -40,8 +40,15 @@ public final class StreamBody extends ContentBody {
 
     @Override
     protected PreparedBody doPrepare() throws IOException {
-        try (InputStream inputStream = this.streamSource.openStream()) {
-            return PreparedBody.ofStreamParts(ContentBodySupport.readStreamParts(inputStream, this.chunkSize), this.defaultContentType, this.contentLength);
+        List<ByteBuf> parts = Collections.emptyList();
+        try {
+            try (InputStream inputStream = this.streamSource.openStream()) {
+                parts = ContentBodySupport.readStreamParts(inputStream, this.chunkSize);
+            }
+            return PreparedBody.ofStreamParts(parts, this.defaultContentType, this.contentLength);
+        } catch (IOException | RuntimeException | Error e) {
+            ContentBodySupport.releaseOnFailure(parts, e);
+            throw e;
         }
     }
 

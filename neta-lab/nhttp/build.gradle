@@ -8,6 +8,8 @@ dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
 
     testImplementation project(':nhttp-server')
-    testImplementation "junit:junit:${property('lib.junit')}"
     testImplementation "com.squareup.okhttp3:okhttp:${property('lib.okhttp')}"
+    testImplementation "org.eclipse.jetty:jetty-server:${property('lib.jetty')}"
+    testImplementation "org.eclipse.jetty.http2:http2-server:${property('lib.jetty')}"
+    testImplementation "org.eclipse.jetty:jetty-alpn-java-server:${property('lib.jetty')}"
 }

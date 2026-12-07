@@ -16,13 +16,13 @@ import net.hasor.nhttp.server.HttpSession;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class DefaultHttpSession implements HttpSession {
-    private final String              id;
-    private final long                creationTime;
-    private final Map<String, Object> attributes = new ConcurrentHashMap<>();
-    private volatile long             lastAccessedTime;
-    private volatile int              maxInactiveInterval;
-    private volatile boolean          valid      = true;
-    private volatile boolean          isNew      = true;
+    private final    String              id;
+    private final    long                creationTime;
+    private final    Map<String, Object> attributes = new ConcurrentHashMap<>();
+    private volatile long                lastAccessedTime;
+    private volatile int                 maxInactiveInterval;
+    private volatile boolean             valid      = true;
+    private volatile boolean             isNew      = true;
 
     public DefaultHttpSession(String id, int maxInactiveInterval) {
         this.id = id;
@@ -101,7 +101,7 @@ public class DefaultHttpSession implements HttpSession {
         if (!this.valid) {
             return false;
         }
-        // check timeout
+
         if (this.maxInactiveInterval > 0) {
             long elapsed = System.currentTimeMillis() - this.lastAccessedTime;
             if (elapsed > (long) this.maxInactiveInterval * 1000) {

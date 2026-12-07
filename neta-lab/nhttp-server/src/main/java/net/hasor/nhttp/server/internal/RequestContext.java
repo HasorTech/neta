@@ -6,7 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
+import java.util.function.Consumer;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.codec.http.HttpHeaders;
@@ -19,9 +19,9 @@ import net.hasor.nhttp.server.connector.ResponseSink;
  *
  * <h3>Threading model</h3>
  * <p>Instances are created on the <b>IO thread</b> inside {@code HttpRequestHandler} and then
- * handed to {@link RequestManager}, which submits them to the worker pool. All fields are
- * effectively final after construction — no further mutation by the IO thread occurs once
- * {@link RequestManager#tryDispatch} has been called.
+ * handed to {@link RequestManager}, which submits them to the worker pool. Metadata references
+ * are final. Mutable scheduling and cancellation state is guarded by the request manager;
+ * IO-thread cancellation must not release resources still owned by an application callback.
  *
  * <p>Thread-safety for body data transfer is provided by {@link InternalBodyChannel}: the IO
  * thread produces ({@link InternalBodyChannel#offer}), the worker thread consumes
@@ -75,6 +75,24 @@ public class RequestContext {
      * owns those resources and releases them when {@code AsyncContext.complete()} is called.</p>
      */
     public volatile boolean asyncStarted = false;
+
+    // Guarded by RequestManager's dispatch monitor, including asynchronous completion.
+    boolean                    ordered;
+    boolean                    workerStarted;
+    boolean                    workerFinished;
+    boolean                    completionRequested;
+    boolean                    completed;
+    boolean                    rejected;
+    Runnable                   rejectionResponse;
+    boolean                    continueScheduled;
+    Runnable                   continueResponse;
+    Runnable                   pendingAsync;
+    Consumer<Throwable>        pendingAsyncFailure;
+    long                       asyncSequence;
+    RequestManager.TimeoutTask pendingTimeout;
+    InternalAsyncContext       asyncContext;
+    Throwable                  cancellationCause;
+    boolean                    asyncCancellationDelivered;
 
     /**
      * Constructs a new {@code RequestContext}.

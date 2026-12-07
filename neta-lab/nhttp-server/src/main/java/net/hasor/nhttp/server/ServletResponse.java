@@ -61,16 +61,21 @@ public interface ServletResponse {
 
     // --- Body ---
 
-    /** Returns an OutputStream for writing response body */
+    /**
+     * Returns the response body stream. Before streaming starts, writes exceeding the local
+     * buffer limit throw IOException without appending partial bytes or committing headers.
+     * Once streaming is explicitly enabled, full buffers drain through bounded output admission;
+     * explicit flushes also send any remaining partial buffer.
+     */
     OutputStream getOutputStream();
 
-    /** Writes a string to the response body using UTF-8 */
+    /** Writes UTF-8 bytes atomically while buffered, or incrementally through bounded streaming output. */
     void write(String content) throws IOException;
 
-    /** Writes bytes to the response body */
+    /** Writes bytes atomically while buffered; streaming writes may send partial data before an IOException. */
     void write(byte[] content) throws IOException;
 
-    /** Writes a portion of bytes to the response body */
+    /** Writes a validated byte range with the same buffered/streaming behavior as {@link #write(byte[])}. */
     void write(byte[] content, int offset, int length) throws IOException;
 
     // --- Redirect & Error ---

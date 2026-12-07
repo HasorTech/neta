@@ -6,27 +6,24 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import net.hasor.cobble.logging.Logger;
+import java.util.*;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufOutputStream;
-import net.hasor.neta.codec.http.HttpContent;
+import net.hasor.neta.codec.http.HttpBadRequestException;
+import net.hasor.neta.codec.http.HttpContentTooLargeException;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpHeaderValues;
+import net.hasor.neta.codec.http.headers.HttpContentDisposition;
 import net.hasor.neta.codec.http.multipart.DefaultFileUpload;
 import net.hasor.neta.codec.http.multipart.FileUpload;
+import net.hasor.neta.codec.http.multipart.MultipartLimits;
 
 /**
  * Streaming multipart/form-data decoder backed by {@link InternalBodyChannel}.
@@ -36,92 +33,148 @@ import net.hasor.neta.codec.http.multipart.FileUpload;
  * {@link ByteBuf}.</p>
  */
 final class StreamingMultipartDecoder {
-    private static final Logger logger = Logger.getLogger(StreamingMultipartDecoder.class);
-
     private StreamingMultipartDecoder() {
     }
 
-    public static List<FileUpload> decode(InternalBodyChannel bodyChannel, String boundary, long chunkReadTimeoutMillis) {
-        if (bodyChannel == null || boundary == null || boundary.isEmpty()) {
+    static List<FileUpload> decode(InternalBodyChannel bodyChannel, String boundary, long chunkReadTimeoutMillis, MultipartLimits limits) {
+        if (bodyChannel == null || StringUtils.isEmpty(boundary)) {
             return Collections.emptyList();
         }
 
+        return decode(new BodyChannelInputStream(bodyChannel, chunkReadTimeoutMillis), boundary, limits);
+    }
+
+    static List<FileUpload> decode(InputStream input, String boundary, MultipartLimits limits) {
+        Objects.requireNonNull(limits, "limits");
         List<FileUpload> parts = new ArrayList<>(4);
-        try (BodyChannelInputStream in = new BodyChannelInputStream(bodyChannel, chunkReadTimeoutMillis)) {
-            if (!consumeFirstBoundary(in, boundary)) {
-                return Collections.emptyList();
-            }
+        boolean complete = false;
 
-            boolean finished = false;
-            while (!finished) {
-                Map<String, String> headers = readHeaders(in);
-                if (headers == null) {
-                    break;
+        try {
+            try (InputStream in = input) {
+                boolean finished = !consumeFirstBoundary(in, boundary);
+                int partCount = 0;
+
+                while (!finished) {
+                    if (partCount == limits.maxParts()) {
+                        throw new HttpContentTooLargeException("Too many multipart parts", limits.maxParts(), (long) partCount + 1);
+                    }
+
+                    partCount++;
+
+                    Map<String, String> headers = readHeaders(in, limits.maxHeaderBytes());
+                    if (headers == null) {
+                        throw new HttpBadRequestException("Incomplete multipart headers");
+                    }
+
+                    PartContent partContent = readPartContent(in, boundary);
+                    boolean owned = false;
+
+                    try {
+                        FileUpload fileUpload = toFileUpload(headers, partContent.content);
+                        if (fileUpload != null) {
+                            parts.add(fileUpload);
+                            owned = true;
+                        }
+                    } finally {
+                        if (!owned && partContent.content != null) {
+                            partContent.content.release();
+                        }
+                    }
+                    finished = partContent.lastPart;
                 }
 
-                PartContent partContent = readPartContent(in, boundary);
-                FileUpload fileUpload = toFileUpload(headers, partContent.content);
-                if (fileUpload != null) {
-                    parts.add(fileUpload);
-                } else if (partContent.content != null && partContent.content != ByteBuf.EMPTY) {
-                    partContent.content.release();
-                }
-                finished = partContent.lastPart;
+                // A MIME closing boundary does not terminate the surrounding HTTP message.
+                in.transferTo(OutputStream.nullOutputStream());
             }
+            List<FileUpload> result = Collections.unmodifiableList(parts);
+            complete = true;
+            return result;
         } catch (IOException e) {
-            for (FileUpload part : parts) {
-                if (part != null) {
+            throw new HttpBadRequestException("Unable to read multipart body", e);
+        } finally {
+            if (!complete) {
+                for (FileUpload part : parts) {
                     part.release();
                 }
             }
-            logger.warn("Failed to decode multipart body in streaming mode", e);
-            return Collections.emptyList();
         }
-
-        return Collections.unmodifiableList(parts);
     }
 
     private static boolean consumeFirstBoundary(InputStream in, String boundary) throws IOException {
         String expected = "--" + boundary;
-        String expectedLast = expected + "--";
-        String line;
-        while ((line = readLine(in)) != null) {
-            if (expected.equals(line)) {
-                return true;
-            }
-            if (expectedLast.equals(line)) {
-                return false;
+        int matched = 0;
+        int value;
+        // Preamble text is discarded, never accumulated as a potentially unbounded line.
+        while ((value = in.read()) >= 0) {
+            if (value == '\r') {
+                if (in.read() != '\n') {
+                    throw new HttpBadRequestException("Invalid multipart line ending");
+                }
+                matched = 0;
+            } else if (value == '\n') {
+                matched = 0;
+            } else if (matched >= 0 && value == expected.charAt(matched)) {
+                if (++matched == expected.length()) {
+                    return !readBoundaryEnd(in);
+                }
+            } else {
+                matched = -1;
             }
         }
-        return false;
+        throw new HttpBadRequestException("Missing multipart opening boundary");
     }
 
-    private static Map<String, String> readHeaders(InputStream in) throws IOException {
+    private static Map<String, String> readHeaders(InputStream in, int maxHeaderBytes) throws IOException {
         Map<String, String> headers = new LinkedHashMap<>(4, 1.0f);
-        String line;
-        while ((line = readLine(in)) != null) {
-            if (line.isEmpty()) {
+        String key = null;
+        String value = null;
+        StringBuilder folded = null;
+        ByteArrayOutputStream lineBytes = new ByteArrayOutputStream(Math.min(128, maxHeaderBytes));
+        int consumed = 0;
+
+        while ((consumed = readHeaderLine(in, lineBytes, consumed, maxHeaderBytes)) >= 0) {
+            String line = lineBytes.toString(StandardCharsets.UTF_8);
+            if (StringUtils.isNotEmpty(line) && (line.charAt(0) == ' ' || line.charAt(0) == '\t')) {
+                if (key == null) {
+                    throw new HttpBadRequestException("Multipart header continuation without a field");
+                }
+
+                if (folded == null) {
+                    folded = new StringBuilder(value);
+                }
+                folded.append(line);
+                continue;
+            }
+
+            if (key != null) {
+                headers.put(key, (folded == null ? value : folded.toString()).trim());
+                key = null;
+                folded = null;
+            }
+            if (StringUtils.isEmpty(line)) {
                 return headers;
             }
+
             int colon = line.indexOf(':');
             if (colon <= 0) {
                 continue;
             }
-            String key = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-            String value = line.substring(colon + 1).trim();
-            headers.put(key, value);
+
+            key = StringUtils.lowerCase(line.substring(0, colon).trim(), Locale.ROOT);
+            value = line.substring(colon + 1);
         }
 
-        return headers.isEmpty() ? null : headers;
+        return null;
     }
 
     private static FileUpload toFileUpload(Map<String, String> headers, ByteBuf content) {
         String disposition = headers.get(HttpHeaderNames.CONTENT_DISPOSITION);
-        String fieldName = extractParam(disposition, HttpHeaderValues.NAME);
+        String fieldName = HttpContentDisposition.parameter(disposition, HttpHeaderValues.NAME);
         if (fieldName == null) {
             return null;
         }
-        String filename = extractParam(disposition, HttpHeaderValues.FILENAME);
+
+        String filename = HttpContentDisposition.parameter(disposition, HttpHeaderValues.FILENAME);
         String contentType = headers.get(HttpHeaderNames.CONTENT_TYPE);
         return new DefaultFileUpload(fieldName, filename, contentType, content, headers);
     }
@@ -135,97 +188,64 @@ final class StreamingMultipartDecoder {
         ByteQueue pending = new ByteQueue(delimiter.length);
         int matched = 0;
 
-        while (true) {
-            int nextByte = in.read();
-            if (nextByte < 0) {
-                flushPending(out, pending);
-                return finalizePart(contentBuffer, out, true);
-            }
-
-            byte value = (byte) nextByte;
-            pending.addLast(value);
-            matched = advanceKmp(delimiter, lps, matched, value);
-
-            while (pending.size() > matched) {
-                out.write(pending.removeFirst() & 0xFF);
-            }
-
-            if (matched == delimiter.length) {
-                pending.clear();
-                int suffix = in.read();
-                if (suffix == '-') {
-                    int suffix2 = in.read();
-                    if (suffix2 == '-') {
-                        consumeLineEnding(in);
-                        return finalizePart(contentBuffer, out, true);
-                    }
-                    if (suffix2 >= 0) {
-                        out.write('-');
-                        out.write(suffix2);
-                    } else {
-                        out.write('-');
-                    }
-                    matched = 0;
-                    continue;
-                }
-                if (suffix == '\r') {
-                    int suffix2 = in.read();
-                    if (suffix2 != '\n' && suffix2 >= 0) {
-                        out.write('\r');
-                        out.write(suffix2);
-                        matched = 0;
-                        continue;
-                    }
-                    return finalizePart(contentBuffer, out, false);
-                }
-                if (suffix == '\n' || suffix < 0) {
-                    return finalizePart(contentBuffer, out, suffix < 0);
+        try {
+            while (true) {
+                int nextByte = in.read();
+                if (nextByte < 0) {
+                    throw new HttpBadRequestException("Missing multipart closing boundary");
                 }
 
-                writeBytes(out, delimiter);
-                out.write(suffix);
-                matched = 0;
+                byte value = (byte) nextByte;
+                pending.addLast(value);
+                matched = advanceKmp(delimiter, lps, matched, value);
+
+                // Only the suffix that still matches the delimiter needs to stay buffered.
+                while (pending.size() > matched) {
+                    out.write(pending.removeFirst() & 0xFF);
+                }
+
+                if (matched == delimiter.length) {
+                    pending.clear();
+                    return finalizePart(contentBuffer, readBoundaryEnd(in));
+                }
             }
+        } catch (IOException | RuntimeException | Error e) {
+            contentBuffer.release();
+            throw e;
         }
     }
 
-    private static void flushPending(ByteBufOutputStream out, ByteQueue pending) throws IOException {
-        while (!pending.isEmpty()) {
-            out.write(pending.removeFirst() & 0xFF);
-        }
+    private static PartContent finalizePart(ByteBuf contentBuffer, boolean lastPart) {
+        contentBuffer.markWriter();
+        return new PartContent(contentBuffer, lastPart);
     }
 
-    private static void writeBytes(ByteBufOutputStream out, byte[] bytes) throws IOException {
-        for (byte value : bytes) {
-            out.write(value & 0xFF);
-        }
-    }
-
-    private static PartContent finalizePart(ByteBuf contentBuffer, ByteBufOutputStream out, boolean lastPart) {
-        ByteBuf content;
-        if (out.writtenBytes() > 0) {
-            out.buffer().markWriter();
-            content = out.buffer();
-        } else {
-            contentBuffer.free();
-            content = ByteBuf.EMPTY;
-        }
-        return new PartContent(content, lastPart);
-    }
-
-    private static void consumeLineEnding(InputStream in) throws IOException {
+    private static boolean readBoundaryEnd(InputStream in) throws IOException {
         int next = in.read();
-        if (next == '\r') {
-            int maybeLf = in.read();
-            if (maybeLf != '\n' && maybeLf >= 0) {
-                logger.warn("Unexpected multipart epilogue byte: " + maybeLf);
+        boolean closing = next == '-';
+        if (closing) {
+            if (in.read() != '-') {
+                throw new HttpBadRequestException("Invalid multipart closing boundary");
             }
+            next = in.read();
         }
+        while (next == ' ' || next == '\t') {
+            next = in.read();
+        }
+        // A closing boundary may end at EOF.
+        if ((next < 0 && closing) ||
+                // Otherwise accept LF or read the LF after CR.
+                next == '\n' || (next == '\r' && in.read() == '\n')) {
+            return closing;
+        }
+
+        throw new HttpBadRequestException("Invalid multipart boundary line");
     }
 
     private static int[] buildLps(byte[] pattern) {
         int[] lps = new int[pattern.length];
         int len = 0;
+
         for (int i = 1; i < pattern.length; i++) {
             while (len > 0 && pattern[i] != pattern[len]) {
                 len = lps[len - 1];
@@ -235,6 +255,7 @@ final class StreamingMultipartDecoder {
                 lps[i] = len;
             }
         }
+
         return lps;
     }
 
@@ -248,82 +269,61 @@ final class StreamingMultipartDecoder {
         return matched;
     }
 
-    private static String extractParam(String header, String param) {
-        if (header == null || param == null) {
-            return null;
-        }
-        String searchKey = param + "=";
-        int idx = indexOfIgnoreCase(header, searchKey, 0);
-        if (idx < 0) {
-            return null;
-        }
-        int start = idx + searchKey.length();
-        if (start >= header.length()) {
-            return null;
-        }
-        if (header.charAt(start) == '"') {
-            int end = header.indexOf('"', start + 1);
-            if (end < 0) {
-                end = header.length();
-            }
-            return header.substring(start + 1, end);
-        }
-
-        int end = start;
-        while (end < header.length() && header.charAt(end) != ';' && header.charAt(end) != ' ') {
-            end++;
-        }
-        return header.substring(start, end);
-    }
-
-    private static int indexOfIgnoreCase(String str, String search, int fromIndex) {
-        int searchLen = search.length();
-        int maxIdx = str.length() - searchLen;
-        for (int i = fromIndex; i <= maxIdx; i++) {
-            if (str.regionMatches(true, i, search, 0, searchLen)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String readLine(InputStream in) throws IOException {
-        ByteArrayOutputStream line = new ByteArrayOutputStream(128);
-        boolean sawByte = false;
+    private static int readHeaderLine(InputStream in, ByteArrayOutputStream line, int consumed, int maxHeaderBytes) throws IOException {
+        line.reset();
+        boolean carriageReturn = false;
         while (true) {
             int value = in.read();
             if (value < 0) {
-                break;
+                if (carriageReturn) {
+                    throw new HttpBadRequestException("Invalid multipart line ending");
+                }
+                return -1;
             }
-            sawByte = true;
+            if (consumed == maxHeaderBytes) {
+                throw new HttpContentTooLargeException("Multipart headers too large", maxHeaderBytes, (long) maxHeaderBytes + 1);
+            }
+
+            consumed++;
+            if (carriageReturn && value != '\n') {
+                throw new HttpBadRequestException("Invalid multipart line ending");
+            }
             if (value == '\n') {
-                break;
+                return consumed;
             }
-            if (value != '\r') {
-                line.write(value);
+            if (value == '\r') {
+                carriageReturn = true;
+                continue;
             }
-        }
 
-        if (!sawByte && line.size() == 0) {
-            return null;
+            line.write(value);
         }
-        return new String(line.toByteArray(), StandardCharsets.ISO_8859_1);
     }
 
-    private static final class PartContent {
-        private final ByteBuf  content;
-        private final boolean  lastPart;
+    private record PartContent(ByteBuf content, boolean lastPart) {
 
-        private PartContent(ByteBuf content, boolean lastPart) {
-            this.content = content;
-            this.lastPart = lastPart;
+        @Override
+            public boolean equals(Object obj) {
+                return obj instanceof PartContent other && Objects.equals(this.content, other.content) && this.lastPart == other.lastPart;
+            }
+
+            @Override
+            public int hashCode() {
+                int hash = Objects.hashCode(this.content);
+                hash = 31 * hash + Boolean.hashCode(this.lastPart);
+                return hash;
+            }
+
+            @Override
+            public String toString() {
+                return "PartContent[content=" + this.content + ", lastPart=" + this.lastPart + "]";
+            }
         }
-    }
 
     private static final class ByteQueue {
         private final byte[] buffer;
-        private int          head;
-        private int          size;
+        private       int    head;
+        private       int    size;
 
         private ByteQueue(int capacity) {
             this.buffer = new byte[Math.max(8, capacity + 2)];
@@ -345,87 +345,10 @@ final class StreamingMultipartDecoder {
             return this.size;
         }
 
-        private boolean isEmpty() {
-            return this.size == 0;
-        }
-
         private void clear() {
             this.head = 0;
             this.size = 0;
         }
     }
 
-    private static final class BodyChannelInputStream extends InputStream {
-        private final InternalBodyChannel bodyChannel;
-        private final long                chunkReadTimeoutMillis;
-        private HttpContent               currentChunk;
-        private ByteBuf                   currentContent;
-        private boolean                   closed;
-        private boolean                   endOfInput;
-
-        private BodyChannelInputStream(InternalBodyChannel bodyChannel, long chunkReadTimeoutMillis) {
-            this.bodyChannel = bodyChannel;
-            this.chunkReadTimeoutMillis = chunkReadTimeoutMillis;
-        }
-
-        @Override
-        public int read() throws IOException {
-            if (this.closed) {
-                return -1;
-            }
-            try {
-                while (true) {
-                    if (this.currentContent != null && this.currentContent.readableBytes() > 0) {
-                        return this.currentContent.readByte() & 0xFF;
-                    }
-                    if (!loadNextChunk()) {
-                        return -1;
-                    }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while reading multipart body", e);
-            }
-        }
-
-        private boolean loadNextChunk() throws InterruptedException {
-            releaseCurrentChunk();
-            if (this.endOfInput) {
-                return false;
-            }
-
-            HttpContent chunk = this.bodyChannel.read(this.chunkReadTimeoutMillis, TimeUnit.MILLISECONDS);
-            if (chunk == null) {
-                this.endOfInput = true;
-                return false;
-            }
-
-            this.currentChunk = chunk;
-            this.currentContent = chunk.content();
-            if (this.currentContent == null || this.currentContent.readableBytes() == 0) {
-                releaseCurrentChunk();
-                if (this.bodyChannel.isComplete()) {
-                    this.endOfInput = true;
-                    return false;
-                }
-                return loadNextChunk();
-            }
-
-            return true;
-        }
-
-        private void releaseCurrentChunk() {
-            if (this.currentChunk != null) {
-                this.currentChunk.release();
-                this.currentChunk = null;
-                this.currentContent = null;
-            }
-        }
-
-        @Override
-        public void close() {
-            this.closed = true;
-            releaseCurrentChunk();
-        }
-    }
 }

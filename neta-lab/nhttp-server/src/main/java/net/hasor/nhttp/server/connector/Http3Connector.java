@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
@@ -37,6 +36,7 @@ public class Http3Connector implements Connector {
         ProtoInitializer pipeline = PipelineFactory.createHttp3Pipeline(config, callback);
         UdpSoConfig udpConfig = SoConfig.UDP();
         udpConfig.setRcvPacketSize(65535); // max UDP packet size for QUIC
+
         this.listen = netManager.bind(address, pipeline, udpConfig);
         this.localAddress = (InetSocketAddress) this.listen.getLocalAddr();
     }

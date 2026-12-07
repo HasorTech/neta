@@ -6,12 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server;
-
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
-import net.hasor.neta.codec.http.cors.CorsConfig;
+import net.hasor.cobble.StringUtils;
+import net.hasor.neta.codec.http.multipart.MultipartLimits;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.nhttp.server.connector.BackpressureStrategy;
+import net.hasor.nhttp.server.cors.CorsConfig;
 
 /**
  * Immutable server configuration. Use {@link Builder} to construct an instance.
@@ -19,40 +20,52 @@ import net.hasor.nhttp.server.connector.BackpressureStrategy;
  */
 public final class ServerConfig {
     // Basic
-    private final String serverName;
-    private final String contextPath;
+    private final String               serverName;
+    private final String               contextPath;
     // Protocol limits
-    private final int maxContentLength;
-    private final int maxInitialLineLength;
-    private final int maxHeaderSize;
-    private final int maxChunkSize;
-    private final int bodyQueueCapacity;
+    private final int                  maxContentLength;
+    private final int                  maxInitialLineLength;
+    private final int                  maxHeaderSize;
+    private final int                  maxChunkSize;
+    private final int                  bodyQueueCapacity;
+    private final int                  responseBufferLimit;
+    private final ResponseOutputLimits responseOutputLimits;
+    private final MultipartLimits      multipartLimits;
+    private final int                  maxWebSocketMessageLength;
+    private final long                 webSocketCloseTimeoutMillis;
     // Concurrency and timeouts
-    private final int  maxConcurrentRequests;
-    private final long requestTimeoutMillis;
-    private final int  maxConnections;
-    private final long connectionIdleTimeoutMillis;
-    private final long gracefulShutdownMillis;
+    private final int                  maxConcurrentRequests;
+    private final long                 requestTimeoutMillis;
+    private final int                  maxConnections;
+    private final long                 connectionIdleTimeoutMillis;
+    private final long                 gracefulShutdownMillis;
     // Thread pool
-    private final ExecutorService executor;
+    private final ExecutorService      executor;
     // Back-pressure
     private final BackpressureStrategy backpressureStrategy;
     // Protocol switches
-    private final boolean http2Enabled;
+    private final boolean              http2Enabled;
     // SSL / CORS
-    private final SslConfig  sslConfig;
-    private final CorsConfig corsConfig;
+    private final SslConfig            sslConfig;
+    private final CorsConfig           corsConfig;
     // Extension
-    private final ErrorHandler errorHandler;
+    private final ErrorHandler         errorHandler;
 
     private ServerConfig(Builder b) {
         this.serverName = b.serverName;
         this.contextPath = b.contextPath;
+
         this.maxContentLength = b.maxContentLength;
         this.maxInitialLineLength = b.maxInitialLineLength;
         this.maxHeaderSize = b.maxHeaderSize;
         this.maxChunkSize = b.maxChunkSize;
         this.bodyQueueCapacity = b.bodyQueueCapacity;
+        this.responseBufferLimit = b.responseBufferLimit;
+        this.responseOutputLimits = b.responseOutputLimits;
+        this.multipartLimits = b.multipartLimits;
+        this.maxWebSocketMessageLength = b.maxWebSocketMessageLength;
+        this.webSocketCloseTimeoutMillis = b.webSocketCloseTimeoutMillis;
+
         this.maxConcurrentRequests = b.maxConcurrentRequests;
         this.requestTimeoutMillis = b.requestTimeoutMillis;
         this.maxConnections = b.maxConnections;
@@ -60,6 +73,7 @@ public final class ServerConfig {
         this.gracefulShutdownMillis = b.gracefulShutdownMillis;
         this.executor = b.executor;
         this.backpressureStrategy = b.backpressureStrategy;
+
         this.http2Enabled = b.http2Enabled;
         this.sslConfig = b.sslConfig;
         this.corsConfig = b.corsConfig;
@@ -88,6 +102,10 @@ public final class ServerConfig {
         return maxInitialLineLength;
     }
 
+    /**
+     * Returns the header section limit in bytes. HTTP/2 counts uncompressed names
+     * and values plus 32 bytes per field, including pseudo-fields.
+     */
     public int getMaxHeaderSize() {
         return maxHeaderSize;
     }
@@ -101,8 +119,32 @@ public final class ServerConfig {
         return bodyQueueCapacity;
     }
 
+    /** Maximum locally buffered response body bytes per request, before a flush or commit. */
+    public int getResponseBufferLimit() {
+        return this.responseBufferLimit;
+    }
+
+    public ResponseOutputLimits getResponseOutputLimits() {
+        return this.responseOutputLimits;
+    }
+
+    /** Multipart metadata budgets, independent of the outer HTTP header and total body limits. */
+    public MultipartLimits getMultipartLimits() {
+        return this.multipartLimits;
+    }
+
     public int getMaxConcurrentRequests() {
         return maxConcurrentRequests;
+    }
+
+    /** Maximum aggregated WebSocket message payload, in bytes. */
+    public int getMaxWebSocketMessageLength() {
+        return this.maxWebSocketMessageLength;
+    }
+
+    /** Maximum wait for a WebSocket close acknowledgment, checked once per second. */
+    public long getWebSocketCloseTimeoutMillis() {
+        return this.webSocketCloseTimeoutMillis;
     }
 
     public long getRequestTimeoutMillis() {
@@ -157,10 +199,15 @@ public final class ServerConfig {
         private String               serverName                  = "Neta-HTTP";
         private String               contextPath                 = "";
         private int                  maxContentLength            = 0;         // 0 = unlimited
-        private int                  maxInitialLineLength        = 4096;
+        private int                  maxInitialLineLength        = 8192;
         private int                  maxHeaderSize               = 8192;
         private int                  maxChunkSize                = 8192;
         private int                  bodyQueueCapacity           = 16;
+        private int                  responseBufferLimit         = 1024 * 1024;
+        private ResponseOutputLimits responseOutputLimits        = ResponseOutputLimits.DEFAULT;
+        private MultipartLimits      multipartLimits             = MultipartLimits.DEFAULT;
+        private int                  maxWebSocketMessageLength   = 1024 * 1024;
+        private long                 webSocketCloseTimeoutMillis = 10_000L;
         private int                  maxConcurrentRequests       = 200;
         private long                 requestTimeoutMillis        = 30_000L;
         private int                  maxConnections              = 10_000;
@@ -182,7 +229,7 @@ public final class ServerConfig {
         }
 
         public Builder contextPath(String contextPath) {
-            this.contextPath = contextPath == null ? "" : contextPath;
+            this.contextPath = StringUtils.defaultString(contextPath);
             return this;
         }
 
@@ -211,12 +258,51 @@ public final class ServerConfig {
             if (capacity <= 0) {
                 throw new IllegalArgumentException("capacity must be > 0");
             }
+
             this.bodyQueueCapacity = capacity;
+            return this;
+        }
+
+        /** Positive per-response buffer limit; exceeding it does not implicitly commit headers. */
+        public Builder responseBufferLimit(int bytes) {
+            if (bytes <= 0) {
+                throw new IllegalArgumentException("response buffer limit must be > 0");
+            }
+
+            this.responseBufferLimit = bytes;
+            return this;
+        }
+
+        public Builder responseOutputLimits(ResponseOutputLimits limits) {
+            this.responseOutputLimits = Objects.requireNonNull(limits, "limits");
+            return this;
+        }
+
+        public Builder multipartLimits(MultipartLimits limits) {
+            this.multipartLimits = Objects.requireNonNull(limits, "limits");
             return this;
         }
 
         public Builder maxConcurrentRequests(int max) {
             this.maxConcurrentRequests = max;
+            return this;
+        }
+
+        public Builder maxWebSocketMessageLength(int bytes) {
+            if (bytes <= 0) {
+                throw new IllegalArgumentException("WebSocket message limit must be > 0");
+            }
+
+            this.maxWebSocketMessageLength = bytes;
+            return this;
+        }
+
+        public Builder webSocketCloseTimeout(long millis) {
+            if (millis <= 0) {
+                throw new IllegalArgumentException("WebSocket close timeout must be > 0");
+            }
+
+            this.webSocketCloseTimeoutMillis = millis;
             return this;
         }
 

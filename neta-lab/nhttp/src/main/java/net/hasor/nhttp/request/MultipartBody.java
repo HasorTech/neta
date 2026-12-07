@@ -6,13 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.multipart.MultipartEncoder;
 

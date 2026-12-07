@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +14,7 @@ import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.nhttp.server.ServerConfig;
@@ -37,6 +37,7 @@ import net.hasor.nhttp.server.ServerConfig;
  */
 public class HttpsConnector implements Connector {
     private final WebSocketHandshakeAuthorizer wsAuthorizer;
+    private final TcpSoConfig                  tcpConfig;
 
     private volatile NetListen         listen;
     private volatile InetSocketAddress localAddress;
@@ -46,7 +47,18 @@ public class HttpsConnector implements Connector {
      *                     may be {@code null} to reject all WebSocket upgrades
      */
     public HttpsConnector(WebSocketHandshakeAuthorizer wsAuthorizer) {
+        this(wsAuthorizer, null);
+    }
+
+    /** Creates a connector using the supplied TCP transport configuration or the TLS defaults. */
+    public HttpsConnector(WebSocketHandshakeAuthorizer wsAuthorizer, TcpSoConfig tcpConfig) {
         this.wsAuthorizer = wsAuthorizer;
+        if (tcpConfig == null) {
+            tcpConfig = SoConfig.TCP();
+            // Ciphertext can occupy a slot in the TCP entrance, TLS detector, and TLS decoder.
+            tcpConfig.setSwapRcvBuf(32 * 1024);
+        }
+        this.tcpConfig = tcpConfig;
     }
 
     @Override
@@ -58,11 +70,10 @@ public class HttpsConnector implements Connector {
     public void start(NetManager netManager, InetSocketAddress address, ServerConfig config, RequestDispatchCallback callback) throws Exception {
         SslConfig sslConfig = Objects.requireNonNull(config.getSslConfig(), "SslConfig is required for HttpsConnector");
 
-        // Configure ALPN on SslConfig
         configureAlpn(sslConfig, config.isHttp2Enabled());
 
         ProtoInitializer pipeline = PipelineFactory.createHttpsAlpnPipeline(config, callback, this.wsAuthorizer);
-        this.listen = netManager.bind(address, pipeline, SoConfig.TCP());
+        this.listen = netManager.bind(address, pipeline, this.tcpConfig);
         this.localAddress = (InetSocketAddress) this.listen.getLocalAddr();
     }
 

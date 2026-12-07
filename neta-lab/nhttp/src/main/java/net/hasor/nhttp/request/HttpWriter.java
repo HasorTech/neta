@@ -7,7 +7,6 @@
  */
 package net.hasor.nhttp.request;
 import java.io.IOException;
-
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpVersion;
 

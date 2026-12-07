@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.http.client;
-
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.URI;

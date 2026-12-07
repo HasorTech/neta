@@ -6,13 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.internal;
-
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.nhttp.client.Call;
 import net.hasor.nhttp.client.HttpClientConfig;
@@ -48,6 +46,7 @@ public class RealCall implements Call {
         try {
             return future.get(this.config.getCallTimeoutMillis(), TimeUnit.MILLISECONDS);
         } catch (Throwable e) {
+            future.cancel();
             throw ClientRuntime.asIOException(e);
         }
     }
@@ -78,6 +77,7 @@ public class RealCall implements Call {
         if (!this.executed.compareAndSet(false, true)) {
             throw new IllegalStateException("call already executed");
         }
+
         Future<Response> future = this.runtime.executeAsync(this.request);
         this.runningFuture.set(future);
         if (this.canceled.get()) {

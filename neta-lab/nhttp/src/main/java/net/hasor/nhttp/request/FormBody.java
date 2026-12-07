@@ -6,14 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpHeaderValues;
@@ -46,7 +44,7 @@ public final class FormBody extends ContentBody {
 
     public static final class Builder {
         private final Map<String, List<String>> fields  = new LinkedHashMap<>();
-        private Charset                         charset = StandardCharsets.UTF_8;
+        private       Charset                   charset = StandardCharsets.UTF_8;
 
         /** Sets the charset used when percent-encoding names and values. */
         public Builder charset(Charset charset) {
@@ -59,7 +57,8 @@ public final class FormBody extends ContentBody {
             if (StringUtils.isBlank(name)) {
                 throw new IllegalArgumentException("form name must not be blank");
             }
-            this.fields.computeIfAbsent(name, key -> new ArrayList<>()).add(value == null ? "" : value);
+
+            this.fields.computeIfAbsent(name, key -> new ArrayList<>()).add(StringUtils.defaultString(value));
             return this;
         }
 

@@ -6,10 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.IOException;
 import java.io.InputStream;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufInputStream;
 
@@ -19,8 +17,7 @@ import net.hasor.neta.bytebuf.ByteBufInputStream;
  * <p>
  * Supplying a factory instead of a single cached stream lets request generation reopen content when
  * needed and keeps stream-backed bodies separate from fixed-length buffered bodies.
- */
-public interface StreamSource {
+ */ public interface StreamSource {
     /** Wraps a {@link ByteBuf} as a stream source without releasing it on close. */
     static StreamSource of(ByteBuf byteBuf) {
         return of(byteBuf, false);

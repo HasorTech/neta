@@ -6,14 +6,14 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.util.*;
-
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 
 final class ContentBodySupport {
@@ -25,12 +25,14 @@ final class ContentBodySupport {
         for (Map.Entry<String, List<String>> entry : fields.entrySet()) {
             target.put(entry.getKey(), new ArrayList<>(entry.getValue()));
         }
+
         return target;
     }
 
     public static byte[] encodeForm(Map<String, List<String>> fields, Charset charset) {
         StringBuilder builder = new StringBuilder();
         boolean first = true;
+
         for (Map.Entry<String, List<String>> entry : fields.entrySet()) {
             for (String value : entry.getValue()) {
                 if (!first) {
@@ -46,30 +48,61 @@ final class ContentBodySupport {
 
     public static String urlEncode(String value, Charset charset) {
         try {
-            return URLEncoder.encode(value == null ? "" : value, charset.name());
+            return URLEncoder.encode(StringUtils.defaultString(value), charset);
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
     public static String charsetName(Charset charset) {
-        return charset.name().toLowerCase(Locale.ENGLISH);
+        return StringUtils.lowerCase(charset.name(), Locale.ENGLISH);
     }
 
     public static List<ByteBuf> readStreamParts(InputStream inputStream, int chunkSize) throws IOException {
         List<ByteBuf> parts = new ArrayList<>();
-        byte[] buffer = new byte[chunkSize];
-        int len;
-        while ((len = inputStream.read(buffer)) >= 0) {
-            if (len == 0) {
-                continue;
-            }
-            byte[] copy = new byte[len];
-            System.arraycopy(buffer, 0, copy, 0, len);
-            parts.add(ByteBuf.wrap(copy));
-        }
+        try {
+            byte[] buffer = new byte[chunkSize];
+            int len;
+            while ((len = inputStream.read(buffer)) >= 0) {
+                if (len == 0) {
+                    continue;
+                }
 
-        return parts;
+                byte[] copy = new byte[len];
+                System.arraycopy(buffer, 0, copy, 0, len);
+                ByteBuf part = ByteBuf.wrap(copy);
+                try {
+                    parts.add(part);
+                } catch (RuntimeException | Error e) {
+                    try {
+                        part.release();
+                    } catch (RuntimeException | Error cleanup) {
+                        if (cleanup != e) {
+                            e.addSuppressed(cleanup);
+                        }
+                    }
+                    throw e;
+                }
+            }
+
+            return parts;
+        } catch (IOException | RuntimeException | Error e) {
+            // Ownership of the accumulated fragments passes to the caller only on successful return.
+            releaseOnFailure(parts, e);
+            throw e;
+        }
+    }
+
+    static void releaseOnFailure(List<ByteBuf> parts, Throwable failure) {
+        for (ByteBuf part : parts) {
+            try {
+                part.release();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+        }
     }
 
     public static void copyToSwapFileBuffer(InputStream inputStream, ByteBuf buffer, int chunkSize) throws IOException {
@@ -84,7 +117,7 @@ final class ContentBodySupport {
     }
 
     public static byte[] flatten(List<ByteBuf> parts) throws IOException {
-        if (parts == null || parts.isEmpty()) {
+        if (CollectionUtils.isEmpty(parts)) {
             return new byte[0];
         }
 
@@ -93,8 +126,9 @@ final class ContentBodySupport {
             if (part == null || part.readableBytes() == 0) {
                 continue;
             }
+
             byte[] buffer = new byte[part.readableBytes()];
-            part.getBytes(part.readerIndex(), buffer, 0, buffer.length);
+            part.getBytes(0, buffer, 0, buffer.length);
             outputStream.write(buffer);
         }
 

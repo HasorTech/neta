@@ -6,8 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.container;
-
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.nhttp.server.ErrorHandler;
 import net.hasor.nhttp.server.ServletRequest;
@@ -36,7 +37,6 @@ public class DefaultErrorHandler implements ErrorHandler {
     @Override
     public void handleError(int statusCode, String message, Throwable cause, //
             ServletRequest request, ServletResponse response) throws IOException {
-        // Log the error regardless of response state
         String logMsg = "HTTP " + statusCode + (message != null ? ": " + message : "") + " [" + request.getRequestURI() + "]";
         if (cause != null) {
             logger.warn(logMsg, cause);
@@ -45,18 +45,16 @@ public class DefaultErrorHandler implements ErrorHandler {
         }
 
         if (response.isCommitted()) {
-            // Headers already sent — cannot change the response
             logger.warn("Response already committed; cannot send error page for status " + statusCode);
             return;
         }
 
-        // Build a simple HTML error page
         String reasonPhrase = reasonPhrase(statusCode);
-        String displayMessage = (message != null && !message.isEmpty()) ? escapeHtml(message) : reasonPhrase;
+        String displayMessage = (StringUtils.isNotEmpty(message)) ? escapeHtml(message) : reasonPhrase;
 
-        String body = "<html><head><title>" + statusCode + " " + escapeHtml(reasonPhrase) + "</title></head>" + "<body><h1>" + statusCode + " " + escapeHtml(reasonPhrase) + "</h1>" + "<p>" + displayMessage + "</p>" + "</body></html>";
-
-        byte[] bodyBytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String title = statusCode + " " + escapeHtml(reasonPhrase);
+        String body = "<html><head><title>" + title + "</title></head><body><h1>" + title + "</h1><p>" + displayMessage + "</p></body></html>";
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
 
         response.setStatus(statusCode);
         response.setContentType("text/html; charset=UTF-8");

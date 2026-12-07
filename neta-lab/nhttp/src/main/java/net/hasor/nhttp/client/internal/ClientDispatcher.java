@@ -6,9 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client.internal;
-
 import java.util.*;
-
 import net.hasor.cobble.concurrent.future.BasicFuture;
 
 /**
@@ -48,6 +46,7 @@ public class ClientDispatcher {
                 changed = true;
             }
         }
+
         if (changed) {
             this.promote();
         }
@@ -76,6 +75,7 @@ public class ClientDispatcher {
             }
         }
 
+        // A starter can complete synchronously and call finish(), so invoke it outside the queue lock.
         for (Pending pending : startList) {
             if (pending.result.isDone()) {
                 this.finish(pending);
@@ -99,6 +99,7 @@ public class ClientDispatcher {
         if (value == null) {
             return;
         }
+
         int newValue = value.intValue() - 1;
         if (newValue <= 0) {
             this.hostRunning.remove(hostKey);
@@ -107,15 +108,16 @@ public class ClientDispatcher {
         }
     }
 
-    private static class Pending {
-        private final String         hostKey;
-        private final BasicFuture<?> result;
-        private final Runnable       starter;
+    private record Pending(String hostKey, BasicFuture<?> result, Runnable starter) {
 
-        private Pending(String hostKey, BasicFuture<?> result, Runnable starter) {
-            this.hostKey = hostKey;
-            this.result = result;
-            this.starter = starter;
+        @Override
+            public boolean equals(Object obj) {
+                return obj instanceof Pending other && Objects.equals(this.hostKey, other.hostKey) && Objects.equals(this.result, other.result) && Objects.equals(this.starter, other.starter);
+            }
+
+        @Override
+            public String toString() {
+                return "Pending[hostKey=" + this.hostKey + ", result=" + this.result + ", starter=" + this.starter + "]";
+            }
         }
-    }
 }

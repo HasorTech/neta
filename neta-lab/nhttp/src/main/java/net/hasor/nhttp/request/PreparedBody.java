@@ -6,11 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /**
@@ -88,6 +86,15 @@ public final class PreparedBody {
         if (!inferContentLength) {
             return null;
         }
+
+        return countBytes(parts);
+    }
+
+    long bufferedLength() {
+        return countBytes(this.parts);
+    }
+
+    private static long countBytes(List<ByteBuf> parts) {
         long total = 0L;
         for (ByteBuf part : parts) {
             if (part == null) {
@@ -95,14 +102,15 @@ public final class PreparedBody {
             }
             total += part.readableBytes();
         }
-        return Long.valueOf(total);
+
+        return total;
     }
 
     public static final class Builder {
         private final List<ByteBuf> parts              = new ArrayList<>();
-        private String              defaultContentType;
-        private Long                contentLength;
-        private boolean             inferContentLength = true;
+        private       String        defaultContentType;
+        private       Long          contentLength;
+        private       boolean       inferContentLength = true;
 
         /** Adds one prepared payload fragment. */
         public Builder addPart(ByteBuf part) {

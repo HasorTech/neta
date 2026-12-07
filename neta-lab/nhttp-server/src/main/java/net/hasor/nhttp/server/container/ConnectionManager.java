@@ -6,8 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.container;
-
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,13 +38,14 @@ public class ConnectionManager {
     private final int  maxConnections;
     private final long idleTimeoutMillis;
 
-    private final ConcurrentHashMap<Long, ConnectionInfo> connections = new ConcurrentHashMap<>();
-    private final AtomicInteger                           activeCount = new AtomicInteger(0);
+    private final    ConcurrentHashMap<Long, ConnectionInfo> connections = new ConcurrentHashMap<>();
+    private final    AtomicInteger                           activeCount = new AtomicInteger(0);
+    private volatile boolean                                 accepting   = true;
 
     /**
      * @param maxConnections   maximum simultaneous connections; 0 = unlimited
      * @param idleTimeoutMillis number of milliseconds before an idle connection
-     *                         is closed; 0 = never time out
+     *                         is closed; non-positive = never time out
      */
     public ConnectionManager(int maxConnections, long idleTimeoutMillis) {
         this.maxConnections = maxConnections;
@@ -59,15 +58,18 @@ public class ConnectionManager {
 
     /**
      * Attempts to register a new connection.
+     * Registration and unregistration serialize the capacity check, map update and count;
+     * request activity tracking does not acquire this monitor.
      *
      * @param channel the newly accepted channel
      * @return {@code true} if the connection was accepted;
      *         {@code false} if the {@code maxConnections} limit is reached
      */
-    public boolean tryRegister(NetChannel channel) {
-        if (this.maxConnections > 0 && this.activeCount.get() >= this.maxConnections) {
+    public synchronized boolean tryRegister(NetChannel channel) {
+        if (!this.accepting || this.maxConnections > 0 && this.activeCount.get() >= this.maxConnections) {
             return false;
         }
+
         ConnectionInfo info = new ConnectionInfo(channel);
         ConnectionInfo existing = this.connections.put(channel.getChannelId(), info);
         if (existing == null) {
@@ -81,11 +83,17 @@ public class ConnectionManager {
      *
      * @param channel the closed channel
      */
-    public void unregister(NetChannel channel) {
+    public synchronized void unregister(NetChannel channel) {
         ConnectionInfo removed = this.connections.remove(channel.getChannelId());
         if (removed != null) {
             this.activeCount.decrementAndGet();
         }
+    }
+
+    /** Freezes registration and returns the exchanges' connection owners for administrative shutdown. */
+    public synchronized List<NetChannel> stopAccepting() {
+        this.accepting = false;
+        return this.connections.values().stream().map(info -> info.channel).toList();
     }
 
     // -------------------------------------------------------------------------
@@ -129,21 +137,27 @@ public class ConnectionManager {
     /**
      * Closes connections that have been idle longer than the configured
      * {@code idleTimeoutMillis}. Should be called by a periodic housekeeping task.
-     * Has no effect when {@code idleTimeoutMillis} is 0.
+     * Has no effect when {@code idleTimeoutMillis} is non-positive. Active codec
+     * exchanges and upgraded/tunnel connections are not evicted. A newly observed
+     * transport change restarts the full budget, so periodic sampling may delay closure.
      */
     public void evictIdle() {
-        if (this.idleTimeoutMillis <= 0) {
+        if (!this.accepting || this.idleTimeoutMillis <= 0) {
             return;
         }
-        List<NetChannel> toClose = new ArrayList<>();
+
         for (ConnectionInfo info : this.connections.values()) {
-            if (info.isIdle(this.idleTimeoutMillis)) {
-                toClose.add(info.channel);
+            NetChannel channel = info.channel;
+            try {
+                synchronized (channel) {
+                    if (this.accepting && !channel.isClose() && info.isIdle(this.idleTimeoutMillis)) {
+                        logger.debug("Closing idle connection: " + channel.getChannelId());
+                        channel.close();
+                    }
+                }
+            } catch (Throwable failure) {
+                logger.warn("Error checking idle connection " + channel.getChannelId(), failure);
             }
-        }
-        for (NetChannel ch : toClose) {
-            logger.debug("Closing idle connection: " + ch.getChannelId());
-            ch.close();
         }
     }
 
@@ -153,10 +167,11 @@ public class ConnectionManager {
      */
     public void closeAll() {
         for (ConnectionInfo info : this.connections.values()) {
+            NetChannel channel = info.channel;
             try {
-                info.channel.close();
+                channel.close();
             } catch (Throwable t) {
-                logger.warn("Error closing connection " + info.getChannelId(), t);
+                logger.warn("Error closing connection " + channel.getChannelId(), t);
             }
         }
     }

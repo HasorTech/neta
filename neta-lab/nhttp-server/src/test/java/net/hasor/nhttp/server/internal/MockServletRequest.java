@@ -11,6 +11,8 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.*;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpHeaderValues;
@@ -29,7 +31,7 @@ public class MockServletRequest implements ServletRequest {
     private final Map<String, List<String>> parameters = new LinkedHashMap<>();
     private final Map<String, Object>       attributes = new LinkedHashMap<>();
     private final String                    queryString;
-    private byte[]                          body       = new byte[0];
+    private       byte[]                    body       = new byte[0];
 
     public MockServletRequest(String path, String method) {
         int idx = path.indexOf('?');
@@ -83,13 +85,13 @@ public class MockServletRequest implements ServletRequest {
 
     @Override
     public String getHeader(String name) {
-        List<String> values = this.headers.get(name.toLowerCase());
-        return (values != null && !values.isEmpty()) ? values.get(0) : null;
+        List<String> values = this.headers.get(StringUtils.lowerCase(name, Locale.ROOT));
+        return (CollectionUtils.isNotEmpty(values)) ? values.get(0) : null;
     }
 
     @Override
     public List<String> getHeaders(String name) {
-        List<String> values = this.headers.get(name.toLowerCase());
+        List<String> values = this.headers.get(StringUtils.lowerCase(name, Locale.ROOT));
         return values != null ? values : Collections.emptyList();
     }
 
@@ -125,7 +127,7 @@ public class MockServletRequest implements ServletRequest {
     @Override
     public String getParameter(String name) {
         List<String> values = this.parameters.get(name);
-        return (values != null && !values.isEmpty()) ? values.get(0) : null;
+        return (CollectionUtils.isNotEmpty(values)) ? values.get(0) : null;
     }
 
     @Override
@@ -151,7 +153,7 @@ public class MockServletRequest implements ServletRequest {
     @Override
     public boolean isMultipart() {
         String ct = getContentType();
-        return ct != null && ct.toLowerCase().contains(HttpHeaderValues.MULTIPART_FORM_DATA);
+        return ct != null && StringUtils.lowerCase(ct, Locale.ROOT).contains(HttpHeaderValues.MULTIPART_FORM_DATA);
     }
 
     @Override
@@ -241,7 +243,7 @@ public class MockServletRequest implements ServletRequest {
     }
 
     public MockServletRequest addHeader(String name, String value) {
-        this.headers.computeIfAbsent(name.toLowerCase(), k -> new ArrayList<>()).add(value);
+        this.headers.computeIfAbsent(StringUtils.lowerCase(name, Locale.ROOT), k -> new ArrayList<>()).add(value);
         return this;
     }
 

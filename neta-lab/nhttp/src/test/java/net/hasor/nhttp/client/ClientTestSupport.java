@@ -6,17 +6,15 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.client;
-
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ServerSocket;
-import java.security.cert.X509Certificate;
-
-import javax.net.ssl.X509TrustManager;
-
+import java.security.KeyStore;
+import java.security.cert.CertificateFactory;
+import javax.net.ssl.TrustManagerFactory;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslProtocol;
-import net.hasor.neta.codec.ssl.SslTmfWrapper;
 
 /**
  * Shared helpers for nhttp client integration tests.
@@ -35,30 +33,22 @@ public abstract class ClientTestSupport {
     protected static SslConfig serverSslConfig() {
         SslConfig sslConfig = new SslConfig();
         sslConfig.setAuthType(SslAuthKeyType.PEM);
-        sslConfig.setPemCertChain("ssl/ca/server.crt");
-        sslConfig.setPemPrivate("ssl/ca/server.pem");
+        sslConfig.setPemCertChain("ssl/interop-localhost.crt");
+        sslConfig.setPemPrivate("ssl/interop-localhost.key");
         sslConfig.setProtocols(new String[] { SslProtocol.TLS_v1_2 });
         return sslConfig;
     }
 
-    protected static SslConfig trustAllClientSslConfig() {
-        X509TrustManager trustManager = new X509TrustManager() {
-            @Override
-            public void checkClientTrusted(X509Certificate[] chain, String authType) {
-            }
-
-            @Override
-            public void checkServerTrusted(X509Certificate[] chain, String authType) {
-            }
-
-            @Override
-            public X509Certificate[] getAcceptedIssuers() {
-                return new X509Certificate[0];
-            }
-        };
-
+    protected static SslConfig trustedClientSslConfig() throws Exception {
+        KeyStore trusted = KeyStore.getInstance("PKCS12");
+        trusted.load(null, null);
+        try (InputStream cert = ClientTestSupport.class.getResourceAsStream("/ssl/interop-localhost.crt")) {
+            trusted.setCertificateEntry("localhost", CertificateFactory.getInstance("X.509").generateCertificate(cert));
+        }
+        TrustManagerFactory trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trustManager.init(trusted);
         SslConfig sslConfig = new SslConfig();
-        sslConfig.setTrustManagerFactory(new SslTmfWrapper(trustManager));
+        sslConfig.setTrustManagerFactory(trustManager);
         sslConfig.setProtocols(new String[] { SslProtocol.TLS_v1_2 });
         return sslConfig;
     }

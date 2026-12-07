@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.nhttp.server.ServerConfig;

@@ -11,14 +11,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Objects;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 
 /**
  * Fixed-length body loaded from a file.
  * <p>
- * The file length is known up front, so later request serialization can emit
+ * The buffered byte count is known after preparation, so request serialization can emit
  * {@code Content-Length} without relying on chunked transfer coding.
  */
 public final class FileBody extends ContentBody {
@@ -38,12 +37,23 @@ public final class FileBody extends ContentBody {
     @Override
     protected PreparedBody doPrepare() throws IOException {
         ByteBuf buffer = ByteBufAllocator.DEFAULT.swapFile();
-        try (InputStream inputStream = Files.newInputStream(this.file.toPath())) {
-            ContentBodySupport.copyToSwapFileBuffer(inputStream, buffer, ContentBody.DEFAULT_STREAM_CHUNK_SIZE);
+        try {
+            try (InputStream inputStream = Files.newInputStream(this.file.toPath())) {
+                ContentBodySupport.copyToSwapFileBuffer(inputStream, buffer, ContentBody.DEFAULT_STREAM_CHUNK_SIZE);
+            }
+            buffer.markWriter();
+            String contentType = this.defaultContentType == null ? Files.probeContentType(this.file.toPath()) : this.defaultContentType;
+            return PreparedBody.single(buffer, contentType, (long) buffer.readableBytes());
+        } catch (IOException | RuntimeException | Error e) {
+            try {
+                buffer.release();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != e) {
+                    e.addSuppressed(cleanup);
+                }
+            }
+            throw e;
         }
-        buffer.markWriter();
-        String contentType = this.defaultContentType == null ? Files.probeContentType(this.file.toPath()) : this.defaultContentType;
-        return PreparedBody.single(buffer, contentType, this.file.length());
     }
 
     public static final class Builder {

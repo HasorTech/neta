@@ -6,16 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-
 import java.io.ByteArrayInputStream;
-
-import org.junit.Test;
-
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpObject;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ContentBodyBuilderTest extends RequestHttpObjectTestSupport {
     @Test
@@ -52,7 +48,7 @@ public class ContentBodyBuilderTest extends RequestHttpObjectTestSupport {
 
     @Test
     public void testMultipartBodyBuilderBuildsRequestBody() throws Exception {
-    // @formatter:off
+        // @formatter:off
         MultipartBody body = MultipartBody.builder()
                 .addPart(MultipartPart.builder().field("note", "memo").build())
                 .addPart(MultipartPart.builder().file("file", "demo.txt", TextBody.builder().text("ABC").build()).build())
@@ -62,6 +58,7 @@ public class ContentBodyBuilderTest extends RequestHttpObjectTestSupport {
                 .url("http://127.0.0.1/body/multipart")
                 .post(body)
                 .build());
+
     // @formatter:on
         try {
             String text = aggregateText(objects);
@@ -83,6 +80,7 @@ public class ContentBodyBuilderTest extends RequestHttpObjectTestSupport {
                 .url("http://127.0.0.1/body/stream")
                 .post(StreamBody.builder().inputStream(new ByteArrayInputStream(payload)).contentLength(payload.length).contentType("application/custom").build())
                 .build());
+
         // @formatter:on
         try {
             assertEquals("stream-payload", aggregateText(objects));

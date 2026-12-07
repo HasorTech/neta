@@ -6,12 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
-import static org.junit.Assert.*;
-
 import java.util.Map;
-
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for {@link DefaultHttpSession}.
@@ -45,6 +43,7 @@ public class DefaultHttpSessionTest {
         assertEquals("value", attrs.get("key"));
 
         session.removeAttribute("key");
+
         assertNull(session.getAttribute("key"));
         assertEquals(1, session.getAttributes().size());
     }
@@ -66,6 +65,7 @@ public class DefaultHttpSessionTest {
 
         long beforeTouch = session.getLastAccessedTime();
         session.touch();
+
         assertFalse(session.isNew());
         assertTrue(session.getLastAccessedTime() >= beforeTouch);
     }
@@ -80,25 +80,25 @@ public class DefaultHttpSessionTest {
         assertFalse(session.isValid());
     }
 
-    @Test(expected = IllegalStateException.class)
+    @Test
     public void testInvalidatedSessionThrows() {
-        DefaultHttpSession session = new DefaultHttpSession("s1", 1800);
-        session.invalidate();
-        session.getAttribute("key"); // should throw
+        Assertions.assertThrows(IllegalStateException.class, () -> {
+            DefaultHttpSession session = new DefaultHttpSession("s1", 1800);
+            session.invalidate();
+            session.getAttribute("key"); // should throw
+        });
     }
 
     @Test
     public void testSessionTimeout() {
-        // create a session with 1 second timeout
         DefaultHttpSession session = new DefaultHttpSession("s1", 1);
         assertTrue(session.isValid());
 
-        // simulate timeout by adjusting the internal state via reflection or just waiting
-        // For this test, we set a very short timeout and verify the logic
-        session.setMaxInactiveInterval(0); // 0 means no timeout
+        // Both zero and negative intervals disable expiration.
+        session.setMaxInactiveInterval(0);
         assertTrue(session.isValid());
 
-        session.setMaxInactiveInterval(-1); // negative means no timeout
+        session.setMaxInactiveInterval(-1);
         assertTrue(session.isValid());
     }
 

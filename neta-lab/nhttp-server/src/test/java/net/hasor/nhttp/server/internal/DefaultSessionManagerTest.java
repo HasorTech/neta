@@ -6,12 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.internal;
-
-import static org.junit.Assert.*;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.nhttp.server.HttpSession;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for {@link DefaultSessionManager}.
@@ -25,7 +23,7 @@ public class DefaultSessionManagerTest {
 
         assertNotNull(session);
         assertNotNull(session.getId());
-        assertFalse(session.getId().isEmpty());
+        assertFalse(StringUtils.isEmpty(session.getId()));
         assertTrue(session.isValid());
         assertTrue(session.isNew());
     }
@@ -56,6 +54,7 @@ public class DefaultSessionManagerTest {
         String id = session.getId();
 
         manager.invalidateSession(id);
+
         assertFalse(session.isValid());
         assertNull(manager.getSession(id));
     }
@@ -97,14 +96,10 @@ public class DefaultSessionManagerTest {
         HttpSession s1 = manager.createSession();
         HttpSession s2 = manager.createSession();
 
-        // invalidate one
         s1.invalidate();
-
         manager.cleanExpiredSessions();
 
-        // s1 should be cleaned
         assertNull(manager.getSession(s1.getId()));
-        // s2 should still exist
         assertNotNull(manager.getSession(s2.getId()));
     }
 

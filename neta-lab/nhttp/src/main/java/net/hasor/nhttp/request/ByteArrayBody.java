@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.request;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /** Fixed-length body backed by an in-memory byte array snapshot. */

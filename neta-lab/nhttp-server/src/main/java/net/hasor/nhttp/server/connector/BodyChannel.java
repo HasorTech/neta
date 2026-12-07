@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.codec.http.HttpContent;
 
@@ -18,9 +17,9 @@ import net.hasor.neta.codec.http.HttpContent;
  * calling {@link #read(long, TimeUnit)}.</p>
  *
  * <p><b>ByteBuf lifecycle:</b> the channel owns the reference counting of buffered chunks.
- * A chunk returned by {@link #read} is released automatically by the channel on the next
- * {@code read()} call or when {@link #close()} is called. Callers must not manually
- * {@code release()} returned chunks.</p>
+ * A successful {@link #read} transfers ownership of that chunk to the caller, which must
+ * {@code release()} it after use. Closing the channel releases only queued chunks; it must
+ * not invalidate a chunk that a consumer is still using.</p>
  *
  * @author 赵永春 (zyc@hasor.net)
  */
@@ -31,21 +30,23 @@ public interface BodyChannel {
      *
      * @param timeout maximum time to wait
      * @param unit    time unit for {@code timeout}
-     * @return the next {@link HttpContent}, or {@code null} if timed out or the channel was closed
-     *         with no more data
+     * @return the next owned {@link HttpContent}, or {@code null} if timed out, closed,
+     *         or the terminal chunk has already been consumed
      * @throws InterruptedException if the calling thread is interrupted while waiting
+     * @throws net.hasor.neta.codec.http.HttpProtocolException if the connector rejected the body
      */
     HttpContent read(long timeout, TimeUnit unit) throws InterruptedException;
 
     /**
      * Returns {@code true} if the final {@link net.hasor.neta.codec.http.LastHttpContent} chunk
-     * has been offered to this channel (the request body is complete).
+     * has been offered to this channel and no queued chunks remain.
      */
     boolean isComplete();
 
     /**
      * Closes the channel, draining and releasing all buffered {@link HttpContent} chunks.
-     * Safe to call from any thread; subsequent {@link #read} calls return {@code null}.
+     * Safe to call from any thread; subsequent {@link #read} calls return {@code null},
+     * or rethrow an earlier connector rejection.
      * This method is idempotent.
      */
     void close();

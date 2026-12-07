@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.nhttp.server.connector;
-
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
@@ -33,6 +32,7 @@ class ConnectionLifecycleHandler implements ProtoHandler<ByteBuf, ByteBuf> {
     private static final Logger logger = Logger.getLogger(ConnectionLifecycleHandler.class);
 
     private final RequestDispatchCallback callback;
+    private       boolean                 rejected;
 
     ConnectionLifecycleHandler(RequestDispatchCallback callback) {
         this.callback = callback;
@@ -45,6 +45,9 @@ class ConnectionLifecycleHandler implements ProtoHandler<ByteBuf, ByteBuf> {
             this.callback.onConnectionOpen(channel);
         } catch (Throwable e) {
             logger.warn("RequestDispatchCallback.onConnectionOpen() threw an exception", e);
+        } finally {
+            // Admission may request asynchronous closure while input is already queued.
+            this.rejected = channel.isClose();
         }
     }
 
@@ -61,9 +64,17 @@ class ConnectionLifecycleHandler implements ProtoHandler<ByteBuf, ByteBuf> {
     /** Transparent pass-through: forwards all raw bytes downstream unchanged. */
     @Override
     public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
-        while (src.hasMore()) {
+        if (this.rejected) {
+            while (src.hasMore()) {
+                src.takeMessage().release();
+            }
+            return ProtoStatus.Abort;
+        }
+
+        while (src.hasMore() && dst.hasSlot()) {
             dst.offerMessage(src.takeMessage());
         }
+
         return ProtoStatus.Next;
     }
 }
