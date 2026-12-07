@@ -2,19 +2,19 @@ plugins { id 'java'; id 'com.gradleup.shadow' }
 
 description = 'JMH benchmarks for Neta.'
 
+def jmhVersion = '1.37'
+
 dependencies {
-    implementation "org.openjdk.jmh:jmh-core:${property('lib.jmh')}"
-    annotationProcessor "org.openjdk.jmh:jmh-generator-annprocess:${property('lib.jmh')}"
+    implementation "org.openjdk.jmh:jmh-core:${jmhVersion}"
+    annotationProcessor "org.openjdk.jmh:jmh-generator-annprocess:${jmhVersion}"
     implementation project(':neta-core')
     implementation project(':neta-codec-http')
     implementation project(':nhttp-server')
     implementation "io.netty:netty-all:${property('lib.netty')}"
-
-    testImplementation "junit:junit:${property('lib.junit')}"
 }
 
-tasks.withType(JavaCompile).configureEach {
-    exclude '**/Http2CodecBenchmark.java', '**/StubProtoContext.java'
+tasks.named('jar') {
+    archiveClassifier = 'plain'
 }
 
 tasks.named('shadowJar') {
@@ -23,5 +23,3 @@ tasks.named('shadowJar') {
     exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
     manifest { attributes 'Main-Class': 'org.openjdk.jmh.Main' }
 }
-
-tasks.named('build') { dependsOn tasks.shadowJar }

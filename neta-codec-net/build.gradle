@@ -5,9 +5,4 @@ description = 'Network protocol codecs for Neta.'
 
 dependencies {
     api project(':neta-core')
-
-    testImplementation "junit:junit:${property('lib.junit')}"
-    testImplementation "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
-    testImplementation "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
-    testImplementation "org.bouncycastle:bctls-jdk15on:${property('lib.bouncycastle')}"
 }

@@ -3,16 +3,20 @@ plugins { id 'java-library'; id 'maven-publish'; id 'com.gradleup.shadow' }
 ext.pomName = 'Neta All-in-One'
 description = 'All Neta modules in one artifact.'
 
-configurations { shaded }
+configurations {
+    shaded
+    compileOnly.extendsFrom shaded
+}
 
 dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
-    compileOnly project(':neta-core')
-    compileOnly project(':neta-codec-http')
-    compileOnly project(':neta-codec-net')
-    shaded project(':neta-core')
-    shaded project(':neta-codec-http')
-    shaded project(':neta-codec-net')
+    shaded(project(':neta-core')) { exclude group: 'net.hasor' }
+    shaded(project(':neta-codec-http')) { exclude group: 'net.hasor' }
+    shaded(project(':neta-codec-net')) { exclude group: 'net.hasor' }
+}
+
+tasks.named('jar') {
+    archiveClassifier = 'plain'
 }
 
 tasks.named('shadowJar') {
@@ -22,15 +26,24 @@ tasks.named('shadowJar') {
     manifest { attributes 'Automatic-Module-Name': 'net.hasor.neta' }
 }
 
-publishing.publications.mavenJava.pom.withXml {
-    def dependenciesNode = asNode().dependencies[0] ?: asNode().appendNode('dependencies')
-    configurations.compileOnly.dependencies.withType(ProjectDependency).each { dep ->
-        def target = project(dep.path)
-        def node = dependenciesNode.appendNode('dependency')
-        node.appendNode('groupId', target.group)
-        node.appendNode('artifactId', target.name)
-        node.appendNode('version', target.version)
-        node.appendNode('scope', 'compile')
-        node.appendNode('optional', 'true')
+publishing.publications.named('mavenJava', MavenPublication) {
+    setArtifacts([])
+    artifact(tasks.named('shadowJar')) {
+        classifier = null
+    }
+    artifact(tasks.named('sourcesJar'))
+    artifact(tasks.named('javadocJar'))
+
+    pom.withXml {
+        def dependenciesNode = asNode().dependencies[0] ?: asNode().appendNode('dependencies')
+        configurations.shaded.dependencies.withType(ProjectDependency).each { dep ->
+            def target = project(dep.path)
+            def node = dependenciesNode.appendNode('dependency')
+            node.appendNode('groupId', target.group)
+            node.appendNode('artifactId', target.name)
+            node.appendNode('version', target.version)
+            node.appendNode('scope', 'compile')
+            node.appendNode('optional', 'true')
+        }
     }
 }

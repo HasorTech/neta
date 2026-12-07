@@ -15,11 +15,16 @@ dependencyResolutionManagement {
 
 rootProject.name = 'neta-parent'
 
-include 'neta-core', 'neta-codec-http', 'neta-codec-net', 'neta-all'
-include 'nhttp', 'nhttp-server', 'tconsole'
-include 'neta-example-http-server', 'performance'
-
-project(':nhttp').projectDir = file('neta-lab/nhttp')
-project(':nhttp-server').projectDir = file('neta-lab/nhttp-server')
-project(':tconsole').projectDir = file('neta-lab/tconsole')
-project(':neta-example-http-server').projectDir = file('neta-example/httpServer')
+// for core
+include 'neta-all'
+include 'neta-core'
+include 'neta-codec-http'
+include 'neta-codec-net'
+// for lab
+include 'tconsole'; project(':tconsole').projectDir = file('neta-lab/tconsole')
+include 'raft'; project(':raft').projectDir = file('neta-lab/raft')
+include 'nhttp'; project(':nhttp').projectDir = file('neta-lab/nhttp')
+include 'nhttp-server'; project(':nhttp-server').projectDir = file('neta-lab/nhttp-server')
+// for test
+include 'performance'
+include 'neta-example-http-server'; project(':neta-example-http-server').projectDir = file('neta-example/httpServer')

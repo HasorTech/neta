@@ -1,14 +1,23 @@
-plugins { id 'java-library'; id 'maven-publish' }
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
 
 ext.pomName = 'Neta HTTP Codec'
 description = 'HTTP protocol codecs for Neta.'
 
 dependencies {
+    def jzlib = 'org.jruby:jzlib:1.1.5'
     api project(':neta-core')
-    compileOnly "com.jcraft:jzlib:${property('lib.jzlib')}"
+    compileOnly jzlib
 
-    testImplementation "com.jcraft:jzlib:${property('lib.jzlib')}"
-    testImplementation "junit:junit:${property('lib.junit')}"
+    testImplementation jzlib
+    testImplementation "tech.kwik:kwik:${property('lib.kwik')}"
+    testImplementation "tech.kwik:qpack:${property('lib.kwik.qpack')}"
+    testCompileOnly "tech.kwik:agent15:${property('lib.kwik.agent15')}"
+    testRuntimeOnly "com.ibm.icu:icu4j:${property('lib.icu4j')}"
+    testImplementation "io.netty:netty-codec-http2:${property('lib.netty')}"
+    testImplementation "io.netty:netty-handler:${property('lib.netty')}"
     testImplementation "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     testImplementation "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
     testImplementation "org.bouncycastle:bctls-jdk15on:${property('lib.bouncycastle')}"
@@ -17,11 +26,11 @@ dependencies {
     testImplementation "org.eclipse.jetty:jetty-client:${property('lib.jetty')}"
     testImplementation "org.eclipse.jetty:jetty-server:${property('lib.jetty')}"
     testImplementation "org.eclipse.jetty.http2:http2-server:${property('lib.jetty')}"
+    testImplementation "org.eclipse.jetty.http2:http2-client:${property('lib.jetty')}"
+    testImplementation "org.eclipse.jetty:jetty-alpn-java-server:${property('lib.jetty')}"
+    testImplementation "org.eclipse.jetty:jetty-alpn-java-client:${property('lib.jetty')}"
 }
 
-tasks.named('compileJava') {
-    doFirst {
-        options.compilerArgs += ['--module-path', classpath.asPath]
-        classpath = files()
-    }
+tasks.named('compileTestJava') {
+    source rootProject.file('neta-core/src/test/java/net/hasor/neta/channel/transport/quic/real/KwikHttp3Peer.java')
 }

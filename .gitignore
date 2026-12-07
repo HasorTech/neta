@@ -5,7 +5,6 @@ bin
 .DS_Store
 _book
 .gradle
-/.gradle/
 
 # nodejs
 package-lock.json
@@ -20,7 +19,6 @@ yarn-error.log*
 .classpath
 .project
 *.iml
-*/*.iml
 .idea
 .vscode
 *.suo
@@ -35,7 +33,6 @@ logs/*
 # docs
 .docusaurus
 .cache-loader
-neta-doc/build/
 **/build/
 
 # Local profiler installations
