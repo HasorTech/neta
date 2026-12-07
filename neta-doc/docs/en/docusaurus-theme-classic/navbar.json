@@ -1,0 +1,25 @@
+{
+  "item.label.ORM": {
+    "message": "ORM",
+    "description": "ORM"
+  },
+  "item.label.Integration": {
+    "message": "Integration",
+    "description": "Integration"
+  },
+  "item.label.Faker": {
+    "message": "Faker",
+    "description": "Faker"
+  },
+  "item.label.码云": {
+    "message": "Gitee",
+    "description": "码云"
+  },
+  "item.label.Github": {
+    "message": "Github",
+    "description": "Github"
+  },
+  "item.label.发布版本": {
+    "message": "Releases"
+  }
+}
