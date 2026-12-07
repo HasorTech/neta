@@ -6,16 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.udp;
-
-import static net.hasor.neta.channel.AbstractSoTest.globalConf;
-import static net.hasor.neta.channel.AbstractSoTest.safePort;
-
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetChannel;
@@ -24,6 +18,9 @@ import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.codec.HandlerUtils;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.channel.AbstractSoTest.globalConf;
+import static net.hasor.neta.channel.AbstractSoTest.safePort;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -58,12 +55,13 @@ public class UdpNeta2NetaTest {
 
         // wait finish
         int i = 100 * 50; // max 5sec
+
         while ((serverRcvData.isEmpty() || clientRcvData.isEmpty()) && i-- > 0) {
             ThreadUtils.sleep(100);
         }
 
-        assert serverRcvData.get(0).equals("Hello Server, this message form client.");
-        assert clientRcvData.get(0).equals("Hello Client, this message form server.");
+        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message form client.");
+        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message form server.");
 
         neta.shutdown();
     }

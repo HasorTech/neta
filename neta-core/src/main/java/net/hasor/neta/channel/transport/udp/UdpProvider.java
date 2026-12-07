@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.channels.DatagramChannel;
 import net.hasor.neta.channel.*;
+
 /**
  * UDP transport provider for Neta.
  * @author 赵永春 (zyc@hasor.net)
@@ -37,7 +38,16 @@ public class UdpProvider implements AsyncChannelProvider {
     @Override
     public AsyncServerChannel createServerChannel(long channelId, SoContext context, SocketAddress listenAddr, SoConfig soConfig) throws IOException {
         DatagramChannel channel = DatagramChannel.open();
-        return new UdpAsyncServerChannel(channelId, channel, context, listenAddr, soConfig);
+        try {
+            return new UdpAsyncServerChannel(channelId, channel, context, listenAddr, soConfig);
+        } catch (IOException | RuntimeException | Error failure) {
+            try {
+                channel.close();
+            } catch (IOException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
+        }
     }
 
     /**
@@ -52,7 +62,16 @@ public class UdpProvider implements AsyncChannelProvider {
     @Override
     public AsyncChannel createClientChannel(long channelId, SoContext context, SocketAddress remoteAddr, SoConfig soConfig) throws IOException {
         DatagramChannel channel = DatagramChannel.open();
-        return new UdpAsyncClientChannel(channelId, channel, context, remoteAddr, soConfig);
+        try {
+            return new UdpAsyncClientChannel(channelId, channel, context, remoteAddr, soConfig);
+        } catch (IOException | RuntimeException | Error failure) {
+            try {
+                channel.close();
+            } catch (IOException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
+        }
     }
 
     /**

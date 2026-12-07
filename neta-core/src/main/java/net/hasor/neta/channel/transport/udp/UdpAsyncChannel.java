@@ -13,6 +13,7 @@ import java.nio.channels.DatagramChannel;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.*;
+
 /**
  * Base asynchronous channel wrapper for the view of a single UDP peer.
  * <p>This type acts as the lightweight transport adapter behind {@link UdpChannel}. It stores the
@@ -35,21 +36,22 @@ import net.hasor.neta.channel.*;
  *                                   ▼
  *                         onFinal(...) -> writing=false
  * </pre>
- * <p><b>Responsibility boundary:</b> this class only owns the shared address view and send gate;
+ * <p><b>Responsibility boundary:</b> this class owns the peer address view, its closure state, and the send gate;
  * the actual receive loop is driven by higher-level client or server channel types.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  * @see java.nio.channels.DatagramChannel
  */
 public class UdpAsyncChannel implements AsyncChannel {
-    protected final long              channelId;
-    protected final DatagramChannel   channel;
-    protected final InetSocketAddress localAddress;
-    protected final InetSocketAddress remoteAddress;
-    protected final SoContextService  context;
-    protected final UdpSoConfig       soConfig;
+    protected final  long              channelId;
+    protected final  DatagramChannel   channel;
+    protected final  InetSocketAddress localAddress;
+    protected final  InetSocketAddress remoteAddress;
+    protected final  SoContextService  context;
+    protected final  UdpSoConfig       soConfig;
     //
-    protected final AtomicBoolean writing;
+    protected final  AtomicBoolean     writing;
+    private volatile boolean           closed;
 
     /**
      * Create a UDP asynchronous channel wrapper.
@@ -107,25 +109,54 @@ public class UdpAsyncChannel implements AsyncChannel {
         return this.remoteAddress;
     }
 
-    //
-
     /**
-     * Determine whether the underlying DatagramChannel is still open.
-     * @return true if the channel is open
+     * Return whether this peer view and its shared DatagramChannel are both open.
+     * @return true if this peer can still use the socket
      */
     @Override
     public boolean isOpen() {
-        return this.channel.isOpen();
+        return !this.closed && this.channel.isOpen();
+    }
+
+    @Override
+    public boolean isInputShutdown() {
+        return false;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return false;
+    }
+
+    @Override
+    public boolean supportsInputShutdown() {
+        return false;
+    }
+
+    @Override
+    public Future<Void> shutdownInput() throws IOException {
+        throw new UnsupportedOperationException("Input shutdown is not supported");
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        return false;
+    }
+
+    @Override
+    public void shutdownOutput() throws IOException {
+        throw new UnsupportedOperationException("Output shutdown is not supported");
     }
 
     /**
      * Close the current UDP asynchronous channel.
-     * <p>The base implementation does not actively close any resources. Concrete subclasses manage
-     * their own lifecycle.
+     * <p>Closing this peer view leaves the shared socket available to other peers.
+     * Concrete subclasses own any socket-level cleanup.
      * @throws IOException if an I/O error occurs while closing
      */
     @Override
     public void close() throws IOException {
+        this.closed = true;
     }
 
     /**
@@ -166,7 +197,17 @@ public class UdpAsyncChannel implements AsyncChannel {
     protected void asyncWrite(NetChannel channel, SoSndContext wContext) {
         UdpWriteTask task = new UdpWriteTask(channel, this.channel, wContext, this.context);
         this.context.submitSoTask(task, this).onFinal(f -> {
+            Throwable failure = f.getCause();
+            if (failure == null && f.isCancelled()) {
+                failure = new SoCloseException("UDP write task cancelled");
+            }
+            if (failure != null) {
+                // A failed task must not leave send futures and owned buffers stranded in the queue.
+                wContext.purge(failure);
+            }
             this.writing.set(false);
+            // An enqueue can race the previous task's empty check while the gate was still held.
+            this.write(channel, wContext);
         });
     }
 }

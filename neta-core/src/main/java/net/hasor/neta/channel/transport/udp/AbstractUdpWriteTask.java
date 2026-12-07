@@ -13,6 +13,7 @@ import java.nio.channels.ShutdownChannelGroupException;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.*;
+
 /**
  * Abstract skeletal implementation of a UDP send task.
  * <p>This class breaks one send attempt into a consistent sequence of stages: fetch pending data
@@ -71,11 +72,11 @@ import net.hasor.neta.channel.*;
  */
 public abstract class AbstractUdpWriteTask extends DefaultSoTask {
     protected final SoContextService context;
-    private final NetChannel         netChannel;
-    private final NetMonitor         monitor;
-    private final SoSndContext       wContext;
-    private byte[]                   sendData;
-    private int                      timeoutRetryCnt = 0;
+    private final   NetChannel       netChannel;
+    private final   NetMonitor       monitor;
+    private final   SoSndContext     wContext;
+    private         byte[]           sendData;
+    private         int              timeoutRetryCnt = 0;
 
     /**
      * Create a UDP write task.
@@ -149,7 +150,6 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
             }
         }
 
-        // Perform the send.
         if (this.sendData != null) {
             try {
                 int write = this.doSend(this.sendData);
@@ -170,7 +170,7 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
         // Try to finalize the current send item after its payload has been drained.
         if (this.sendData == null) {
             SoSndData sndData = this.wContext.peekData();
-            if (!sndData.hasReadable()) {
+            if (sndData != null && !sndData.hasReadable()) {
                 this.wContext.popData();
                 this.submitTask(new SoDelayTask(0)).onFinal(f -> {
                     sndData.completed();
@@ -178,7 +178,6 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
             }
         }
 
-        // Continue processing the remaining queue items.
         this.continueTask();
     }
 
@@ -198,14 +197,17 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
             if (maxRetry > 0 && this.timeoutRetryCnt < maxRetry) {
                 this.timeoutRetryCnt++;
                 this.delayTask(cfg.getSndWriteRetryIntervalMs(), TimeUnit.MILLISECONDS);
-                return true; // Retry later after a delay.
+                return true;
             }
+
             // Retries are exhausted, or retry is disabled. Notify the timeout and discard the current packet.
             String retryInfo = maxRetry > 0 ? ", tried " + this.timeoutRetryCnt + " time(s)" : "";
             this.timeoutRetryCnt = 0;
             this.sendData = null;
             String errorMsg = "send data timeout with " + this.netChannel.getConfig().getSoWriteTimeoutMs() + " milliseconds" + retryInfo + ".";
-            this.context.notifySndChannelException(channelId, false, new SoWriteTimeoutException(errorMsg));
+            SoWriteTimeoutException failure = new SoWriteTimeoutException(errorMsg);
+            this.failCurrentData(failure, wContext);
+            this.context.notifySndChannelException(channelId, false, failure);
             return false; // Fall through so try-finish can pop the discarded item.
         }
 
@@ -216,9 +218,19 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
             this.purgeSndData(e, wContext);
         } else {
             finalErr = new SoSndException(e.getMessage(), e);
+            this.sendData = null;
+            this.timeoutRetryCnt = 0;
+            this.failCurrentData(finalErr, wContext);
             this.context.notifySndChannelException(channelId, false, finalErr);
         }
         return false;
+    }
+
+    private void failCurrentData(Throwable failure, SoSndContext wContext) {
+        SoSndData current = wContext.peekData();
+        if (current != null) {
+            current.failed(failure);
+        }
     }
 
     /**

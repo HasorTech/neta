@@ -16,6 +16,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.hasor.cobble.concurrent.future.Future;
@@ -23,6 +24,7 @@ import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.DefaultSoTask;
 import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.SoDelayTask;
+
 /**
  * Shared datagram I/O engine for UDP and UDP-based protocols.
  * <p>This class owns the underlying {@link DatagramChannel}, the matching {@link Selector}, one
@@ -43,13 +45,17 @@ import net.hasor.neta.channel.SoDelayTask;
  * @version 2026-02-21
  */
 public class UdpTransport implements Closeable {
-    private final DatagramChannel  channel;
-    private final Selector         selector;
-    private final SoContextService context;
-    private final ByteBuffer       receiveBuffer;
-    private final Object           taskOwner;
-    private final AtomicBoolean    closed         = new AtomicBoolean(false);
-    private volatile int           selectorPollMs = 100;
+    private static final int              RECEIVE_IDLE   = 0;
+    private static final int              RECEIVE_ACTIVE = 1;
+    private static final int              RECEIVE_CLOSED = 2;
+    private final        DatagramChannel  channel;
+    private final        Selector         selector;
+    private final        SoContextService context;
+    private final        ByteBuffer       receiveBuffer;
+    private final        Object           taskOwner;
+    private final        AtomicBoolean    closed         = new AtomicBoolean(false);
+    private final        AtomicInteger    receiveState   = new AtomicInteger(RECEIVE_IDLE);
+    private volatile     int              selectorPollMs = 100;
 
     /**
      * Create a UDP transport.
@@ -60,10 +66,20 @@ public class UdpTransport implements Closeable {
      * @throws IOException if an I/O error occurs during initialization
      */
     private UdpTransport(DatagramChannel channel, SoContextService context, int receiveBufferSize, Object taskOwner) throws IOException {
+        if (receiveBufferSize <= 0) {
+            throw new IllegalArgumentException("Receive packet size must be positive");
+        }
+
         this.channel = channel;
-        this.selector = Selector.open();
         this.context = context;
         this.receiveBuffer = ByteBuffer.allocateDirect(receiveBufferSize);
+
+        try {
+            this.selector = Selector.open();
+        } catch (IOException | RuntimeException | Error failure) {
+            this.releaseReceiveBuffer();
+            throw failure;
+        }
         this.taskOwner = taskOwner;
     }
 
@@ -79,7 +95,16 @@ public class UdpTransport implements Closeable {
      */
     public static UdpTransport open(SoContextService context, int receiveBufferSize, Object taskOwner) throws IOException {
         DatagramChannel channel = DatagramChannel.open();
-        return new UdpTransport(channel, context, receiveBufferSize, taskOwner);
+        try {
+            return new UdpTransport(channel, context, receiveBufferSize, taskOwner);
+        } catch (IOException | RuntimeException | Error failure) {
+            try {
+                channel.close();
+            } catch (IOException closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
+        }
     }
 
     /**
@@ -162,6 +187,12 @@ public class UdpTransport implements Closeable {
             onClose.run();
             return;
         }
+        if (!this.receiveState.compareAndSet(RECEIVE_IDLE, RECEIVE_ACTIVE)) {
+            if (this.closed.get()) {
+                onClose.run();
+            }
+            return;
+        }
 
         try {
             if (this.selector.select(this.selectorPollMs) > 0) {
@@ -171,6 +202,16 @@ public class UdpTransport implements Closeable {
             onError.accept(e);
         } catch (Exception e) {
             onError.accept(new IOException("receive loop error", e));
+        } finally {
+            // Close may end I/O immediately, but the callback still owns this buffer until it returns.
+            if (!this.receiveState.compareAndSet(RECEIVE_ACTIVE, RECEIVE_IDLE)) {
+                this.releaseReceiveBuffer();
+            }
+        }
+
+        if (this.closed.get()) {
+            onClose.run();
+            return;
         }
 
         this.submitTask(new SoDelayTask(0)).onFinal(f -> {
@@ -241,10 +282,16 @@ public class UdpTransport implements Closeable {
                 this.channel.close();
             } catch (Exception ignored) {
             }
+            if (this.receiveState.getAndSet(RECEIVE_CLOSED) != RECEIVE_ACTIVE) {
+                this.releaseReceiveBuffer();
+            }
+        }
+    }
+
+    private void releaseReceiveBuffer() {
+        if (ByteBufUtils.CLEANER != null) {
             try {
-                if (ByteBufUtils.CLEANER != null) {
-                    ByteBufUtils.CLEANER.freeDirectBuffer(this.receiveBuffer);
-                }
+                ByteBufUtils.CLEANER.freeDirectBuffer(this.receiveBuffer);
             } catch (Exception ignored) {
             }
         }

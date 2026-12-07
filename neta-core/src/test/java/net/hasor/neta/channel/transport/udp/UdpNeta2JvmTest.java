@@ -6,9 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.udp;
-
-import static net.hasor.neta.channel.AbstractSoTest.safePort;
-
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -16,14 +13,13 @@ import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import org.junit.Test;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.channel.AbstractSoTest.safePort;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -45,7 +41,8 @@ public class UdpNeta2JvmTest {
                 ByteBuffer buffer = ByteBuffer.allocate(4096);
                 SocketAddress receive = channel.receive(buffer);
                 buffer.flip();
-                byte[] byteArray = ByteBuf.wrap(buffer).asByteArray();
+                byte[] byteArray = new byte[buffer.remaining()];
+                buffer.get(byteArray);
 
                 udpRead.set(StringUtils.equals(new String(byteArray), "Hello UDP"));
 

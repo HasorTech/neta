@@ -6,21 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.udp;
-
-import static net.hasor.neta.channel.AbstractSoTest.*;
-
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import org.junit.Test;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.channel.AbstractSoTest.*;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -34,14 +30,20 @@ public class UdpJvm2NetaTest {
         NetManager neta = new NetManager(globalConf());
 
         AtomicBoolean udpRead = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<ByteBuf> observed = new java.util.concurrent.atomic.AtomicReference<>();
+
         ProtoInitializer initializer = ProtoHelper.standard().nextDecoder((ProtoHandler<ByteBuf, String>) (context, src, dst) -> {
             while (src.hasMore()) {
                 ByteBuf data = src.takeMessage();
-                int len = data.readableBytes();
-                byte[] bytes = new byte[len];
-                data.readBytes(bytes);
-                udpRead.set(StringUtils.equals(new String(bytes), "Hello UDP"));
-                data.markReader();
+                observed.set(data.retain());
+                try {
+                    int len = data.readableBytes();
+                    byte[] bytes = new byte[len];
+                    data.readBytes(bytes);
+                    udpRead.set(StringUtils.equals(new String(bytes), "Hello UDP"));
+                } finally {
+                    data.release();
+                }
             }
             return ProtoStatus.Next;
         }).build();
@@ -65,7 +67,16 @@ public class UdpJvm2NetaTest {
                 break;
             }
         }
-        assert udpRead.get();
-        neta.shutdown();
+
+        try {
+            assert udpRead.get();
+            neta.shutdown();
+            org.junit.jupiter.api.Assertions.assertEquals(1, observed.get().refCnt(), "only the observer may retain received content");
+        } finally {
+            neta.shutdown();
+            if (observed.get() != null) {
+                observed.get().release();
+            }
+        }
     }
 }

@@ -16,6 +16,7 @@ import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
+
 /**
  * Connected UDP client transport built on top of {@link UdpTransport}.
  * <p>After {@link #connectTo(ProtoInitializer, Future)} is called, it creates an
@@ -54,9 +55,10 @@ import net.hasor.neta.channel.*;
  * @see DatagramChannel
  */
 public class UdpAsyncClientChannel extends UdpAsyncChannel {
-    private static final Logger      logger = Logger.getLogger(UdpAsyncClientChannel.class);
-    protected final UdpTransport     transport;
-    protected final ByteBufAllocator bufAllocator;
+    private static final Logger           logger = Logger.getLogger(UdpAsyncClientChannel.class);
+    protected final      UdpTransport     transport;
+    protected final      ByteBufAllocator bufAllocator;
+    private volatile     SocketAddress    connectedLocalAddress;
 
     /**
      * Create a UDP client asynchronous channel.
@@ -70,6 +72,7 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
     protected UdpAsyncClientChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig) throws IOException {
         super(channelId, channel, context, remoteAddress, soConfig);
 
+        this.connectedLocalAddress = super.getLocalAddress();
         this.bufAllocator = this.context.getByteBufAllocator();
         int rcvPacketSize = UdpSoConfigUtils.getRcvPacketSize(this.soConfig);
         this.transport = UdpTransport.wrap(channelId, channel, this.context, rcvPacketSize, this);
@@ -84,10 +87,14 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         if (this.context.getConfig().isPrintLog()) {
             logger.info("udpClientSide(" + this.getChannelId() + ") close.");
         }
+        super.close();
         this.transport.close();
     }
 
-    //
+    @Override
+    public SocketAddress getLocalAddress() {
+        return this.connectedLocalAddress;
+    }
 
     /**
      * Establish the UDP client connection, create the framework channel, and start the receive loop.
@@ -99,9 +106,10 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         // Perform the underlying connect.
         try {
             this.transport.connect(this.remoteAddress);
+            this.connectedLocalAddress = this.transport.getLocalAddress();
         } catch (Throwable e) {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);
-            future.failed(e);
+            this.failConnect(future, e);
             return;
         }
 
@@ -109,11 +117,11 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         UdpChannel channel;
         try {
             String remoteID = this.remoteAddress.getAddress().getHostAddress() + ":" + this.remoteAddress.getPort();
-            UdpAsyncChannel asyncChannel = new UdpAsyncChannel(this.channelId, this.channel, this.context, this.remoteAddress, this.soConfig);
-            channel = this.newChannel(remoteID, asyncChannel, initializer);
+            // The connected client owns its socket and selector; close must reach this transport owner.
+            channel = this.newChannel(remoteID, this, initializer);
         } catch (Throwable e) {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);
-            future.failed(e);
+            this.failConnect(future, e);
             return;
         }
 
@@ -134,8 +142,17 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);
             SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
             this.context.notifyConnectChannelException(channel.getChannelId(), true, ee);
-            future.failed(e);
+            this.failConnect(future, e);
         }
+    }
+
+    private void failConnect(Future<NetChannel> future, Throwable failure) {
+        try {
+            this.close();
+        } catch (IOException closing) {
+            failure.addSuppressed(closing);
+        }
+        future.failed(failure);
     }
 
     /**
