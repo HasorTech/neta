@@ -30,8 +30,6 @@ final class TelCommandObject extends AttributeObject implements TelCommand, TelC
         this.telPhase = TelPhase.Prepare;
         this.requestCommand = requestCommand;
         this.requestArgs = requestArgs;
-        this.requestBody = null;
-        this.cancel = false;
     }
 
     @Override
@@ -59,8 +57,8 @@ final class TelCommandObject extends AttributeObject implements TelCommand, TelC
         return this.telPhase;
     }
 
-    void currentPhase(TelPhase telPhase) {
-        this.telPhase = telPhase;
+    void complete() {
+        this.telPhase = TelPhase.Complete;
     }
 
     int commandBodyLength(ByteBuf input, Charset charset) {
@@ -68,14 +66,17 @@ final class TelCommandObject extends AttributeObject implements TelCommand, TelC
     }
 
     String doCommand() throws Throwable {
+        this.telPhase = TelPhase.Running;
         if (this.cancel) {
             return "";
         }
+
         return this.executor.doCommand(this);
     }
 
-    void setCommandBody(String commandBody) {
+    void prepareBody(String commandBody) {
         this.requestBody = commandBody;
+        this.telPhase = TelPhase.StandBy;
     }
 
     @Override

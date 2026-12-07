@@ -23,9 +23,68 @@ import java.util.concurrent.ThreadFactory;
  * @version : 2019年10月30日
  */
 public class TelConfig {
-    private ThreadFactory threadFactory;
-    private int           workSize = 2;
-    private boolean       silent   = false;
+    private TelAuthenticator authenticator;
+    private int              maxAuthenticationFailures = 3;
+    private ThreadFactory    threadFactory;
+    private int              workSize                  = 2;
+    private boolean          silent                    = false;
+
+    private int  maxSessions       = Integer.MAX_VALUE;
+    private int  maxPendingBytes   = Integer.MAX_VALUE;
+    private long idleTimeoutMillis = 0;
+
+    public TelAuthenticator getAuthenticator() {
+        return this.authenticator;
+    }
+
+    public void setAuthenticator(TelAuthenticator authenticator) {
+        this.authenticator = authenticator;
+    }
+
+    public int getMaxAuthenticationFailures() {
+        return this.maxAuthenticationFailures;
+    }
+
+    /** 允许的口令错误次数；-1 表示不限制。 */
+    public void setMaxAuthenticationFailures(int value) {
+        if (value != -1 && value < 1) {
+            throw new IllegalArgumentException("maxAuthenticationFailures must be positive or -1");
+        }
+        this.maxAuthenticationFailures = value;
+    }
+
+    public int getMaxSessions() {
+        return this.maxSessions;
+    }
+
+    public void setMaxSessions(int value) {
+        if (value < 1) {
+            throw new IllegalArgumentException("maxSessions must be positive");
+        }
+        this.maxSessions = value;
+    }
+
+    public int getMaxPendingBytes() {
+        return this.maxPendingBytes;
+    }
+
+    public void setMaxPendingBytes(int value) {
+        if (value < 1) {
+            throw new IllegalArgumentException("maxPendingBytes must be positive");
+        }
+        this.maxPendingBytes = value;
+    }
+
+    public long getIdleTimeoutMillis() {
+        return this.idleTimeoutMillis;
+    }
+
+    public void setIdleTimeoutMillis(long value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("idleTimeoutMillis must be nonnegative");
+        }
+        this.idleTimeoutMillis = value;
+    }
 
     public ThreadFactory getThreadFactory() {
         return this.threadFactory;

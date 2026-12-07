@@ -8,9 +8,9 @@
 package net.hasor.tconsole.client;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import net.hasor.cobble.StringUtils;
 import net.hasor.tconsole.launcher.telnet.SocketTelService;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import static net.hasor.tconsole.TelOptions.ENDCODE_OF_SILENT;
 import static net.hasor.tconsole.TelOptions.SILENT;
 
@@ -18,17 +18,13 @@ public class ClientTest {
 
     @Test
     public void attribute_test_1() throws IOException {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
-            server.start(new InetSocketAddress("127.0.0.1", port), s -> true);
-            //
+            server.start(new InetSocketAddress("127.0.0.1", 0), s -> true);
+
             client.setAttribute("abc", "cba");
-            client.connectTo(new InetSocketAddress("127.0.0.1", port));
-            //
-            assert "cba".equals(client.sendCommand("get abc"));
+            client.connectTo(server.getListenAddress());
+
+            assert StringUtils.equals("cba", client.sendCommand("get abc"));
         }
     }
 
@@ -39,24 +35,23 @@ public class ClientTest {
                 client.setAttribute(SILENT, "cba");
                 assert false;
             } catch (Exception e) {
-                assert "the client does not support set SILENT attribute.".equals(e.getMessage());
+                assert StringUtils.equals("the client does not support set SILENT attribute.", e.getMessage());
             }
 
             try {
                 client.setAttribute(ENDCODE_OF_SILENT, "cba");
                 assert false;
             } catch (Exception e) {
-                assert "the client does not support set ENDCODE_OF_SILENT attribute.".equals(e.getMessage());
+                assert StringUtils.equals("the client does not support set ENDCODE_OF_SILENT attribute.", e.getMessage());
             }
-            //
+
             client.setAttribute("abc", "cba");
-            assert true;
 
             try {
                 client.sendCommand("abc");
                 assert false;
             } catch (Exception e) {
-                assert "the TelClient has been closed or not init.".equals(e.getMessage());
+                assert StringUtils.equals("the TelClient has been closed or not init.", e.getMessage());
             }
         }
     }

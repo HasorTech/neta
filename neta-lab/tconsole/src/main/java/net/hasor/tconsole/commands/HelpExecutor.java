@@ -8,6 +8,8 @@
 package net.hasor.tconsole.commands;
 import java.io.StringWriter;
 import java.util.List;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.tconsole.TelCommand;
 import net.hasor.tconsole.TelContext;
@@ -33,11 +35,12 @@ public class HelpExecutor implements TelExecutor {
         TelContext finder = telCommand.getSession().getTelContext();
         List<String> cmdNames = finder.getCommandNames();
         StringWriter sw = new StringWriter();
-        if (cmdNames == null || cmdNames.isEmpty()) {
+        if (CollectionUtils.isEmpty(cmdNames)) {
             return "there is nothing command to display information.";
         }
+
         String[] args = telCommand.getCommandArgs();
-        if (args != null && args.length > 0) {
+        if (ArrayUtils.isNotEmpty(args)) {
             String cmdName = args[0];
             TelExecutor cmd = finder.findCommand(cmdName);
             if (cmd != null) {
@@ -48,7 +51,7 @@ public class HelpExecutor implements TelExecutor {
             }
             return sw.toString();
         }
-        //
+
         cmdNames.remove("help");
         cmdNames.remove("man");
         int maxLength = 0;
@@ -56,6 +59,7 @@ public class HelpExecutor implements TelExecutor {
             maxLength = name.length() > maxLength ? name.length() : maxLength;
         }
         maxLength = maxLength + 2;
+
         for (String name : cmdNames) {
             TelExecutor cmd = finder.findCommand(name);
             sw.write(" - " + StringUtils.rightPad(name, maxLength, " ") + cmd.helpInfo().split("\r\n")[0]);
@@ -63,6 +67,7 @@ public class HelpExecutor implements TelExecutor {
                 sw.write("\r\n");
             }
         }
+
         return sw.toString();
     }
 }

@@ -18,9 +18,9 @@ import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.cobble.logging.LoggerFactory;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.tconsole.TelAuthenticator;
 import net.hasor.tconsole.TelContext;
 import net.hasor.tconsole.TelExecutor;
-import net.hasor.tconsole.TelPhase;
 import net.hasor.tconsole.TelSession;
 import static net.hasor.tconsole.TelOptions.*;
 import static net.hasor.tconsole.launcher.TelUtils.aBoolean;
@@ -32,20 +32,28 @@ import static net.hasor.tconsole.launcher.TelUtils.aInteger;
  * @version : 2016年09月20日
  */
 public abstract class TelSessionObject extends AttributeObject implements TelSession {
-    private static final Logger             logger = LoggerFactory.getLogger(TelSessionObject.class);
-    private final        String             sessionID;      //
-    private final        ByteBuf            dataReader;     // 输入流
-    private final        Writer             dataWriter;     // 输出流
-    private final        AbstractTelService telContext;     //
-    private              TelCommandObject   currentCommand; // 当前命令
-    private final        AtomicInteger      atomicInteger;  // 指令计数器
+    private static final Logger             logger       = LoggerFactory.getLogger(TelSessionObject.class);
+    private final        String             sessionID;
+    private final        AbstractTelService telContext;
+    private final        ByteBuf            dataReader;
+    private final        Writer             dataWriter;
+    private final        AtomicInteger      commandCount = new AtomicInteger();
+    private              TelCommandObject   currentCommand;
+
+    private final TelAuthenticator authenticator;
+    private final int              maxAuthenticationFailures;
+    private       boolean          authenticated;
+    private       int              authenticationFailures;
 
     public TelSessionObject(AbstractTelService telContext, ByteBuf dataReader, Writer dataWriter) {
         this.sessionID = UUID.randomUUID().toString().replace("-", "");
         this.telContext = telContext;
         this.dataReader = dataReader;
         this.dataWriter = dataWriter;
-        this.atomicInteger = new AtomicInteger(0);
+
+        this.authenticator = telContext.getAuthenticator();
+        this.maxAuthenticationFailures = telContext.getMaxAuthenticationFailures();
+        this.authenticated = this.authenticator == null;
     }
 
     @Override
@@ -55,7 +63,7 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
 
     @Override
     public int currentCounter() {
-        return this.atomicInteger.get();
+        return this.commandCount.get();
     }
 
     @Override
@@ -78,52 +86,87 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
         }
     }
 
+    public final boolean isAuthenticated() {
+        return this.authenticated;
+    }
+
+    /** 认证输入不进入命令解析，不计入指令计数，也不写入执行日志。 */
+    private void authenticate(String password) {
+        boolean accepted;
+        try {
+            accepted = this.authenticator.authenticate(this, password);
+        } catch (Exception failure) {
+            // 校验异常按失败处理，不把可能包含口令的异常内容输出到终端或日志。
+            logger.warn("tConsole -> authentication verifier failed");
+            accepted = false;
+        }
+
+        if (accepted) {
+            this.authenticated = true;
+            this.writeMessageLine("Authentication successful.");
+            this.printCmd();
+            return;
+        }
+
+        this.writeMessageLine("Invalid password.");
+        if (this.maxAuthenticationFailures != -1 && ++this.authenticationFailures >= this.maxAuthenticationFailures) {
+            this.writeMessageLine("Too many authentication failures.");
+            this.dataReader.clear();
+            this.close();
+        } else {
+            this.writeMessageLine("Password:");
+        }
+    }
+
     private void printCmd() {
         boolean silent = aBoolean(this, SILENT);    // 静默
         if (!silent) {
-            writeMessage(TelUtils.CMD);
+            writeMessage(this.telContext.getPrompt());
         }
     }
 
     public boolean tryReceiveEvent() throws IOException {
-        // .创造命令
-        if (this.currentCommand == null) {
-            boolean blankLine = this.dataReader.hasLine();
-            if (blankLine) {
-                try {
-                    String readData = this.dataReader.readLine(StandardCharsets.UTF_8).trim();
-                    this.dataReader.flush();
-                    if (StringUtils.isBlank(readData)) {
-                        this.printCmd();
-                        return true;
-                    }
+        if (this.isClose() || aBoolean(this, CLOSE_SESSION)) {
+            return false;
+        }
 
-                    this.currentCommand = this.createTelCommand(readData);
-                    this.currentCommand.currentPhase(TelPhase.Prepare);
-                } catch (Exception e) {
-                    this.dataReader.clear(); // 清掉缓冲区，重新接收
-                    writeMessageLine(e.getMessage());
+        if (this.currentCommand == null) {
+            if (!this.dataReader.hasLine()) {
+                return false;
+            }
+
+            try {
+                String readData = this.dataReader.readLine(StandardCharsets.UTF_8);
+                this.dataReader.flush();
+                if (!this.authenticated) {
+                    this.authenticate(readData);
+                    return true;
+                }
+
+                readData = readData.trim();
+                if (StringUtils.isBlank(readData)) {
                     this.printCmd();
                     return true;
                 }
-            } else {
-                return false;
+
+                this.currentCommand = this.createTelCommand(readData);
+            } catch (Exception e) {
+                this.dataReader.clear();
+                writeMessageLine(e.getMessage());
+                this.printCmd();
+                return true;
             }
         }
 
-        // .命令如果还未结束那么继续等待输入
+        // 命令行已消费；分段到达的正文留在缓冲区，交给同一条命令继续读取。
         int cmdBodyLen = this.currentCommand.commandBodyLength(this.dataReader, StandardCharsets.UTF_8);
         if (cmdBodyLen == -1) {
             return true;
         }
 
-        // .设置Body
         String readData = this.dataReader.readString(cmdBodyLen, StandardCharsets.UTF_8);
         this.dataReader.flush();
-        this.currentCommand.setCommandBody(readData);
-        this.currentCommand.currentPhase(TelPhase.StandBy);
-
-        // .执行命令
+        this.currentCommand.prepareBody(readData);
         this.execCommand(this.currentCommand);
         this.currentCommand = null;
         return true;
@@ -134,7 +177,6 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
         long doStartTime = System.currentTimeMillis();
         String result;
         try {
-            command.currentPhase(TelPhase.Running);
             result = command.doCommand();
         } catch (Throwable e) {
             StringWriter sw = new StringWriter();
@@ -142,7 +184,6 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
             result = sw.toString();
         }
 
-        // .输出成本
         boolean silent = aBoolean(this, SILENT);    // 静默
         boolean cost = aBoolean(this, COST);        // 成本
         if (!silent && cost) {
@@ -153,6 +194,7 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
         if (StringUtils.isNotBlank(result)) {
             writeMessageLine(result);
         }
+
         boolean doClose = aBoolean(this, CLOSE_SESSION);
         if (doClose) {
             if (!silent) {
@@ -162,12 +204,12 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
         } else {
             this.printCmd();
         }
-        command.currentPhase(TelPhase.Complete);
-        this.atomicInteger.incrementAndGet(); // 计数器 ++
-        //
-        // .达到最大命令执行数，自动关闭session
+
+        command.complete();
+        this.commandCount.incrementAndGet();
+
         int executorNum = aInteger(this, MAX_EXECUTOR_NUM);
-        if (executorNum > 0 && this.atomicInteger.get() >= executorNum) {
+        if (executorNum > 0 && this.commandCount.get() >= executorNum) {
             this.close();
         }
     }
@@ -176,14 +218,16 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
         String requestCMD = inputString;
         String requestArgs = "";
         int cmdIndex = inputString.indexOf(" ");
-        if (inputString.indexOf(" ") > 0) {
+        if (cmdIndex > 0) {
             requestCMD = inputString.substring(0, cmdIndex);
             requestArgs = inputString.substring(cmdIndex + 1);
         }
+
         TelExecutor executor = this.telContext.findCommand(requestCMD);
         if (executor == null) {
             throw new UnsupportedOperationException("'" + requestCMD + "' is bad command.");
         }
+
         if (StringUtils.isBlank(requestArgs)) {
             return new TelCommandObject(this, executor, requestCMD, new String[0]);
         } else {
@@ -193,9 +237,8 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
 
     @Override
     public void close(int afterSeconds, boolean countdown) {
-        // .设置关闭状态
         this.setAttribute(CLOSE_SESSION, "true");
-        // .倒计时
+
         if (afterSeconds > 0) {
             try {
                 for (int i = afterSeconds; i > 0; i--) {
@@ -204,7 +247,9 @@ public abstract class TelSessionObject extends AttributeObject implements TelSes
                     }
                     Thread.sleep(1000);
                 }
-            } catch (Exception e) { /**/ }
+            } catch (Exception ignored) {
+                // 倒计时中断时，会话的关闭标记已经生效。
+            }
         }
     }
 }

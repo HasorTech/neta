@@ -65,31 +65,35 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
     }
 
     public Future<HostTelService> startAt(boolean async, Reader input, Writer output) {
-        if (this.signal.compareAndSet(false, true)) {
-            ByteBuf dstCache = ByteBufAllocator.DEFAULT.buffer();
+        BasicFuture<HostTelService> result = new BasicFuture<>();
+        if (!this.signal.compareAndSet(false, true)) {
+            result.failed(new IllegalStateException("tConsole -> has start"));
+            return result;
+        }
+
+        ByteBuf dstCache = ByteBufAllocator.DEFAULT.buffer();
+        try {
             this.telSession = new TelSessionObject(this, dstCache, output) {
                 public boolean isClose() {
                     return false;
                 }
             };
-
-            BasicFuture<HostTelService> result = new BasicFuture<>();
+            this.printWelcome();
             if (async) {
-                this.printWelcome();
                 Thread ioCopyThread = new Thread(() -> this.doIoCopy(input, dstCache, result));
                 ioCopyThread.setDaemon(true);
                 ioCopyThread.setName("tConsole-IoCopy-Thread");
                 ioCopyThread.start();
-            } else {
-                this.printWelcome();
-                this.doIoCopy(input, dstCache, result);
+                return result;
             }
-            return result;
-        } else {
-            BasicFuture<HostTelService> result = new BasicFuture<>();
-            result.failed(new IllegalStateException("tConsole -> has start"));
-            return result;
+        } catch (RuntimeException | Error failure) {
+            // No I/O worker has taken ownership yet.
+            dstCache.release();
+            throw failure;
         }
+
+        this.doIoCopy(input, dstCache, result);
+        return result;
     }
 
     private void printWelcome() {
@@ -97,6 +101,7 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
             logger.info("tConsole -> silent, ignore Welcome info.");
             return;
         }
+
         logger.info("tConsole -> send Welcome info.");
         // Send greeting for a new connection.
         this.telSession.writeMessage("--------------------------------------------\r\n\r\n");
@@ -110,16 +115,11 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
     }
 
     private void doIoCopy(Reader src, ByteBuf dst, BasicFuture<HostTelService> result) {
-        BufferedReader bufferedSrc = new BufferedReader(src);
-        this.runnable.set(true);
-        while (this.signal.get()) {
-            if (aBoolean(this, CLOSE_SESSION)) {
-                this.runnable.set(false);
-                result.completed(this);
-                return;
-            }
-
-            try {
+        Throwable failure = null;
+        try (dst) {
+            BufferedReader bufferedSrc = new BufferedReader(src);
+            this.runnable.set(true);
+            while (this.signal.get() && !aBoolean(this, CLOSE_SESSION)) {
                 if (bufferedSrc.ready()) {
                     dst.writeString(bufferedSrc.readLine() + "\n", StandardCharsets.UTF_8);
                     dst.flush();
@@ -127,16 +127,19 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
                 } else {
                     ThreadUtils.sleep(10);
                 }
-            } catch (Throwable e) {
-                logger.error(e.getMessage(), e);
-                this.runnable.set(false);
-                result.failed(e);
-                return;
             }
+        } catch (Throwable e) {
+            failure = e;
+            logger.error(e.getMessage(), e);
+        } finally {
+            this.runnable.set(false);
         }
 
-        this.runnable.set(false);
-        result.completed(this);
+        if (failure == null) {
+            result.completed(this);
+        } else {
+            result.failed(failure);
+        }
     }
 
     private void doWork(ByteBuf dst) throws IOException {
@@ -156,6 +159,7 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
 
             long t1 = System.currentTimeMillis();
             long t2 = System.currentTimeMillis();
+
             while (this.runnable.get()) {
                 try {
                     Thread.sleep(50);
@@ -169,7 +173,9 @@ public class HostTelService extends AbstractTelService implements TelOptions, Te
                         logger.warn("tConsole -> wait HostTelService exit timeout.");
                         return;
                     }
-                } catch (Exception e) { /**/ }
+                } catch (Exception ignored) {
+                    // 读线程仍负责退出并释放缓冲区。
+                }
             }
             logger.info("tConsole -> HostTelService exit.");
         }

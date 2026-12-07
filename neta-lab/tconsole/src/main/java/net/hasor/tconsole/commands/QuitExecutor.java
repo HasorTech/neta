@@ -30,6 +30,7 @@ public class QuitExecutor implements TelExecutorVoid {
         String[] args = telCommand.getCommandArgs();
         int parseInt = 0;
         int nextCommand = 0;
+
         for (String arg : args) {
             if (arg.startsWith("-next")) {
                 nextCommand = telCommand.getSession().currentCounter() + 2;

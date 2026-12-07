@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.cobble.logging.LoggerFactory;
+import net.hasor.tconsole.TelAuthenticator;
 import net.hasor.tconsole.TelContext;
 import net.hasor.tconsole.TelExecutor;
 import net.hasor.tconsole.TelOptions;
@@ -41,6 +42,19 @@ public abstract class AbstractTelService extends AttributeObject implements TelC
 
     public AbstractTelService() {
         this.applyCommand();
+    }
+
+    /** 命令提示符；应用可覆写，默认保持 tConsole 提示符。 */
+    public String getPrompt() {
+        return TelUtils.CMD;
+    }
+
+    protected TelAuthenticator getAuthenticator() {
+        return null;
+    }
+
+    protected int getMaxAuthenticationFailures() {
+        return 3;
     }
 
     public void silent(boolean silent) {
@@ -85,18 +99,13 @@ public abstract class AbstractTelService extends AttributeObject implements TelC
         }
     }
 
-    private void addCommand(String[] cmdNames, Supplier<? extends TelExecutor> provider) {
-        for (String name : cmdNames) {
-            this.addCommand(name, provider);
-        }
-    }
-
     @Override
     public TelExecutor findCommand(String cmdName) {
         Supplier<? extends TelExecutor> supplier = this.executorMap.get(cmdName);
         if (supplier != null) {
             return supplier.get();
         }
+
         return null;
     }
 

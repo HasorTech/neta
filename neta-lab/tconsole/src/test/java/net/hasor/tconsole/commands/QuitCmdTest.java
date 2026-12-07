@@ -7,44 +7,38 @@
  */
 package net.hasor.tconsole.commands;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import net.hasor.cobble.StringUtils;
 import net.hasor.tconsole.client.TelClient;
 import net.hasor.tconsole.launcher.telnet.SocketTelService;
 import net.hasor.test.tconsole.TestExecutor;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class QuitCmdTest {
     @Test
     public void autoexit_test_1() throws Exception {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
             server.addCommand("test", new TestExecutor());
 
-            server.start(port);
-            client.connectTo(new InetSocketAddress(port));
+            server.start(0);
+            int port = ((InetSocketAddress) server.getListenAddress()).getPort();
+            client.connectTo(new InetSocketAddress("127.0.0.1", port));
 
             client.sendCommand("set a=asd");
             client.sendCommand("exit -next");
             String vat_a = client.sendCommand("get a");
-            assert vat_a.trim().equals("asd");
+            assert StringUtils.equals(vat_a.trim(), "asd");
             assert !client.isConnected(); // exit -next 生效
         }
     }
 
     @Test
     public void exit_n_test_1() throws Exception {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
             server.addCommand("test", new TestExecutor());
 
-            server.start(port);
-            client.connectTo(new InetSocketAddress(port));
+            server.start(0);
+            int port = ((InetSocketAddress) server.getListenAddress()).getPort();
+            client.connectTo(new InetSocketAddress("127.0.0.1", port));
 
             client.sendCommand("exit -n3");
 
@@ -52,7 +46,7 @@ public class QuitCmdTest {
             String res2 = client.sendCommand("set a=123");
             String res3 = client.sendCommand("get a");
             assert !client.isConnected();
-            assert res3.trim().equals("123");
+            assert StringUtils.equals(res3.trim(), "123");
         }
     }
 }

@@ -36,10 +36,10 @@ public class TestExecutor implements TelExecutor {
     @Override
     public String doCommand(TelCommand telCommand) throws Throwable {
         this.doCommand = true;
-        return new ObjectMapper().writeValueAsString(new HashMap<String, String>() {{
-            put("name", telCommand.getCommandName());
-            put("args", StringUtils.join(telCommand.getCommandArgs(), ","));
-            put("body", telCommand.getCommandBody());
-        }});
+        HashMap<String, String> response = new HashMap<>();
+        response.put("name", telCommand.getCommandName());
+        response.put("args", StringUtils.join(telCommand.getCommandArgs(), ","));
+        response.put("body", telCommand.getCommandBody());
+        return new ObjectMapper().writeValueAsString(response);
     }
 }

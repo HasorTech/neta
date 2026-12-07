@@ -8,6 +8,7 @@
 package net.hasor.tconsole.launcher.telnet;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -31,11 +32,11 @@ import net.hasor.tconsole.launcher.TelUtils;
  * @version : 2016年09月20日
  */
 class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
-    private static final Logger     logger = LoggerFactory.getLogger(SocketTelHandler.class);
-    private final Predicate<String> inBoundMatcher;
-    private final SocketTelService  telContext;
-    private final ExecutorService   executor;
-    private final ByteBuf           dataReader;
+    private static final Logger            logger = LoggerFactory.getLogger(SocketTelHandler.class);
+    private final        Predicate<String> inBoundMatcher;
+    private final        SocketTelService  telContext;
+    private final        ExecutorService   executor;
+    private final        ByteBuf           dataReader;
 
     SocketTelHandler(SocketTelService telContext, ExecutorService executor, Predicate<String> inBoundMatcher) {
         this.executor = executor;
@@ -51,15 +52,14 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         InetSocketAddress localAddr = (InetSocketAddress) channel.getLocalAddr();
         String remoteAddrStr = remoteAddr.getAddress().getHostAddress();
 
-        // .不允许连入的情况
-        if (!this.inBoundMatcher.test(remoteAddrStr)) {
-            this.printReject(ctx, remoteAddr, localAddr);
+        if (!this.inBoundMatcher.test(remoteAddrStr) || !this.telContext.acceptSession(channel)) {
+            this.printReject(ctx, remoteAddr);
             channel.close();
             return;
         }
+
         logger.info("tConsole -> accept inBound socket ,remoteAddress = " + remoteAddrStr);
 
-        // .构造会话
         SocketWriter dataWriter = new SocketWriter(channel);
         TelSessionObject sessionObj = new TelSessionObject(this.telContext, this.dataReader, dataWriter) {
             public boolean isClose() {
@@ -71,42 +71,57 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         ctx.context(TelSessionObject.class, sessionObj);
         ctx.context(SocketWriter.class, dataWriter);
 
-        // .异步延迟 200ms 打印欢迎信息，留给例如 silent 生效空间。
-        this.executor.submit(() -> {
-            try {
-                Thread.sleep(200);
-                printWelcome(ctx, remoteAddr, localAddr);
-            } catch (Exception e) {
-                /**/ }
-        });
+        if (!sessionObj.isAuthenticated()) {
+            // 认证提示立即输出；认证前不显示欢迎信息和命令提示符。
+            sessionObj.writeMessageLine("Password:");
+            ctx.sendData(dataWriter.drainMessage().getBytes(StandardCharsets.UTF_8));
+        } else {
+            // .异步延迟 200ms 打印欢迎信息，留给例如 silent 生效空间。
+            this.executor.submit(() -> {
+                try {
+                    Thread.sleep(200);
+                    printWelcome(ctx, remoteAddr, localAddr);
+                } catch (Exception ignored) {
+                    // 欢迎信息是延迟发送的，此时会话可能已经关闭。
+                }
+            });
+        }
 
-        // .创建Session
         logger.info("tConsole -> trigger TelSessionListener.sessionCreated");
     }
 
     @Override
     public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) throws IOException {
+        this.telContext.touchSession((NetChannel) ctx.getChannel());
         TelSessionObject telSession = ctx.context(TelSessionObject.class);
         SocketWriter dataWriter = ctx.context(SocketWriter.class);
 
         while (src.hasMore()) {
             ByteBuf buf = src.takeMessage();
-            if (buf.readableBytes() == 5) {
-                byte[] bytes = new byte[5];
-                buf.getBytes(0, bytes);
-                if (Objects.deepEquals(bytes, new byte[] { (byte) -1, (byte) -12, (byte) -1, (byte) -3, (byte) 6 })) {
-                    logger.info("tConsole -> ^C exit");
+            try {
+                if (buf.readableBytes() == 5) {
+                    byte[] bytes = new byte[5];
+                    buf.getBytes(0, bytes);
+                    if (Objects.deepEquals(bytes, new byte[] { (byte) -1, (byte) -12, (byte) -1, (byte) -3, (byte) 6 })) {
+                        logger.info("tConsole -> ^C exit");
+                        ctx.getChannel().close();
+                        return ProtoStatus.Next;
+                    }
+                }
+
+                if ((long) this.dataReader.readableBytes() + buf.readableBytes() > this.telContext.maxPendingBytes()) {
                     ctx.getChannel().close();
                     return ProtoStatus.Next;
                 }
-            }
 
-            this.dataReader.writeBuffer(buf);
-            this.dataReader.flush();
-            buf.free();
+                this.dataReader.writeBuffer(buf);
+                this.dataReader.flush();
+            } finally {
+                buf.free();
+            }
         }
 
-        // do tryReceiveEvent
+        // A command with an incomplete body can yield without consuming any bytes.
         int lastBufferSize = this.dataReader.readableBytes();
         while (telSession.tryReceiveEvent()) {
             if (lastBufferSize == this.dataReader.readableBytes()) {
@@ -118,12 +133,11 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         String responseMessage = dataWriter.drainMessage();
         boolean closeSession = dataWriter.isCloseRequested() || TelUtils.aBoolean(telSession, TelOptions.CLOSE_SESSION);
 
-        // 输出
-        if (!closeSession && this.dataReader.readableBytes() == 0) {
+        if (!closeSession && telSession.isAuthenticated() && this.dataReader.readableBytes() == 0) {
             boolean noSilent = !TelUtils.aBoolean(telSession, TelOptions.SILENT);
             if (noSilent) {
                 if (StringUtils.isBlank(responseMessage)) {
-                    responseMessage = TelUtils.CMD;
+                    responseMessage = this.telContext.getPrompt();
                 }
             } else {
                 String codeOfSilent = TelUtils.aString(telSession, TelOptions.ENDCODE_OF_SILENT);
@@ -135,17 +149,15 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
 
         if (StringUtils.isNotBlank(responseMessage)) {
             ctx.sendData(responseMessage.getBytes());
-            if (closeSession) {
-                ctx.getChannel().close();
-            }
-        } else if (closeSession) {
+        }
+        if (closeSession) {
             ctx.getChannel().close();
         }
 
         return ProtoStatus.Next;
     }
 
-    private void printReject(ProtoContext ctx, InetSocketAddress remoteAddr, InetSocketAddress localAddr) throws IOException {
+    private void printReject(ProtoContext ctx, InetSocketAddress remoteAddr) throws IOException {
         String remoteAddress = remoteAddr.getAddress().getHostAddress();
         logger.warn("tConsole -> reject inBound socket ,remoteAddress = " + remoteAddress);
         this.outString(ctx, "--------------------------------------------\r\n\r\n");
@@ -160,6 +172,7 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
             logger.info("tConsole -> silent, ignore Welcome info.");
             return;
         }
+
         logger.info("tConsole -> send Welcome info.");
         // Send greeting for a new connection.
         this.outString(ctx, "--------------------------------------------\r\n\r\n");
@@ -170,7 +183,7 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         this.outString(ctx, "Tips: You can enter a 'help' or 'help -a' for more information.\r\n");
         this.outString(ctx, "use the 'exit' or 'quit' out of the console.\r\n");
         this.outString(ctx, "--------------------------------------------\r\n");
-        this.outString(ctx, TelUtils.CMD);
+        this.outString(ctx, this.telContext.getPrompt());
     }
 
     private Future<?> outString(ProtoContext ctx, String message) throws IOException {
@@ -185,6 +198,8 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
 
     @Override
     public void onClose(ProtoContext context) {
+        this.telContext.removeSession((NetChannel) context.getChannel());
+        this.dataReader.free();
         logger.info("tConsole -> trigger TelSessionDestroyListener.sessionDestroyed");
     }
 }

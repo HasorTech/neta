@@ -7,37 +7,30 @@
  */
 package net.hasor.tconsole.launcher;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import net.hasor.cobble.StringUtils;
 import net.hasor.tconsole.client.TelClient;
 import net.hasor.tconsole.launcher.telnet.SocketTelService;
 import net.hasor.test.tconsole.TestExecutor;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NetaServerTest {
     @Test
     public void server_test_1() throws Exception {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
-            // server
             server.addCommand("test", new TestExecutor());
-            server.start(port);
+            server.start(0);
+            int port = ((InetSocketAddress) server.getListenAddress()).getPort();
 
-            // client
-            client.connectTo(new InetSocketAddress(port));
+            client.connectTo(new InetSocketAddress("127.0.0.1", port));
             assert ((InetSocketAddress) client.remoteAddress()).getPort() == port;
 
-            // test 1
             String help = client.sendCommand("help");
             assert help.contains(" - exit  out of console.");
             assert help.contains(" - set   set/get environment variables of console.");
             assert help.contains(" - test  hello help.");
 
-            // test 2
             String exit = client.sendCommand("exit");
-            assert exit.equals("");
+            assert StringUtils.equals(exit, "");
             assert !client.isConnected();
         }
     }

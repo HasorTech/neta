@@ -7,51 +7,33 @@
  */
 package net.hasor.tconsole.launcher;
 import java.io.*;
-import java.util.Arrays;
-import java.util.LinkedList;
-import net.hasor.cobble.StringUtils;
-import net.hasor.cobble.concurrent.ThreadUtils;
+import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.tconsole.launcher.hosts.HostTelService;
 import net.hasor.test.tconsole.TestExecutor;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HostServerTest {
-    protected void threeCommandToWriter(Writer writer) {
-        LinkedList<String> preCommand = new LinkedList<>() {{
-            this.addAll(Arrays.asList("help", "test", "exit"));
-        }};
-        while (!preCommand.isEmpty()) {
-            try {
-                Thread.sleep(500);
-                String pop = preCommand.pop();
-                if (StringUtils.isNotBlank(pop)) {
-                    writer.write(pop + "\n");
-                }
-            } catch (Exception e) { /**/ }
-        }
-    }
-
     @Test
-    public void pip_host_test_1() throws IOException {
-        HostTelService telService = new HostTelService();
-        telService.addCommand("test", new TestExecutor());
+    public void pip_host_test_1() throws Exception {
+        try (HostTelService telService = new HostTelService(); PipedWriter dataIn = new PipedWriter(); PipedReader input = new PipedReader(dataIn)) {
+            telService.addCommand("test", new TestExecutor());
+            StringWriter dataOut = new StringWriter();
+            Future<HostTelService> finished = telService.startAt(true, input, dataOut);
 
-        PipedWriter dataIn = new PipedWriter();
-        StringWriter dataOut = new StringWriter();
-        telService.startAt(true, new PipedReader(dataIn), dataOut);
+            dataIn.write("help\ntest\nexit\n");
+            dataIn.flush();
+            finished.get(5, TimeUnit.SECONDS);
 
-        // .执行3条命令(每 500ms 产生一条命令到 piped)
-        this.threeCommandToWriter(dataIn);
-        ThreadUtils.sleep(500);
-
-        String string = dataOut.toString();
-        assert string.contains("use the 'exit' or 'quit' out of the console."); // 非静默模式，所以有欢迎信息
-        assert string.contains(" - test  hello help.");                         // help 命令
-        assert string.contains("{\"args\":\"\",\"name\":\"test\",\"body\":\"\"}");            // test 命令
-        assert string.contains("bye.");                                         // exit 命令
-        assert !telService.isSilent();
-
-        telService.close();
+            String output = dataOut.toString();
+            assertTrue(output.contains("use the 'exit' or 'quit' out of the console."), output);
+            assertTrue(output.contains(" - test  hello help."), output);
+            assertTrue(output.contains("{\"args\":\"\",\"name\":\"test\",\"body\":\"\"}"), output);
+            assertTrue(output.contains("bye."), output);
+            assertFalse(telService.isSilent());
+        }
     }
 
     public static void main(String[] args) {

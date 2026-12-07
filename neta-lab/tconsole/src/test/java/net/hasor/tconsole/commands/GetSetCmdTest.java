@@ -7,45 +7,39 @@
  */
 package net.hasor.tconsole.commands;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import net.hasor.cobble.StringUtils;
 import net.hasor.tconsole.client.TelClient;
 import net.hasor.tconsole.launcher.telnet.SocketTelService;
 import net.hasor.test.tconsole.TestExecutor;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class GetSetCmdTest {
     @Test
     public void getsetTest_1() throws Exception {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
             server.addCommand("test", new TestExecutor());
 
-            server.start(port);
-            client.connectTo(new InetSocketAddress(port));
+            server.start(0);
+            int port = ((InetSocketAddress) server.getListenAddress()).getPort();
+            client.connectTo(new InetSocketAddress("127.0.0.1", port));
 
             String vat_a = client.sendCommand("get a");
-            assert vat_a.equals("");
+            assert StringUtils.equals(vat_a, "");
             client.sendCommand("set a=asd");
 
             vat_a = client.sendCommand("get a");
-            assert vat_a.equals("asd");
+            assert StringUtils.equals(vat_a, "asd");
         }
     }
 
     @Test
     public void getsetTest_2() throws Exception {
-        ServerSocket ss = new ServerSocket(0);
-        int port = ss.getLocalPort();
-        ss.close();
-
         try (SocketTelService server = new SocketTelService(); TelClient client = new TelClient()) {
             server.addCommand("test", new TestExecutor());
 
-            server.start(port);
-            client.connectTo(new InetSocketAddress(port));
+            server.start(0);
+            int port = ((InetSocketAddress) server.getListenAddress()).getPort();
+            client.connectTo(new InetSocketAddress("127.0.0.1", port));
 
             String setResult = client.sendCommand("set a");
             assert setResult.contains("java.lang.Exception: args count error.");
@@ -54,9 +48,9 @@ public class GetSetCmdTest {
             assert setResult.contains("var name undefined.");
 
             setResult = client.sendCommand("set a=asd");
-            assert setResult.equals("");
+            assert StringUtils.equals(setResult, "");
             setResult = client.sendCommand("get a");
-            assert setResult.equals("asd");
+            assert StringUtils.equals(setResult, "asd");
         }
     }
 }

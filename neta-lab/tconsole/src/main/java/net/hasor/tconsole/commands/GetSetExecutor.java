@@ -30,36 +30,30 @@ public class GetSetExecutor implements TelExecutorVoid {
         argsJoin = argsJoin.replace("\\s+", " ");
         args = argsJoin.split("=");
 
-        if (args.length > 0) {
-            String cmd = telCommand.getCommandName();
-            String varName = args[0].trim();
-            if (StringUtils.isBlank(varName)) {
-                throw new Exception("var name undefined.");
-            }
-
-            if ("set".equalsIgnoreCase(cmd)) {
-                if (args.length > 1) {
-                    String varValue = args[1].trim();
-                    telCommand.getSession().setAttribute(varName, varValue);
-                    return;
-                } else {
-                    throw new Exception("args count error.");
-                }
-            }
-            if ("get".equalsIgnoreCase(cmd)) {
-                Object obj = telCommand.getSession().getAttribute(varName);
-                if (obj == null) {
-                    telCommand.writeMessageLine("");
-                    return;
-                } else {
-                    telCommand.writeMessageLine(obj.toString());//TODO may be is object
-                    return;
-                }
-            }
-
-            throw new Exception("does not support command '" + telCommand.getCommandName() + "'.");
-        } else {
+        if (args.length == 0) {
             throw new Exception("args count error.");
         }
+
+        String cmd = telCommand.getCommandName();
+        String varName = args[0].trim();
+        if (StringUtils.isBlank(varName)) {
+            throw new Exception("var name undefined.");
+        }
+
+        if (StringUtils.equalsIgnoreCase("set", cmd)) {
+            if (args.length < 2) {
+                throw new Exception("args count error.");
+            }
+
+            telCommand.getSession().setAttribute(varName, args[1].trim());
+            return;
+        }
+        if (StringUtils.equalsIgnoreCase("get", cmd)) {
+            Object value = telCommand.getSession().getAttribute(varName);
+            telCommand.writeMessageLine(value == null ? "" : value.toString());
+            return;
+        }
+
+        throw new Exception("does not support command '" + telCommand.getCommandName() + "'.");
     }
 }

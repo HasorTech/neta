@@ -16,7 +16,6 @@
 package net.hasor.tconsole.client;
 import java.io.IOException;
 import java.net.SocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -26,11 +25,8 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.cobble.logging.LoggerFactory;
-import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.SoConfig;
 import net.hasor.neta.codec.LineBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -50,16 +46,22 @@ public class TelClient implements TelAttribute, AutoCloseable {
     private static final Logger          logger          = LoggerFactory.getLogger(TelClient.class);
     private static final long            DEFAULT_TIMEOUT = 15_000;
     private final        AttributeObject attributeObject;
+    private              String          password;
     private              NetManager      netManager;
     private              NetChannel      channel;
-    private final        ByteBuf         receiveDataBuffer;
+    private final        StringBuilder   receiveDataBuffer;
 
     public TelClient() {
-        this.receiveDataBuffer = ByteBufAllocator.DEFAULT.heapBuffer();
+        this.receiveDataBuffer = new StringBuilder();
         this.attributeObject = new AttributeObject();
         String endcodeOfSilent = "----" + UUID.randomUUID().toString().replace("-", "") + "----";
         this.attributeObject.setAttribute(SILENT, true);                       // 静默输出
         this.attributeObject.setAttribute(ENDCODE_OF_SILENT, endcodeOfSilent); // 结束符
+    }
+
+    /** 设置连接时提交的口令；仅在服务端提示 Password 后发送。 */
+    public void setPassword(String password) {
+        this.password = password;
     }
 
     /**
@@ -78,26 +80,32 @@ public class TelClient implements TelAttribute, AutoCloseable {
     }
 
     public void connectTo(SocketAddress remote, long timeout) {
+        synchronized (this.receiveDataBuffer) {
+            this.receiveDataBuffer.setLength(0);
+        }
         this.netManager = new NetManager();
 
-        // 1. 注册事件
         TelClientHandler handler = new TelClientHandler(this, this::close, receiveDataBuffer);
-        this.netManager.subscribe(PlayLoad::isInbound, handler);
+        this.netManager.subscribe(data -> data.isInbound() && !data.isSuccess(), handler);
 
-        // 2. 连接到服务端
         Future<NetChannel> connected = this.netManager.connectAsync(remote, ctx -> {
-            //split according to \r\n, max line is 4K
             ctx.addLastDecoder("max length", new LineBasedFrameHandler(4096, true));
-            // encoder/decoder string
             ctx.addLast("string", new StringDuplex());
+            ctx.addLastDecoder("console-response", handler);
         }, SoConfig.TCP());
 
-        // 3. 等待连接成功
         try {
             this.channel = connected.get(timeout, TimeUnit.MILLISECONDS);
             logger.info("tConsole -> TelClient connect to " + remote);
 
-            // 设置属性
+            // 先完成认证，再发送静默模式等会话命令。
+            if (this.password != null) {
+                handler.waitPasswordPrompt(timeout);
+                this.channel.sendData(this.password + "\n");
+                handler.waitAuthentication(timeout);
+            }
+
+            // 先进入静默模式；最后一个 set 命令的回复携带标记，客户端据此判断初始化完成。
             StringBuilder sendBuffer = new StringBuilder();
             sendBuffer.append(String.format("set %s=%s\n", TelOptions.SILENT, true));
             for (String key : this.getAttributeNames()) {
@@ -105,9 +113,10 @@ public class TelClient implements TelAttribute, AutoCloseable {
                 if (attr == null) {
                     attr = "";
                 }
-                if (TelOptions.SILENT.equalsIgnoreCase(key) || TelOptions.ENDCODE_OF_SILENT.equalsIgnoreCase(key)) {
+                if (StringUtils.equalsIgnoreCase(TelOptions.SILENT, key) || StringUtils.equalsIgnoreCase(TelOptions.ENDCODE_OF_SILENT, key)) {
                     continue;
                 }
+
                 sendBuffer.append(String.format("set %s=%s\n", key, attr));
             }
             sendBuffer.append(String.format("set %s=%s\n", TelOptions.ENDCODE_OF_SILENT, this.getAttribute(ENDCODE_OF_SILENT)));
@@ -141,27 +150,32 @@ public class TelClient implements TelAttribute, AutoCloseable {
 
         String endcodeOfSilent = TelUtils.aString(this, ENDCODE_OF_SILENT);
         this.channel.sendData(message.trim() + "\n");
+
         long deadline = System.currentTimeMillis() + timeout;
         while (this.isConnected()) {
-            this.receiveDataBuffer.resetReader();
-            int readLength = TelUtils.waitString(this.receiveDataBuffer, endcodeOfSilent);
-            if (readLength > -1) {
-                String dat = this.receiveDataBuffer.getString(0, readLength, StandardCharsets.UTF_8);
-                this.receiveDataBuffer.clear();// 完全释放
-                this.receiveDataBuffer.markReader();
-                return StringUtils.trimBlankEnd(dat);
+            synchronized (this.receiveDataBuffer) {
+                int endIndex = this.receiveDataBuffer.indexOf(endcodeOfSilent);
+                if (endIndex >= 0) {
+                    String response = this.receiveDataBuffer.substring(0, endIndex);
+                    this.receiveDataBuffer.setLength(0);
+                    return StringUtils.trimBlankEnd(response);
+                }
             }
             if (System.currentTimeMillis() > deadline) {
                 this.close();
                 throw new IllegalStateException("sendCommand timeout (" + timeout + "ms), server did not respond to: " + message.trim());
             }
+
             try {
                 Thread.sleep(10);
-            } catch (Exception e) { /**/ }
+            } catch (Exception ignored) {
+                // 下一轮重新检查连接状态和等待期限。
+            }
         }
 
-        this.receiveDataBuffer.resetReader();
-        return new String(this.receiveDataBuffer.asByteArray(), StandardCharsets.UTF_8);
+        synchronized (this.receiveDataBuffer) {
+            return this.receiveDataBuffer.toString();
+        }
     }
 
     @Override
@@ -169,7 +183,9 @@ public class TelClient implements TelAttribute, AutoCloseable {
         if (this.channel != null) {
             try {
                 this.channel.close().get();
-            } catch (Exception e) { /**/ }
+            } catch (Exception ignored) {
+                // 即使通道关闭失败，仍需停止 NetManager。
+            }
         }
         if (this.netManager != null) {
             try {
@@ -187,12 +203,13 @@ public class TelClient implements TelAttribute, AutoCloseable {
 
     @Override
     public void setAttribute(String key, Object value) {
-        if (SILENT.equalsIgnoreCase(key)) {
+        if (StringUtils.equalsIgnoreCase(SILENT, key)) {
             throw new UnsupportedOperationException("the client does not support set SILENT attribute.");
         }
-        if (ENDCODE_OF_SILENT.equalsIgnoreCase(key)) {
+        if (StringUtils.equalsIgnoreCase(ENDCODE_OF_SILENT, key)) {
             throw new UnsupportedOperationException("the client does not support set ENDCODE_OF_SILENT attribute.");
         }
+
         this.attributeObject.setAttribute(key, value);
     }
 

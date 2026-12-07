@@ -25,15 +25,15 @@ class SocketWriter extends Writer {
         this.buffer = new StringBuilder();
     }
 
-    public boolean isClose() {
+    boolean isClose() {
         return this.closeRequested || this.channel.isClose();
     }
 
-    public boolean isCloseRequested() {
+    boolean isCloseRequested() {
         return this.closeRequested;
     }
 
-    public String drainMessage() {
+    String drainMessage() {
         String message = this.buffer.toString();
         this.buffer.setLength(0);
         return message;
@@ -49,7 +49,7 @@ class SocketWriter extends Writer {
 
     @Override
     public void flush() throws IOException {
-
+        // SocketTelHandler drains each complete command response.
     }
 
     @Override
