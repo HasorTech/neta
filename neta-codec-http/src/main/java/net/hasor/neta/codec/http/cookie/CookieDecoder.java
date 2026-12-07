@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.List;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Decodes the HTTP request-side {@code Cookie} header value into a list of {@link Cookie} objects.
  * <p>A request {@code Cookie} header consists of one or more {@code name=value} fragments separated
@@ -86,6 +87,7 @@ public final class CookieDecoder {
                     pos = semiIdx + 1;
                     continue;
                 }
+
                 valStart++;
                 valEnd--;
             }
@@ -116,6 +118,7 @@ public final class CookieDecoder {
         List<Cookie> cookies = new ArrayList<>();
 
         int pos = 0;
+
         while (pos < len) {
             // Find ';' as the current fragment boundary, or the end of the string.
             int semiIdx = cookieHeader.indexOf(';', pos);
@@ -163,6 +166,7 @@ public final class CookieDecoder {
                     pos = semiIdx + 1;
                     continue;
                 }
+
                 valStart++;
                 valEnd--;
             }

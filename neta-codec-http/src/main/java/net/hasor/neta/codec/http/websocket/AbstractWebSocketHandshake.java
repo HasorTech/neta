@@ -10,12 +10,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.ExceptionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Shared base implementation for websocket opening-handshake duplexers.
  * <p>
@@ -70,7 +72,11 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         if (endpointKey.isConnectionScope()) {
             context.rootContext(WebSocketContext.class, wsContext);
         }
-        WebSocketRegistry.bind(context, endpointKey, wsContext);
+        WebSocketRegistry registry = WebSocketRegistry.get(context);
+        if (registry == null) {
+            registry = new WebSocketRegistry().attach(context);
+        }
+        registry.bind(context, endpointKey, wsContext);
 
         HttpThroughEvent throughEvent = new HttpThroughEvent(true, streamId);
         context.fireEventRcv(HttpThroughEvent.class, throughEvent);
@@ -99,7 +105,10 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         resetState(context);
 
         WebSocketRegistryKey endpointKey = WebSocketRegistry.resolveEndpointKey(context);
-        WebSocketRegistry.remove(context, endpointKey);
+        WebSocketRegistry registry = WebSocketRegistry.get(context);
+        if (registry != null) {
+            registry.remove(endpointKey);
+        }
         if (endpointKey == null || endpointKey.isConnectionScope()) {
             context.rootContext(WebSocketContext.class, null);
         }
@@ -173,8 +182,9 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
 
         String[] parts = headerValue.split(",");
         List<String> values = new ArrayList<>(parts.length);
+
         for (String part : parts) {
-            String value = part != null ? part.trim() : null;
+            String value = StringUtils.trim(part);
             if (StringUtils.isNotBlank(value)) {
                 values.add(value);
             }
@@ -192,13 +202,16 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         if (value == null || expected == null) {
             return false;
         }
+
         int expectedLength = expected.length();
         int lastStart = value.length() - expectedLength;
+
         for (int start = 0; start <= lastStart; start++) {
             if (value.regionMatches(true, start, expected, 0, expectedLength)) {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -218,6 +231,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
                 return support;
             }
         }
+
         return null;
     }
 
@@ -229,7 +243,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
      * @return single header fragment, or {@code null}
      */
     protected final String findSingleExtensionHeaderValue(List<WebSocketExtensionResult> items, String extensionName, String duplicatedMessage) {
-        if (items == null || items.isEmpty() || StringUtils.isBlank(extensionName)) {
+        if (CollectionUtils.isEmpty(items) || StringUtils.isBlank(extensionName)) {
             return null;
         }
 
@@ -241,8 +255,10 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
             if (resolved != null) {
                 throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, duplicatedMessage);
             }
+
             resolved = item.asHeaderValue();
         }
+
         return resolved;
     }
 
@@ -252,7 +268,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
      * @param duplicatedPrefix error prefix for duplicated names
      */
     protected final void ensureNoDuplicateExtensions(List<WebSocketExtensionResult> items, String duplicatedPrefix) {
-        if (items == null || items.isEmpty()) {
+        if (CollectionUtils.isEmpty(items)) {
             return;
         }
 
@@ -262,7 +278,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
                 continue;
             }
 
-            String normalized = item.name().toLowerCase();
+            String normalized = StringUtils.lowerCase(item.name(), Locale.ROOT);
             if (!names.add(normalized)) {
                 throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, duplicatedPrefix + item.name());
             }
@@ -276,9 +292,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
      * @return copied request snapshot
      */
     protected final WebSocketHandshakeRequest copyHandshakeRequest(WebSocketHandshakeRequest request, String requestedHeader) {
-        WebSocketHandshakeRequest copy = new WebSocketHandshakeRequest(request.version(), request.requestPath(), request.requestedProtocols(), requestedHeader, request.headers());
-        copy.streamId(request.streamId());
-        return copy;
+        return new WebSocketHandshakeRequest(request, requestedHeader);
     }
 
     private static WebSocketRegistryKey resolveEndpointKey(ProtoContext context, long streamId) {
@@ -290,6 +304,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         if (streamId > 0 && (scope == HttpScope.STREAM || streamScopedPartition || streamScopedHttp)) {
             return WebSocketRegistryKey.streamScope(streamId);
         }
+
         return WebSocketRegistryKey.connectionScope();
     }
 
@@ -303,7 +318,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
             return;
         }
 
-        if (!(context.getSoContext() instanceof SoContextService)) {
+        if (!(context.getSoContext() instanceof SoContextService soContext)) {
             return;
         }
 
@@ -331,7 +346,6 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
             }
         };
 
-        SoContextService soContext = (SoContextService) context.getSoContext();
         if (rcvDirection) {
             soContext.notifyRcvEvent(channel.getChannelId(), null, rootEvent);
         } else {
@@ -345,7 +359,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
      * @return normalized header value, or {@code null}
      */
     protected final String joinHeaderValues(List<String> headerValues) {
-        if (headerValues == null || headerValues.isEmpty()) {
+        if (CollectionUtils.isEmpty(headerValues)) {
             return null;
         }
 
@@ -354,13 +368,14 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
             if (StringUtils.isBlank(item)) {
                 continue;
             }
-            if (sb.length() > 0) {
+
+            if (StringUtils.isNotEmpty(sb)) {
                 sb.append(", ");
             }
             sb.append(item);
         }
 
-        return sb.length() == 0 ? null : sb.toString();
+        return StringUtils.isEmpty(sb) ? null : sb.toString();
     }
 
     /**
@@ -405,6 +420,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
             if (wsVersion == null) {
                 return null;
             }
+
             return WebSocketVersion.of(wsVersion);
         }
 
@@ -413,7 +429,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         if (!containsHeaderValueIgnoreCase(connection, HttpHeaderValues.UPGRADE)) {
             return null;
         }
-        if (!HttpHeaderValues.WEBSOCKET.equalsIgnoreCase(upgrade)) {
+        if (!StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, upgrade)) {
             return null;
         }
 
@@ -448,6 +464,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         int keyLength = key.length();
         int digestInputLength = keyLength + WEBSOCKET_GUID_BYTES.length;
         byte[] digestInput = acceptKeyBuffer(digestInputLength);
+
         for (int i = 0; i < keyLength; i++) {
             digestInput[i] = (byte) key.charAt(i);
         }
@@ -504,6 +521,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
                 result = result * 10 + (c - '0');
             }
         }
+
         return result;
     }
 
@@ -523,6 +541,7 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
                 count++;
             }
         }
+
         return count;
     }
 }

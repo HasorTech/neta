@@ -5,8 +5,8 @@
 package net.hasor.neta.codec.http;
 import java.nio.charset.StandardCharsets;
 import net.hasor.neta.bytebuf.ByteBuf;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HeaderLookupPathTest {
     @Test
@@ -15,7 +15,8 @@ public class HeaderLookupPathTest {
             byte[] bytes = "Alpha: one\r\nAlpha: two\r\nBeta: three\r\n".getBytes(StandardCharsets.US_ASCII);
             ByteBuf source = ByteBuf.wrap(bytes);
             HeaderEntryStore store = new HeaderEntryStore();
-            DefaultHttpHeaders headers = new DefaultHttpHeaders(store, true);
+            DefaultHttpHeaders headers = new DefaultHttpHeaders(store);
+
             try {
                 store.addDecoded(source, 0, 5, 7, 3);
                 store.addDecoded(source, 12, 5, 19, 3);
@@ -28,6 +29,7 @@ public class HeaderLookupPathTest {
                     headers.addHeader("ALPHA", "four");
                     store.get(0);
                 }
+
                 assertEquals("one", headers.getString("ALPHA"));
                 assertSame(headers.getString("Alpha"), headers.getString("alpha"));
                 assertEquals("three", headers.getString("bETA"));
@@ -46,6 +48,7 @@ public class HeaderLookupPathTest {
             } finally {
                 headers.release();
                 assertEquals(1, source.refCnt());
+
                 source.release();
             }
         }
@@ -54,12 +57,15 @@ public class HeaderLookupPathTest {
     @Test
     public void reusedStoreDoesNotReturnPreviouslyResolvedValues() {
         HeaderEntryStore store = new HeaderEntryStore();
-        DefaultHttpHeaders headers = new DefaultHttpHeaders(store, true);
+        DefaultHttpHeaders headers = new DefaultHttpHeaders(store);
+
         try {
             assertNull(headers.getString("A"));
+
             for (int i = 0; i < 3; i++) {
                 headers.addHeader("A", Integer.toString(i));
                 assertEquals(Integer.toString(i), headers.getString("a"));
+
                 headers.release();
                 assertNull(headers.getString("A"));
             }

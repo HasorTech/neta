@@ -6,9 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.real.httpserver;
-
-import static org.junit.Assert.assertTrue;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import net.hasor.cobble.StringUtils;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SimpleHttpPeerServer {
     private final ServerSocket               serverSocket;
@@ -72,11 +71,13 @@ public class SimpleHttpPeerServer {
     private static RawHttpRequest readRequest(InputStream inputStream) throws IOException {
         ByteArrayOutputStream headerOut = new ByteArrayOutputStream();
         int matched = 0;
+
         while (matched < 4) {
             int b = inputStream.read();
             if (b < 0) {
                 throw new IOException("unexpected end of stream while reading headers");
             }
+
             headerOut.write(b);
             if ((matched == 0 && b == '\r') || (matched == 2 && b == '\r')) {
                 matched++;
@@ -87,40 +88,46 @@ public class SimpleHttpPeerServer {
             }
         }
 
-        String headerText = new String(headerOut.toByteArray(), StandardCharsets.US_ASCII);
+        String headerText = headerOut.toString(StandardCharsets.US_ASCII);
         String[] lines = headerText.split("\\r\\n");
         String[] requestLine = lines[0].split(" ");
         String method = requestLine[0];
         String path = requestLine[1];
         int contentLength = 0;
         String contentType = null;
+
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i];
-            if (line.isEmpty()) {
+            if (StringUtils.isEmpty(line)) {
                 continue;
             }
+
             int p = line.indexOf(':');
             if (p < 0) {
                 continue;
             }
+
             String name = line.substring(0, p).trim();
             String value = line.substring(p + 1).trim();
-            if (name.equalsIgnoreCase("Content-Length")) {
+            if (StringUtils.equalsIgnoreCase(name, "Content-Length")) {
                 contentLength = Integer.parseInt(value);
-            } else if (name.equalsIgnoreCase("Content-Type")) {
+            } else if (StringUtils.equalsIgnoreCase(name, "Content-Type")) {
                 contentType = value;
             }
         }
 
         byte[] bodyBytes = new byte[contentLength];
         int offset = 0;
+
         while (offset < contentLength) {
             int len = inputStream.read(bodyBytes, offset, contentLength - offset);
             if (len < 0) {
                 throw new IOException("unexpected end of stream while reading body");
             }
+
             offset += len;
         }
+
         return new RawHttpRequest(method, path, contentType, bodyBytes);
     }
 

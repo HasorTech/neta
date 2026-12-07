@@ -12,6 +12,23 @@ package net.hasor.neta.codec.http;
  * When transparent mode is enabled, inbound {@code ByteBuf} instances are wrapped as {@code HttpByteBuf}
  * and forwarded directly without HTTP parsing. Outbound {@code HttpByteBuf} instances are also written as
  * raw bytes without HTTP encoding.
+ * <p>
+ * A paired request encoder and response decoder retain HTTP/1.1 CONNECT admission state across
+ * rejected mode changes. Before a complete successful response, enabling transparent mode requires a complete
+ * CONNECT request carrying an explicit {@code Connection: close} option. This permits caller-chosen
+ * optimistic forwarding without implicitly changing the request.
+ * Resetting an unconfirmed CONNECT to HTTP mode is rejected so that pending responses and the close
+ * policy cannot be discarded. Generic pass-through and standalone handlers remain caller-controlled;
+ * negotiation outside the paired codec is the caller's responsibility.
+ * <p>An accepted switch abandons incomplete HTTP parsing and aggregation. Already consumed HTTP
+ * bytes are not replayed. Decoded fragments of an abandoned incomplete message are released by
+ * the aggregator even if they were queued before the switch. Complete decoded messages are
+ * preserved, including messages whose terminal part is still queued. Unparsed input is handled
+ * in the selected mode, and objects already delivered to the application remain owned by it.
+ * An application choosing an early switch is responsible for interpreting subsequent response bytes.
+ * <p>Rejected switches are reported through the normal event error path without resetting the
+ * HTTP handlers' pending message state. This does not suppress the error or prevent an application
+ * error handler from choosing to close the connection.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-12
  */

@@ -6,16 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-
-import static org.junit.Assert.*;
-
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.cobble.ref.Tuple;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpRoleAggregatorTest extends AbstractHttpTest {
     @Test
@@ -37,7 +33,8 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
             FullHttpRequest fullRequest = (FullHttpRequest) messages.get(0);
             assertEquals("/server", fullRequest.uri());
             assertEquals("example.com", fullRequest.getString(HttpHeaderNames.HOST));
-            assertEquals("done", fullRequest.getString("X-Trail"));
+            assertNull(fullRequest.getString("X-Trail"));
+            assertEquals("done", fullRequest.trailingHeaders().getString("X-Trail"));
             assertEquals("4", fullRequest.getString(HttpHeaderNames.CONTENT_LENGTH));
             assertEquals("Wiki", text(fullRequest.content()));
         });
@@ -72,7 +69,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
             }, VrtSoConfig.asServer());
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertTrue(serverContext.isTransparentMode());
 
@@ -81,8 +78,8 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
             List<HttpObject> serverOutbound = sendAndOutBound(serverPipe, new DefaultHttpByteBuf(ascii("server-agg-out")));
             assertEquals(1, serverInbound.size());
             assertEquals(1, serverOutbound.size());
-            assertTrue(serverInbound.get(0) instanceof HttpByteBuf);
-            assertTrue(serverOutbound.get(0) instanceof HttpByteBuf);
+            assertInstanceOf(HttpByteBuf.class, serverInbound.get(0));
+            assertInstanceOf(HttpByteBuf.class, serverOutbound.get(0));
             assertEquals("server-agg-in", text(((HttpByteBuf) serverInbound.get(0)).content()));
             assertEquals("server-agg-out", text(((HttpByteBuf) serverOutbound.get(0)).content()));
         });
@@ -97,7 +94,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertFalse(serverContext.isTransparentMode());
 
@@ -127,7 +124,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertFalse(serverContext.isTransparentMode());
 
@@ -198,7 +195,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
             }, VrtSoConfig.asClient());
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertTrue(clientContext.isTransparentMode());
 
@@ -206,8 +203,8 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
             List<HttpObject> clientOutbound = sendAndOutBound(clientPipe, new DefaultHttpByteBuf(ascii("client-agg-out")));
             assertEquals(1, clientInbound.size());
             assertEquals(1, clientOutbound.size());
-            assertTrue(clientInbound.get(0) instanceof HttpByteBuf);
-            assertTrue(clientOutbound.get(0) instanceof HttpByteBuf);
+            assertInstanceOf(HttpByteBuf.class, clientInbound.get(0));
+            assertInstanceOf(HttpByteBuf.class, clientOutbound.get(0));
             assertEquals("client-agg-in", text(((HttpByteBuf) clientInbound.get(0)).content()));
             assertEquals("client-agg-out", text(((HttpByteBuf) clientOutbound.get(0)).content()));
         });
@@ -222,7 +219,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertFalse(clientContext.isTransparentMode());
 
@@ -252,7 +249,7 @@ public class HttpRoleAggregatorTest extends AbstractHttpTest {
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertFalse(clientContext.isTransparentMode());
 

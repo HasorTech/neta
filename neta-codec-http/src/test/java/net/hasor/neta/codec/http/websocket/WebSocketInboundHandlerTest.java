@@ -6,14 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
-
-import static org.junit.Assert.*;
-
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.ProtoContext;
@@ -25,9 +19,24 @@ import net.hasor.neta.channel.transport.virtual.VrtTransfer;
 import net.hasor.neta.codec.http.HttpEvent;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpThroughEvent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
     private static final String WS_URI = "ws://example.com/chat";
+    private              long   activeAllocations;
+
+    @BeforeEach
+    public void captureAllocations() {
+        this.activeAllocations = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
+    }
+
+    @AfterEach
+    public void verifyReleasedAllocations() {
+        assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned WebSocket outputs must be released");
+    }
 
     private static int closeStatusCode(WebSocketFrame frame) {
         return ((frame.content().getByte(0) & 0xFF) << 8) | (frame.content().getByte(1) & 0xFF);
@@ -73,12 +82,16 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             assertTrue(waitUntil(() -> !pipe.serverInbound().isEmpty(), 1000L));
             List<HttpObject> result = drainQueue(pipe.serverInbound());
 
-            assertEquals(1, result.size());
-            assertTrue(result.get(0) instanceof TextWebSocketMessage);
-            WebSocketMessage msg = (WebSocketMessage) result.get(0);
-            assertEquals(WebSocketOpcode.TEXT, msg.type());
-            assertEquals(WebSocketMessage.FINAL_SEQUENCE, msg.sequence());
-            assertEquals("Hello", text(msg.content().copy()));
+            try {
+                assertEquals(1, result.size());
+                assertInstanceOf(TextWebSocketMessage.class, result.get(0));
+                WebSocketMessage msg = (WebSocketMessage) result.get(0);
+                assertEquals(WebSocketOpcode.TEXT, msg.type());
+                assertEquals(WebSocketMessage.FINAL_SEQUENCE, msg.sequence());
+                assertEquals("Hello", text(msg.content().copy()));
+            } finally {
+                free(result);
+            }
         });
     }
 
@@ -131,13 +144,17 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             assertTrue(waitUntil(() -> pipe.serverInbound().size() >= 3, 1000L));
             List<HttpObject> result = drainQueue(pipe.serverInbound());
 
-            assertEquals(3, result.size());
-            assertEquals(0, ((WebSocketMessage) result.get(0)).sequence());
-            assertEquals(1, ((WebSocketMessage) result.get(1)).sequence());
-            assertEquals(-1, ((WebSocketMessage) result.get(2)).sequence());
-            assertEquals("Hel", text(((WebSocketMessage) result.get(0)).content().copy()));
-            assertEquals("lo-", text(((WebSocketMessage) result.get(1)).content().copy()));
-            assertEquals("world", text(((WebSocketMessage) result.get(2)).content().copy()));
+            try {
+                assertEquals(3, result.size());
+                assertEquals(0, ((WebSocketMessage) result.get(0)).sequence());
+                assertEquals(1, ((WebSocketMessage) result.get(1)).sequence());
+                assertEquals(-1, ((WebSocketMessage) result.get(2)).sequence());
+                assertEquals("Hel", text(((WebSocketMessage) result.get(0)).content().copy()));
+                assertEquals("lo-", text(((WebSocketMessage) result.get(1)).content().copy()));
+                assertEquals("world", text(((WebSocketMessage) result.get(2)).content().copy()));
+            } finally {
+                free(result);
+            }
         });
     }
 
@@ -163,12 +180,16 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             assertTrue(waitUntil(() -> !pipe.serverInbound().isEmpty(), 1000L));
             List<HttpObject> result = drainQueue(pipe.serverInbound());
 
-            assertEquals(1, result.size());
-            assertTrue(result.get(0) instanceof WebSocketMessage);
-            WebSocketMessage msg = (WebSocketMessage) result.get(0);
-            assertEquals(WebSocketOpcode.TEXT, msg.type());
-            assertEquals(WebSocketMessage.FINAL_SEQUENCE, msg.sequence());
-            assertEquals("Hello-world", text(msg.content().copy()));
+            try {
+                assertEquals(1, result.size());
+                assertInstanceOf(WebSocketMessage.class, result.get(0));
+                WebSocketMessage msg = (WebSocketMessage) result.get(0);
+                assertEquals(WebSocketOpcode.TEXT, msg.type());
+                assertEquals(WebSocketMessage.FINAL_SEQUENCE, msg.sequence());
+                assertEquals("Hello-world", text(msg.content().copy()));
+            } finally {
+                free(result);
+            }
         });
     }
 
@@ -206,6 +227,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                 message.release();
             }
         }
+
         assertTrue(firstPayload.isFree());
         assertTrue(secondPayload.isFree());
         assertTrue(finalPayload.isFree());
@@ -269,12 +291,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.MESSAGE_TOO_BIG, closeStatusCode(close));
-            assertTrue(serverEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.MESSAGE_TOO_BIG, closeStatusCode(close));
+                assertTrue(serverEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -301,12 +329,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame pong = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.PONG, pong.opcode());
-            assertEquals("hello", text(pong));
-            assertTrue(serverEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame pong = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.PONG, pong.opcode());
+                assertEquals("hello", utf8(pong.content()));
+                assertTrue(serverEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -333,13 +367,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertTrue(outbound.isEmpty());
-            assertEquals(1, serverEvents.size());
-            assertTrue(serverEvents.get(0) instanceof PongWebSocketEvent);
-            PongWebSocketEvent pong = (PongWebSocketEvent) serverEvents.get(0);
-            assertEquals("hello", pong.content().readString(pong.content().readableBytes(), java.nio.charset.StandardCharsets.US_ASCII));
-            pong.release();
+            try {
+                assertTrue(result.isEmpty());
+                assertTrue(outbound.isEmpty());
+                assertEquals(1, serverEvents.size());
+                assertInstanceOf(PongWebSocketEvent.class, serverEvents.get(0));
+                PongWebSocketEvent pong = (PongWebSocketEvent) serverEvents.get(0);
+                assertEquals("hello", pong.content().readString(pong.content().readableBytes(), java.nio.charset.StandardCharsets.US_ASCII));
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -366,15 +405,21 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.NORMAL_CLOSURE, ((close.content().getByte(0) & 0xFF) << 8) | (close.content().getByte(1) & 0xFF));
-            assertEquals(1, serverEvents.size());
-            assertTrue(serverEvents.get(0) instanceof WebSocketCloseEvent);
-            assertEquals(WebSocketCode.NORMAL_CLOSURE, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
-            assertTrue(waitUntil(pipe.server()::isClose, 1000L));
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.NORMAL_CLOSURE, ((close.content().getByte(0) & 0xFF) << 8) | (close.content().getByte(1) & 0xFF));
+                assertEquals(1, serverEvents.size());
+                assertInstanceOf(WebSocketCloseEvent.class, serverEvents.get(0));
+                assertEquals(WebSocketCode.NORMAL_CLOSURE, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
+                assertTrue(waitUntil(pipe.server()::isClose, 1000L));
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -401,8 +446,12 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             assertTrue(waitUntil(() -> !pipe.clientInbound().isEmpty(), 1000L));
 
             List<HttpObject> firstOutbound = drainQueue(pipe.clientInbound());
-            assertEquals(1, firstOutbound.size());
-            assertEquals(WebSocketOpcode.CLOSE, ((WebSocketFrame) firstOutbound.get(0)).opcode());
+            try {
+                assertEquals(1, firstOutbound.size());
+                assertEquals(WebSocketOpcode.CLOSE, ((WebSocketFrame) firstOutbound.get(0)).opcode());
+            } finally {
+                free(firstOutbound);
+            }
 
             pipe.client().sendData(WebSocketUtils.closeFrame(true, new byte[] { 0x01, 0x02, 0x03, 0x04 }, ByteBuf.wrap(new byte[] { (byte) ((WebSocketCode.NORMAL_CLOSURE >> 8) & 0xFF), (byte) (WebSocketCode.NORMAL_CLOSURE & 0xFF) }))).get();
             assertTrue(waitUntil(pipe.server()::isClose, 1000L));
@@ -410,11 +459,17 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> secondOutbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertTrue(secondOutbound.isEmpty());
-            assertEquals(1, serverEvents.size());
-            assertTrue(serverEvents.get(0) instanceof WebSocketCloseEvent);
-            assertEquals(WebSocketCode.NORMAL_CLOSURE, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
+            try {
+                assertTrue(result.isEmpty());
+                assertTrue(secondOutbound.isEmpty());
+                assertEquals(1, serverEvents.size());
+                assertInstanceOf(WebSocketCloseEvent.class, serverEvents.get(0));
+                assertEquals(WebSocketCode.NORMAL_CLOSURE, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
+            } finally {
+                free(result);
+                free(secondOutbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -443,14 +498,20 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(0, close.content().readableBytes());
-            assertEquals(1, serverEvents.size());
-            assertTrue(serverEvents.get(0) instanceof WebSocketCloseEvent);
-            assertEquals(WebSocketCode.MANDATORY_EXTENSION, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(0, close.content().readableBytes());
+                assertEquals(1, serverEvents.size());
+                assertInstanceOf(WebSocketCloseEvent.class, serverEvents.get(0));
+                assertEquals(WebSocketCode.MANDATORY_EXTENSION, ((WebSocketCloseEvent) serverEvents.get(0)).statusCode());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -478,13 +539,19 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.PROTOCOL_ERROR, closeStatusCode(close));
-            assertTrue(serverEvents.isEmpty());
-            assertTrue(waitUntil(pipe.server()::isClose, 1000L));
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.PROTOCOL_ERROR, closeStatusCode(close));
+                assertTrue(serverEvents.isEmpty());
+                assertTrue(waitUntil(pipe.server()::isClose, 1000L));
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -493,7 +560,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             List<Object> serverEvents = new ArrayList<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.server(WebSocketVersion.V13, "/chat"));
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.server(WebSocketVersion.V13, "/chat"));
                 ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
                 ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
                 ctx.addLastDecoder("events", recordEvents(serverEvents));
@@ -503,12 +570,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<Object> result = receiveAndIntBound(pipe, WebSocketUtils.closeFrame(true, new byte[] { 0x01, 0x02, 0x03, 0x04 }, ByteBuf.wrap(payload)));
             List<Object> outbound = receiveAndOutBound(pipe);
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
-            assertTrue(serverEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
+                assertTrue(serverEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -517,7 +590,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             List<Object> clientEvents = new ArrayList<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.client(WebSocketVersion.V13, "/chat"));
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.client(WebSocketVersion.V13, "/chat"));
                 ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
                 ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
                 ctx.addLastDecoder("events", recordEvents(clientEvents));
@@ -527,12 +600,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<Object> result = receiveAndIntBound(pipe, WebSocketUtils.closeFrame(false, null, ByteBuf.wrap(payload)));
             List<Object> outbound = receiveAndOutBound(pipe);
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.PROTOCOL_ERROR, closeStatusCode(close));
-            assertTrue(clientEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.PROTOCOL_ERROR, closeStatusCode(close));
+                assertTrue(clientEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(clientEvents);
+            }
         });
     }
 
@@ -560,12 +639,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
-            assertTrue(serverEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
+                assertTrue(serverEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 
@@ -594,12 +679,18 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<HttpObject> result = drainQueue(pipe.serverInbound());
             List<HttpObject> outbound = drainQueue(pipe.clientInbound());
 
-            assertTrue(result.isEmpty());
-            assertEquals(1, outbound.size());
-            WebSocketFrame close = (WebSocketFrame) outbound.get(0);
-            assertEquals(WebSocketOpcode.CLOSE, close.opcode());
-            assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
-            assertTrue(serverEvents.isEmpty());
+            try {
+                assertTrue(result.isEmpty());
+                assertEquals(1, outbound.size());
+                WebSocketFrame close = (WebSocketFrame) outbound.get(0);
+                assertEquals(WebSocketOpcode.CLOSE, close.opcode());
+                assertEquals(WebSocketCode.INVALID_DATA, closeStatusCode(close));
+                assertTrue(serverEvents.isEmpty());
+            } finally {
+                free(result);
+                free(outbound);
+                free(serverEvents);
+            }
         });
     }
 }

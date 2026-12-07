@@ -10,11 +10,13 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
-import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+import net.hasor.neta.codec.http.HttpHeaderUtils;
 import net.hasor.neta.codec.http.HttpHeaderValues;
+
 /**
  * Encodes a set of {@link FileUpload} parts into a {@code multipart/form-data} request body.
  * <p>The encoder produces both a directly usable request-body byte array and the matching
@@ -31,11 +33,10 @@ import net.hasor.neta.codec.http.HttpHeaderValues;
  * @version : 2026-02-18
  */
 public class MultipartEncoder {
-    private static final String CRLF = "\r\n";
-    private final String        boundary;
-    private final Charset       charset;
-    // Stores all part entries waiting to be encoded.
-    private final List<PartEntry> parts = new ArrayList<>();
+    private static final String          CRLF  = "\r\n";
+    private final        String          boundary;
+    private final        Charset         charset;
+    private final        List<PartEntry> parts = new ArrayList<>();
 
     /** Creates an encoder with a random UUID boundary and the UTF-8 charset. */
     public MultipartEncoder() {
@@ -44,13 +45,15 @@ public class MultipartEncoder {
 
     /**
      * Creates an encoder with the specified boundary and charset.
-     * @param boundary the multipart boundary; the current implementation writes delimiter lines with this raw value
+     * @param boundary the decoded RFC 2046 boundary, consisting of 1 to 70 permitted characters
      * @param charset the charset used to encode field names, filenames, and text values
+     * @throws IllegalArgumentException if the boundary violates the RFC 2046 character or length limits
      */
     public MultipartEncoder(String boundary, Charset charset) {
-        if (StringUtils.isBlank(boundary)) {
-            throw new IllegalArgumentException("boundary must not be null or empty");
+        if (!HttpHeaderUtils.isValidMultipartBoundary(boundary)) {
+            throw new IllegalArgumentException("invalid multipart boundary");
         }
+
         this.boundary = boundary;
         this.charset = charset;
     }
@@ -65,6 +68,11 @@ public class MultipartEncoder {
      * for example {@code "multipart/form-data; boundary=abc123"}.
      */
     public String contentType() {
+        for (int i = 0; i < boundary.length(); i++) {
+            if (!HttpHeaderUtils.isHeaderTokenCharacter(boundary.charAt(i))) {
+                return HttpHeaderValues.MULTIPART_FORM_DATA + "; boundary=\"" + boundary + '"';
+            }
+        }
         return HttpHeaderValues.MULTIPART_FORM_DATA + "; boundary=" + boundary;
     }
 
@@ -95,7 +103,7 @@ public class MultipartEncoder {
      * The content ByteBuf is referenced directly and is not copied.
      */
     public MultipartEncoder addPart(FileUpload part) {
-        parts.add(PartEntry.forBuffer(part.name(), part.filename(), part.contentType(), part.content()));
+        parts.add(PartEntry.forBuffer(part));
         return this;
     }
 
@@ -113,39 +121,46 @@ public class MultipartEncoder {
 
         // Estimate the total size to reduce reallocations as much as possible.
         int estimate = finalBoundaryBytes.length;
+
         for (PartEntry entry : parts) {
             estimate += boundaryPrefixBytes.length + 256 + entry.readableBytes() + crlfBytes.length * 2;
         }
 
         ByteBuf dst = ByteBufAllocator.DEFAULT.buffer(estimate);
-        for (PartEntry entry : parts) {
-            // --boundary\r\n
-            dst.writeBytes(boundaryPrefixBytes);
-            // Content-Disposition header
-            StringBuilder disp = new StringBuilder("Content-Disposition: ");
-            disp.append(HttpHeaderValues.FORM_DATA).append("; ");
-            disp.append(HttpHeaderValues.NAME).append("=\"").append(entry.name).append('"');
-            if (entry.filename != null) {
-                disp.append("; ").append(HttpHeaderValues.FILENAME).append("=\"").append(entry.filename).append('"');
-            }
-            disp.append(CRLF);
-            dst.writeString(disp.toString(), charset);
-            // Content-Type header (needed only for file parts)
-            if (entry.contentType != null) {
-                dst.writeString("Content-Type: " + entry.contentType + CRLF, StandardCharsets.US_ASCII);
-            }
-            // Empty line
-            dst.writeBytes(crlfBytes);
-            // Body content is copied without mutating the original part payload.
-            entry.writeTo(dst);
-            // CRLF after the body content
-            dst.writeBytes(crlfBytes);
-        }
+        boolean complete = false;
 
-        // Closing boundary
-        dst.writeBytes(finalBoundaryBytes);
-        dst.markWriter();
-        return dst;
+        try {
+            for (PartEntry entry : parts) {
+                dst.writeBytes(boundaryPrefixBytes);
+                StringBuilder disp = new StringBuilder("Content-Disposition: ");
+                disp.append(HttpHeaderValues.FORM_DATA).append("; ");
+                disp.append(HttpHeaderValues.NAME).append('=');
+                appendQuoted(disp, entry.name);
+                if (entry.filename != null) {
+                    disp.append("; ").append(HttpHeaderValues.FILENAME).append('=');
+                    appendQuoted(disp, entry.filename);
+                }
+                disp.append(CRLF);
+                dst.writeString(disp.toString(), charset);
+                if (entry.contentType != null) {
+                    dst.writeString("Content-Type: " + entry.contentType + CRLF, StandardCharsets.US_ASCII);
+                }
+                dst.writeBytes(crlfBytes);
+
+                // The payload remains borrowed even if encoding fails.
+                entry.writeTo(dst);
+                dst.writeBytes(crlfBytes);
+            }
+
+            dst.writeBytes(finalBoundaryBytes);
+            dst.markWriter();
+            complete = true;
+            return dst;
+        } finally {
+            if (!complete) {
+                dst.release();
+            }
+        }
     }
 
     /**
@@ -161,45 +176,73 @@ public class MultipartEncoder {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Internal structure
-    // -------------------------------------------------------------------------
-
-    private static final class PartEntry {
-        final String  name;
-        final String  filename;
-        final String  contentType;
-        final byte[]  bytes;
-        final ByteBuf data;
-
-        static PartEntry forBytes(String name, String filename, String contentType, byte[] bytes) {
-            return new PartEntry(name, filename, contentType, bytes, null);
-        }
-
-        static PartEntry forBuffer(String name, String filename, String contentType, ByteBuf data) {
-            return new PartEntry(name, filename, contentType, null, data);
-        }
-
-        PartEntry(String name, String filename, String contentType, byte[] bytes, ByteBuf data) {
-            this.name = name;
-            this.filename = filename;
-            this.contentType = contentType;
-            this.bytes = bytes;
-            this.data = data;
-        }
-
-        int readableBytes() {
-            return this.bytes != null ? this.bytes.length : this.data.readableBytes();
-        }
-
-        void writeTo(ByteBuf dst) {
-            if (this.bytes != null) {
-                dst.writeBytes(this.bytes);
-                return;
+    private static void appendQuoted(StringBuilder target, String value) {
+        target.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == '"' || ch == '\\') {
+                target.append('\\');
             }
+            target.append(ch);
+        }
+        target.append('"');
+    }
 
-            int bodyLen = this.data.readableBytes();
-            this.data.getBuffer(0, dst, bodyLen);
+    private static void validateHeaderValue(String value) {
+        if (value == null) {
+            return;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if ((ch < 32 && ch != '\t') || ch == 127) {
+                throw new IllegalArgumentException("invalid control character in multipart metadata");
+            }
         }
     }
+
+    /**
+         * @param bytes  Bytes and data are alternative borrowed payloads. Encoding only reads them. */
+        private record PartEntry(String name, String filename, String contentType, byte[] bytes, ByteBuf data) {
+            private static PartEntry forBytes(String name, String filename, String contentType, byte[] bytes) {
+                return new PartEntry(name, filename, contentType, bytes, null);
+            }
+
+            private static PartEntry forBuffer(FileUpload upload) {
+                return new PartEntry(upload.name(), upload.filename(), upload.contentType(), null, upload.content());
+            }
+
+        private PartEntry {
+            if (name == null) {
+                throw new IllegalArgumentException("part name must not be null");
+            }
+
+            validateHeaderValue(name);
+            validateHeaderValue(filename);
+            validateHeaderValue(contentType);
+        }
+
+            private int readableBytes() {
+                return this.bytes != null ? this.bytes.length : this.data.readableBytes();
+            }
+
+            private void writeTo(ByteBuf dst) {
+                if (this.bytes != null) {
+                    dst.writeBytes(this.bytes);
+                    return;
+                }
+
+                int bodyLen = this.data.readableBytes();
+                this.data.getBuffer(0, dst, bodyLen);
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof PartEntry other && Objects.equals(this.name, other.name) && Objects.equals(this.filename, other.filename) && Objects.equals(this.contentType, other.contentType) && Objects.equals(this.bytes, other.bytes) && Objects.equals(this.data, other.data);
+            }
+
+        @Override
+            public String toString() {
+                return "PartEntry[name=" + this.name + ", filename=" + this.filename + ", contentType=" + this.contentType + ", bytes=" + this.bytes + ", data=" + this.data + "]";
+            }
+        }
 }

@@ -7,7 +7,11 @@
  */
 package net.hasor.neta.codec.http.routing;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
@@ -15,13 +19,18 @@ import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.codec.http.HttpBadRequestException;
 import net.hasor.neta.codec.http.HttpHeaderNames;
+import net.hasor.neta.codec.http.HttpHeaderUtils;
 import net.hasor.neta.codec.http.HttpHeaderValues;
+import net.hasor.neta.codec.http.h2.Http2ConnectionPreface;
+
 /**
  * Cleartext HTTP aggregate route selector.
  * <p>
  * This selector reads the received cleartext bytes before the flow enters a concrete HTTP codec branch and returns the branch key for HTTP/1.1, HTTP/2 prior knowledge, or h2c upgrade.
  * This selector can determine these three entry traffic types on the same TCP port.
+ * Install {@link HttpRouteDecoder} before it to release input slots while a fragmented prefix arrives.
  * <p>
  * Overall flow:
  * <pre>
@@ -45,7 +54,7 @@ import net.hasor.neta.codec.http.HttpHeaderValues;
  * Decision rules:
  * <ul>
  *   <li>returns {@code null} when the current bytes are still insufficient for a decision;</li>
- *   <li>returns {@value #BRANCH_H2} when the first four bytes are {@code "PRI "};</li>
+ *   <li>returns {@value #BRANCH_H2} when the full HTTP/2 client connection preface matches;</li>
  *   <li>returns {@value #BRANCH_H2C} when the complete HTTP/1.1 request head contains a valid {@code Upgrade: h2c}, the {@code Connection} header declares both {@code Upgrade} and {@code HTTP2-Settings}, and {@code HTTP2-Settings} appears exactly once;</li>
  *   <li>returns {@value #BRANCH_H1} for all other cleartext HTTP traffic.</li>
  * </ul>
@@ -57,7 +66,12 @@ import net.hasor.neta.codec.http.HttpHeaderValues;
  *   routing.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -&gt; {
  *       branch.addLast("h2-frame", new Http2FrameDuplex(true));
  *       branch.addLast("h2-object", new Http2ObjectDuplex(true, routingControl));
- *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; partition.policy(new Http2ObjectPartitionPolicy()).byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576))));
+ *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; {
+ *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
+ *           partition.policy(policy).byDefault(controlCtx -&gt;
+ *               controlCtx.addLast("h2-lifecycle", new Http2ObjectStreamManager(partition.control(), policy)))
+ *               .byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576)));
+ *       });
  *       branch.addLastDecoder("h2-handler", new HttpDispatchHandler(false));
  *   });
  *   routing.branchByInitializer(HttpRouteKey.BRANCH_H2C, branch -&gt; {
@@ -69,6 +83,7 @@ import net.hasor.neta.codec.http.HttpHeaderValues;
  *       branch.addLastDecoder("http-aggregator", new HttpRequestAggregator(1048576));
  *       branch.addLastDecoder("http-handler", new HttpDispatchHandler(false));
  *   });
+ *   ctx.addLastDecoder("http-probe", new HttpRouteDecoder(4096, 8192));
  *   ctx.addLast("http-detect", routing.build());
  * </pre>
  * <p>
@@ -93,25 +108,32 @@ public class HttpAggregatorRoute implements ProtoRoutingDataSelector<ByteBuf, By
             return null;
         }
 
-        ByteBuf first = rcvUp.peekMessage();
-        if (first == null) {
-            return null; // keep waiting for more data
+        while (rcvUp.hasMore()) {
+            ByteBuf first = rcvUp.peekMessage();
+            if (first != null && first.readableBytes() > 0) {
+                break;
+            }
+
+            rcvUp.skipMessage(1);
+        }
+        if (!rcvUp.hasMore()) {
+            return null;
         }
 
         ByteBuf inspectBuf = ByteBufUtils.queueBuffer(rcvUp);
         if (inspectBuf.readableBytes() < MIN_DETECT_BYTES) {
-            return null;
+            // A completed short head cannot be an HTTP/2 preface. Let HTTP/1 reject it.
+            return findHeaderEnd(inspectBuf) >= 0 ? BRANCH_H1 : null;
         }
-        int b0 = inspectBuf.getByte(0) & 0xFF;
 
-        // "PRI " = 0x50 0x52 0x49 0x20, which identifies HTTP/2 prior knowledge (RFC 9113 §3.4).
+        int prefaceBytes = matchingPrefaceBytes(inspectBuf);
         String branch;
-        if (b0 == 0x50                                      // 'P'
-                && (inspectBuf.getByte(1) & 0xFF) == 0x52 // 'R'
-                && (inspectBuf.getByte(2) & 0xFF) == 0x49 // 'I'
-                && (inspectBuf.getByte(3) & 0xFF) == 0x20 // ' '
-        ) {
-            branch = BRANCH_H2; // http/2
+        if (prefaceBytes == Http2ConnectionPreface.CLIENT.length()) {
+            branch = BRANCH_H2;
+        } else if (prefaceBytes == inspectBuf.readableBytes()) {
+            return null;
+        } else if (isSimpleRequestLine(inspectBuf)) {
+            branch = BRANCH_H1;
         } else if (shouldWaitForHttpHeaders(inspectBuf)) {
             return null;
         } else if (isH2cUpgrade(inspectBuf)) {
@@ -125,6 +147,16 @@ public class HttpAggregatorRoute implements ProtoRoutingDataSelector<ByteBuf, By
         }
 
         return branch;
+    }
+
+    private static int matchingPrefaceBytes(ByteBuf input) {
+        String preface = Http2ConnectionPreface.CLIENT;
+        int required = Math.min(input.readableBytes(), preface.length());
+        int matched = 0;
+        while (matched < required && input.getUInt8(matched) == preface.charAt(matched)) {
+            matched++;
+        }
+        return matched;
     }
 
     /**
@@ -141,41 +173,56 @@ public class HttpAggregatorRoute implements ProtoRoutingDataSelector<ByteBuf, By
         }
 
         String requestHead = inspectBuf.getString(0, headerEnd, StandardCharsets.US_ASCII);
-        String[] lines = requestHead.split("\\r\\n");
+        String[] lines = requestHead.split("\\r?\\n");
         if (lines.length == 0) {
             return false;
         }
-        if (!lines[0].toUpperCase(Locale.ROOT).endsWith("HTTP/1.1")) {
+        if (!StringUtils.upperCase(lines[0], Locale.ROOT).endsWith("HTTP/1.1")) {
             return false;
         }
 
         String upgrade = null;
-        String connection = null;
+        List<String> connectionFields = null;
         int settingsCount = 0;
+
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i];
             int idx = line.indexOf(':');
             if (idx <= 0) {
                 continue;
             }
-            String name = line.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+
+            String name = StringUtils.lowerCase(line.substring(0, idx).trim(), Locale.ROOT);
             String value = line.substring(idx + 1).trim();
-            if (HttpHeaderNames.UPGRADE.equals(name)) {
+            if (StringUtils.equals(HttpHeaderNames.UPGRADE, name)) {
                 upgrade = value;
-            } else if (HttpHeaderNames.CONNECTION.equals(name)) {
-                connection = value;
-            } else if (HttpHeaderNames.HTTP2_SETTINGS.equals(name)) {
+            } else if (StringUtils.equals(HttpHeaderNames.CONNECTION, name)) {
+                if (connectionFields == null) {
+                    connectionFields = new ArrayList<>(2);
+                }
+                connectionFields.add(value);
+            } else if (StringUtils.equals(HttpHeaderNames.HTTP2_SETTINGS, name)) {
                 settingsCount++;
+            } else if (StringUtils.equals(HttpHeaderNames.TRANSFER_ENCODING, name) && HttpHeaderUtils.hasTransferCodingOtherThanChunked(value)) {
+                // HTTP/1 framing removes chunked only. Leave other codings to the HTTP/1 route.
+                return false;
             }
         }
 
-        if (!HttpHeaderValues.H2C.equalsIgnoreCase(upgrade)) {
+        if (!StringUtils.equalsIgnoreCase(HttpHeaderValues.H2C, upgrade)) {
             return false;
         }
-        if (settingsCount != 1) {
+        if (settingsCount != 1 || connectionFields == null) {
             return false;
         }
-        return containsConnectionToken(connection, HttpHeaderValues.UPGRADE) && containsConnectionToken(connection, HttpHeaderNames.HTTP2_SETTINGS);
+
+        try {
+            Set<String> options = HttpHeaderUtils.connectionOptionsFromValues(connectionFields);
+            return options.contains(HttpHeaderValues.UPGRADE) && options.contains(HttpHeaderNames.HTTP2_SETTINGS);
+        } catch (HttpBadRequestException ignored) {
+            // Let the HTTP/1 decoder handle the malformed request on its usual route.
+            return false;
+        }
     }
 
     /**
@@ -183,6 +230,25 @@ public class HttpAggregatorRoute implements ProtoRoutingDataSelector<ByteBuf, By
      */
     private boolean shouldWaitForHttpHeaders(ByteBuf inspectBuf) {
         return looksLikeHttpRequest(inspectBuf) && findHeaderEnd(inspectBuf) < 0;
+    }
+
+    // HTTP/0.9 has no header terminator. The selected decoder still validates the target.
+    private boolean isSimpleRequestLine(ByteBuf input) {
+        if (input.getByte(0) != 'G' || input.getByte(1) != 'E' || input.getByte(2) != 'T' || input.getByte(3) != ' ') {
+            return false;
+        }
+
+        for (int i = 4; i < input.readableBytes(); i++) {
+            int value = input.getUInt8(i);
+            if (value == ' ') {
+                return false;
+            }
+            if (value == '\n') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -194,31 +260,26 @@ public class HttpAggregatorRoute implements ProtoRoutingDataSelector<ByteBuf, By
     }
 
     /**
-     * Finds the end position of the HTTP request head and returns the next index after \r\n\r\n.
+     * Finds the first empty line after the request line, accepting CRLF or LF like the HTTP decoder.
      */
     private int findHeaderEnd(ByteBuf inspectBuf) {
         int readable = inspectBuf.readableBytes();
-        for (int i = 0; i <= readable - 4; i++) {
-            if (inspectBuf.getByte(i) == '\r' && inspectBuf.getByte(i + 1) == '\n' && inspectBuf.getByte(i + 2) == '\r' && inspectBuf.getByte(i + 3) == '\n') {
-                return i + 4;
+        int lineStart = 0;
+        boolean initial = true;
+
+        for (int i = 0; i < readable; i++) {
+            if (inspectBuf.getByte(i) == '\n') {
+                int end = i > lineStart && inspectBuf.getByte(i - 1) == '\r' ? i - 1 : i;
+                if (!initial && end == lineStart) {
+                    return i + 1;
+                }
+
+                initial = false;
+                lineStart = i + 1;
             }
         }
+
         return -1;
     }
 
-    /**
-     * Determines whether the Connection header contains the target token.
-     */
-    private boolean containsConnectionToken(String headerValue, String token) {
-        if (headerValue == null || token == null) {
-            return false;
-        }
-        String[] tokens = headerValue.split(",");
-        for (String item : tokens) {
-            if (token.equalsIgnoreCase(item.trim())) {
-                return true;
-            }
-        }
-        return false;
-    }
 }

@@ -6,10 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
+import java.util.Locale;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.bytebuf.CompositeByteBuf;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Incremental aggregator for HTTP request and response fragments used during websocket handshake.
  * <p>
@@ -22,6 +25,7 @@ final class HttpMessageParts {
     private HttpMethod         method;
     private HttpStatus         status;
     private String             uri;
+    private String             scheme;
     private long               streamId;
     private DefaultHttpHeaders headers;
     private HttpHeaders        borrowedHeaders;
@@ -77,6 +81,10 @@ final class HttpMessageParts {
         return this.uri;
     }
 
+    String scheme() {
+        return this.scheme;
+    }
+
     /**
      * Return the stream identifier associated with the aggregated message.
      * @return stream identifier
@@ -102,11 +110,18 @@ final class HttpMessageParts {
      */
     DefaultHttpHeaders headersView() {
         if (this.borrowedHeaders != null) {
-            DefaultHttpHeaders copy = new DefaultHttpHeaders();
+            DefaultHttpHeaders copy = HttpObjectUtils.newHeaders();
             copy.appendHeaders(this.borrowedHeaders);
             return copy;
         }
         return this.headers;
+    }
+
+    void preserveHeaders() {
+        if (this.borrowedHeaders != null) {
+            this.headers().appendHeaders(this.borrowedHeaders);
+            this.borrowedHeaders = null;
+        }
     }
 
     /**
@@ -129,6 +144,7 @@ final class HttpMessageParts {
         this.method = null;
         this.status = null;
         this.uri = null;
+        this.scheme = null;
         this.streamId = 0;
         this.headers = null;
         this.borrowedHeaders = null;
@@ -139,7 +155,7 @@ final class HttpMessageParts {
 
     private DefaultHttpHeaders headers() {
         if (this.headers == null) {
-            this.headers = new DefaultHttpHeaders();
+            this.headers = HttpObjectUtils.newHeaders();
         }
         return this.headers;
     }
@@ -149,7 +165,7 @@ final class HttpMessageParts {
      * @param msg request-side HTTP fragment
      */
     void appendRequest(HttpObject msg) {
-        boolean aggregateLike = msg instanceof HttpRequest && msg instanceof HttpContent;
+        boolean aggregateLike = isAggregateRequest(msg);
         if (msg instanceof HttpRequest) {
             this.captureRequestStart((HttpRequest) msg);
         }
@@ -167,7 +183,7 @@ final class HttpMessageParts {
      * the current pipeline call. Fragmented requests fall back to owned aggregation.
      */
     void appendBorrowedRequest(HttpObject msg) {
-        boolean aggregateLike = msg instanceof HttpRequest && msg instanceof HttpContent;
+        boolean aggregateLike = isAggregateRequest(msg);
         if (!aggregateLike || !(msg instanceof HttpHeaders)) {
             this.appendRequest(msg);
             return;
@@ -187,7 +203,7 @@ final class HttpMessageParts {
      * @param msg request-side HTTP fragment
      */
     void appendOwnedRequest(HttpObject msg) {
-        boolean aggregateLike = msg instanceof HttpRequest && msg instanceof HttpContent;
+        boolean aggregateLike = isAggregateRequest(msg);
         boolean borrowHeaders = aggregateLike && msg instanceof HttpHeaders && ((HttpContent) msg).content().readableBytes() == 0;
         if (msg instanceof HttpRequest) {
             this.captureRequestStart((HttpRequest) msg);
@@ -230,10 +246,33 @@ final class HttpMessageParts {
         this.markComplete(msg, aggregateLike);
     }
 
+    boolean isHandshakeRequest() {
+        if (InternalUtils.isStandardHttp2WebSocketRequest(this)) {
+            return true;
+        }
+
+        String upgrade = this.header(HttpHeaderNames.UPGRADE);
+        String connection = this.header(HttpHeaderNames.CONNECTION);
+        return StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, upgrade) && connection != null && StringUtils.lowerCase(connection, Locale.ROOT).contains(HttpHeaderValues.UPGRADE);
+    }
+
+    static boolean isHeaderSectionClosed(HttpObject msg) {
+        return msg instanceof LastHttpHeaders || isAggregateRequest(msg);
+    }
+
+    static boolean isRequestComplete(HttpObject msg) {
+        return msg instanceof LastHttpContent || isAggregateRequest(msg);
+    }
+
+    private static boolean isAggregateRequest(HttpObject msg) {
+        return msg instanceof HttpRequest && msg instanceof HttpContent;
+    }
+
     private void captureRequestStart(HttpRequest request) {
         this.protocolVersion = request.protocolVersion();
         this.method = request.method();
         this.uri = request.uri();
+        this.scheme = request.scheme();
         this.streamId = request.streamId();
         this.active = true;
     }
@@ -271,6 +310,7 @@ final class HttpMessageParts {
         if (content.readableBytes() == 0) {
             return;
         }
+
         this.ensureBody().addComponent(content.retain());
     }
 
@@ -282,6 +322,7 @@ final class HttpMessageParts {
             content.release();
             return;
         }
+
         this.ensureBody().addComponent(content);
     }
 }

@@ -8,10 +8,7 @@
 package net.hasor.neta.codec.http.websocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import net.hasor.cobble.RandomUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -37,18 +34,7 @@ public final class WebSocketUtils {
     private static final ThreadLocal<byte[]>               RFC6455_KEY_BYTES      = ThreadLocal.withInitial(() -> new byte[16]);
     private static final ThreadLocal<HandshakeTargetCache> HANDSHAKE_TARGET_CACHE = ThreadLocal.withInitial(HandshakeTargetCache::new);
 
-    private static final class HandshakeTarget {
-        private final String requestUri;
-        private final String hostHeader;
-        private final String originHeader;
-        private final String schemeHeader;
-
-        private HandshakeTarget(String requestUri, String hostHeader, String originHeader, String schemeHeader) {
-            this.requestUri = requestUri;
-            this.hostHeader = hostHeader;
-            this.originHeader = originHeader;
-            this.schemeHeader = schemeHeader;
-        }
+    private record HandshakeTarget(String requestUri, String hostHeader, String originHeader, String schemeHeader) {
     }
 
     private static final class HandshakeTargetCache {
@@ -102,6 +88,7 @@ public final class WebSocketUtils {
         if (webSocketContext instanceof WebSocketContextImpl) {
             return ((WebSocketContextImpl) webSocketContext).runtimeList();
         }
+
         return Collections.emptyList();
     }
 
@@ -209,6 +196,10 @@ public final class WebSocketUtils {
 
         if (headers != null && headers.headerSize() > 0) {
             for (String name : headers.headerNames()) {
+                if (StringUtils.equalsIgnoreCase(name, HttpHeaderNames.HOST) || StringUtils.equalsIgnoreCase(name, HttpHeaderNames.PSEUDO_AUTHORITY)) {
+                    continue;
+                }
+
                 if (StringUtils.equalsIgnoreCase(name, HttpHeaderNames.COOKIE)) {
                     for (String value : headers.getValues(name)) {
                         mergedCookies.addAll(CookieDecoder.decode(value));
@@ -262,7 +253,7 @@ public final class WebSocketUtils {
             body.writeBytes(key3, 0, key3.length);
             body.markWriter();
 
-            DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, target.requestUri, body);
+            DefaultFullHttpRequest request = HttpObjectUtils.newFullRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, target.requestUri, body);
             request.setHeader(HttpHeaderNames.HOST, target.hostHeader);
             request.setHeader(HttpHeaderNames.UPGRADE, "WebSocket");
             request.setHeader(HttpHeaderNames.CONNECTION, "Upgrade");
@@ -272,7 +263,7 @@ public final class WebSocketUtils {
             request.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(key3.length));
             return request;
         } else {
-            DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, target.requestUri);
+            DefaultFullHttpRequest request = HttpObjectUtils.newFullRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, target.requestUri);
             request.setHeader(HttpHeaderNames.HOST, target.hostHeader);
             request.setHeader(HttpHeaderNames.UPGRADE, "websocket");
             request.setHeader(HttpHeaderNames.CONNECTION, "Upgrade");
@@ -293,10 +284,10 @@ public final class WebSocketUtils {
         }
 
         HandshakeTarget target = resolveHandshakeTarget(uri, headers);
-        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.CONNECT, target.requestUri);
+        DefaultFullHttpRequest request = HttpObjectUtils.newFullRequest(HttpVersion.HTTP_2_0, HttpMethod.CONNECT, target.requestUri);
         request.setHeader(HttpHeaderNames.HOST, target.hostHeader);
         request.setHeader(HttpHeaderNames.ORIGIN, target.originHeader);
-        request.setHeader(HttpHeaderNames.X_FORWARDED_PROTO, target.schemeHeader);
+        request.scheme(target.schemeHeader);
         request.setHeader(HttpHeaderNames.PSEUDO_PROTOCOL, HttpHeaderValues.WEBSOCKET);
         request.setHeader(HttpHeaderNames.SEC_WEBSOCKET_VERSION, String.valueOf(version.code()));
         return request;
@@ -305,7 +296,7 @@ public final class WebSocketUtils {
     private static HandshakeTarget resolveHandshakeTarget(String uri, HttpHeaders headers) {
         if (headers == null) {
             HandshakeTargetCache cache = HANDSHAKE_TARGET_CACHE.get();
-            if (uri != null && uri.equals(cache.uri)) {
+            if (uri != null && StringUtils.equals(uri, cache.uri)) {
                 return cache.target;
             }
 
@@ -332,7 +323,7 @@ public final class WebSocketUtils {
         if (parsedUri != null && parsedUri.isAbsolute() && StringUtils.isNotBlank(parsedUri.getHost())) {
             String requestUri = normalizeRequestUri(parsedUri);
             String hostHeader = toHostHeader(parsedUri);
-            String originHeader = toOriginHeader(parsedUri, hostHeader);
+            String originHeader = toOriginHeader(parsedUri);
             String schemeHeader = normalizeHandshakeScheme(parsedUri.getScheme());
             return new HandshakeTarget(requestUri, hostHeader, originHeader, schemeHeader);
         }
@@ -351,6 +342,7 @@ public final class WebSocketUtils {
         if (StringUtils.isBlank(hostHeader) || StringUtils.isBlank(originHeader) || StringUtils.isBlank(schemeHeader)) {
             throw new IllegalArgumentException("relative websocket handshake URI requires explicit Host and Origin headers or an absolute URI");
         }
+
         return new HandshakeTarget(uri, hostHeader, originHeader, schemeHeader);
     }
 
@@ -365,17 +357,16 @@ public final class WebSocketUtils {
     }
 
     private static String toHostHeader(URI parsedUri) {
-        String host = formatAuthorityHost(parsedUri.getHost());
-        int port = parsedUri.getPort();
-        if (port < 0 || port == defaultPort(parsedUri.getScheme())) {
-            return host;
-        }
-        return host + ':' + port;
+        String authority = parsedUri.getRawAuthority();
+        String userInfo = parsedUri.getRawUserInfo();
+        return userInfo == null ? authority : authority.substring(userInfo.length() + 1);
     }
 
-    private static String toOriginHeader(URI parsedUri, String hostHeader) {
+    private static String toOriginHeader(URI parsedUri) {
         String scheme = normalizeHandshakeScheme(parsedUri.getScheme());
-        return scheme + "://" + hostHeader;
+        String host = formatAuthorityHost(parsedUri.getHost());
+        int port = parsedUri.getPort();
+        return port < 0 || port == defaultPort(parsedUri.getScheme()) ? scheme + "://" + host : scheme + "://" + host + ':' + port;
     }
 
     private static String normalizeHandshakeScheme(String scheme) {
@@ -384,7 +375,7 @@ public final class WebSocketUtils {
         } else if (StringUtils.equalsIgnoreCase("wss", scheme)) {
             return "https";
         } else {
-            return scheme != null ? scheme.toLowerCase() : null;
+            return scheme != null ? StringUtils.lowerCase(scheme, Locale.ROOT) : null;
         }
     }
 
@@ -419,6 +410,7 @@ public final class WebSocketUtils {
         StringBuilder builder = new StringBuilder(Long.toString(product));
 
         int noiseCount = RandomUtils.nextInt(1, 12);
+
         for (int i = 0; i < noiseCount; i++) {
             builder.insert(randomInsertIndex(builder.length()), randomVisibleNonDigitChar());
         }
@@ -539,11 +531,11 @@ public final class WebSocketUtils {
      * @return close frame
      */
     public static WebSocketFrame closeFrame(int statusCode, String reason) {
-        String reasonStr = reason != null ? reason : "";
+        String reasonStr = StringUtils.defaultString(reason);
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(2 + reasonStr.length() * 3, Integer.MAX_VALUE);
         buf.writeByte((byte) ((statusCode >> 8) & 0xFF));
         buf.writeByte((byte) (statusCode & 0xFF));
-        if (!reasonStr.isEmpty()) {
+        if (StringUtils.isNotEmpty(reasonStr)) {
             buf.writeString(reasonStr, StandardCharsets.UTF_8);
         }
 

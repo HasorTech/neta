@@ -6,18 +6,37 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-
-import static org.junit.Assert.*;
-
+import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.cobble.ref.Tuple;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpRoleDuplexeTest extends AbstractHttpTest {
+    private final List<HttpHeaders> receivedHeaders = new ArrayList<>();
+
+    @Override
+    protected <T> List<T> receiveAndIntBound(VirtualPipe pipe, Object... messages) {
+        List<T> received = super.receiveAndIntBound(pipe, messages);
+        for (T item : received) {
+            if (item instanceof HttpHeaders) {
+                this.receivedHeaders.add((HttpHeaders) item);
+            }
+        }
+
+        return received;
+    }
+
+    @AfterEach
+    public void verifyReleasedHeaders() {
+        for (HttpHeaders headers : this.receivedHeaders) {
+            assertEquals(0, headers.headerSize(), "test consumer must release decoded headers");
+        }
+    }
+
     @Test
     public void testServerDuplexeDecodesInboundRequests() throws Throwable {
         autoCloseNeta(neta -> {
@@ -27,11 +46,16 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
 
             List<HttpObject> messages = receiveAndIntBound(pipe, ascii("GET /server HTTP/1.1\r\nHost: example.com\r\n\r\n"));
 
-            assertEquals(3, messages.size());
-            assertTrue(messages.get(0) instanceof HttpRequest);
-            assertEquals(HttpMethod.GET, ((HttpRequest) messages.get(0)).method());
-            assertEquals("/server", ((HttpRequest) messages.get(0)).uri());
-            assertEquals("example.com", ((HttpHeaders) messages.get(1)).getString(HttpHeaderNames.HOST));
+            try {
+
+                assertEquals(3, messages.size());
+                assertInstanceOf(HttpRequest.class, messages.get(0));
+                assertEquals(HttpMethod.GET, ((HttpRequest) messages.get(0)).method());
+                assertEquals("/server", ((HttpRequest) messages.get(0)).uri());
+                assertEquals("example.com", ((HttpHeaders) messages.get(1)).getString(HttpHeaderNames.HOST));
+            } finally {
+                free(messages);
+            }
         });
     }
 
@@ -61,14 +85,14 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
             }, VrtSoConfig.asServer());
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true, 31));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertTrue(serverContext.isTransparentMode());
             assertEquals(31, serverContext.transparentStreamId());
 
             List<HttpObject> serverInbound = receiveAndIntBound(serverPipe, ascii("server-raw-in"));
             assertEquals(1, serverInbound.size());
-            assertTrue(serverInbound.get(0) instanceof HttpByteBuf);
+            assertInstanceOf(HttpByteBuf.class, serverInbound.get(0));
             assertEquals("server-raw-in", text(((HttpByteBuf) serverInbound.get(0)).content()));
             assertEquals(31, serverInbound.get(0).streamId());
 
@@ -88,17 +112,21 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertFalse(serverContext.isTransparentMode());
 
             List<HttpObject> serverInbound = receiveAndIntBound(serverPipe, ascii("GET /server-resume HTTP/1.1\r\nHost: example.com\r\n\r\n"));
-            assertEquals(3, serverInbound.size());
-            assertTrue(serverInbound.get(0) instanceof HttpRequest);
-            assertEquals(HttpMethod.GET, ((HttpRequest) serverInbound.get(0)).method());
-            assertEquals("/server-resume", ((HttpRequest) serverInbound.get(0)).uri());
-            assertEquals("example.com", ((HttpHeaders) serverInbound.get(1)).getString(HttpHeaderNames.HOST));
-            assertTrue(serverInbound.get(2) instanceof LastHttpContent);
+            try {
+                assertEquals(3, serverInbound.size());
+                assertInstanceOf(HttpRequest.class, serverInbound.get(0));
+                assertEquals(HttpMethod.GET, ((HttpRequest) serverInbound.get(0)).method());
+                assertEquals("/server-resume", ((HttpRequest) serverInbound.get(0)).uri());
+                assertEquals("example.com", ((HttpHeaders) serverInbound.get(1)).getString(HttpHeaderNames.HOST));
+                assertInstanceOf(LastHttpContent.class, serverInbound.get(2));
+            } finally {
+                free(serverInbound);
+            }
         });
     }
 
@@ -111,7 +139,7 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
 
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             serverPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext serverContext = serverPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl serverContext = serverPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(serverContext);
             assertFalse(serverContext.isTransparentMode());
 
@@ -130,13 +158,24 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
                 ctx.addLast("client-http", new HttpClientDuplex());
             }, VrtSoConfig.asClient());
 
-            List<HttpObject> messages = receiveAndIntBound(pipe, ascii("HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\n{}"));
+            DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/client", ByteBuf.EMPTY);
+            request.addHeader(HttpHeaderNames.HOST, "example.com");
+            List<ByteBuf> sent = sendAndOutBound(pipe, request);
+            assertFalse(sent.isEmpty());
+            assertTrue(pipe.channelOutboundErrors().isEmpty(), pipe.channelOutboundErrors().toString());
 
-            assertEquals(3, messages.size());
-            assertTrue(messages.get(0) instanceof HttpResponse);
-            assertEquals(HttpStatus.ACCEPTED, ((HttpResponse) messages.get(0)).status());
-            assertEquals("2", ((HttpHeaders) messages.get(1)).getString(HttpHeaderNames.CONTENT_LENGTH));
-            assertEquals("{}", body((HttpContent) messages.get(2)));
+            free(sent);
+            List<HttpObject> messages = receiveAndIntBound(pipe, ascii("HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\n{}"));
+            try {
+
+                assertEquals(3, messages.size());
+                assertInstanceOf(HttpResponse.class, messages.get(0));
+                assertEquals(HttpStatus.ACCEPTED, ((HttpResponse) messages.get(0)).status());
+                assertEquals("2", ((HttpHeaders) messages.get(1)).getString(HttpHeaderNames.CONTENT_LENGTH));
+                assertEquals("{}", utf8(((HttpContent) messages.get(2)).content()));
+            } finally {
+                free(messages);
+            }
         });
     }
 
@@ -150,11 +189,12 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
             List<ByteBuf> parts = sendAndOutBound(pipe,//
                     new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/client"),//
                     joinHeaders(DefaultLastHttpHeaders.class, //
+                            Tuple.of(HttpHeaderNames.HOST, "example.com"),//
                             Tuple.of(HttpHeaderNames.CONTENT_TYPE, "application/json"),//
                             Tuple.of(HttpHeaderNames.CONTENT_LENGTH, "2")), //
                     new DefaultLastHttpContent(ascii("{}")));
 
-            assertEquals("POST /client HTTP/1.1\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}", text(parts));
+            assertEquals("POST /client HTTP/1.1\r\nhost: example.com\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}", text(parts));
         });
     }
 
@@ -166,13 +206,13 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
             }, VrtSoConfig.asClient());
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertTrue(clientContext.isTransparentMode());
 
             List<HttpObject> clientInbound = receiveAndIntBound(clientPipe, ascii("client-raw-in"));
             assertEquals(1, clientInbound.size());
-            assertTrue(clientInbound.get(0) instanceof HttpByteBuf);
+            assertInstanceOf(HttpByteBuf.class, clientInbound.get(0));
             assertEquals("client-raw-in", text(((HttpByteBuf) clientInbound.get(0)).content()));
 
             DefaultHttpByteBuf clientSource = new DefaultHttpByteBuf(ascii("client-raw-out"));
@@ -192,16 +232,27 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertFalse(clientContext.isTransparentMode());
 
+            DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/client-resume", ByteBuf.EMPTY);
+            request.addHeader(HttpHeaderNames.HOST, "example.com");
+            List<ByteBuf> sent = sendAndOutBound(clientPipe, request);
+            assertFalse(sent.isEmpty());
+            assertTrue(clientPipe.channelOutboundErrors().isEmpty(), clientPipe.channelOutboundErrors().toString());
+
+            free(sent);
             List<HttpObject> clientInbound = receiveAndIntBound(clientPipe, ascii("HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\n{}"));
-            assertEquals(3, clientInbound.size());
-            assertTrue(clientInbound.get(0) instanceof HttpResponse);
-            assertEquals(HttpStatus.ACCEPTED, ((HttpResponse) clientInbound.get(0)).status());
-            assertEquals("2", ((HttpHeaders) clientInbound.get(1)).getString(HttpHeaderNames.CONTENT_LENGTH));
-            assertEquals("{}", body((HttpContent) clientInbound.get(2)));
+            try {
+                assertEquals(3, clientInbound.size());
+                assertInstanceOf(HttpResponse.class, clientInbound.get(0));
+                assertEquals(HttpStatus.ACCEPTED, ((HttpResponse) clientInbound.get(0)).status());
+                assertEquals("2", ((HttpHeaders) clientInbound.get(1)).getString(HttpHeaderNames.CONTENT_LENGTH));
+                assertEquals("{}", utf8(((HttpContent) clientInbound.get(2)).content()));
+            } finally {
+                free(clientInbound);
+            }
         });
     }
 
@@ -214,13 +265,13 @@ public class HttpRoleDuplexeTest extends AbstractHttpTest {
 
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             clientPipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext clientContext = clientPipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl clientContext = clientPipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(clientContext);
             assertFalse(clientContext.isTransparentMode());
 
-            List<ByteBuf> clientOutbound = sendAndOutBound(clientPipe, new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/client-resume"), joinHeaders(DefaultLastHttpHeaders.class, Tuple.of(HttpHeaderNames.CONTENT_TYPE, "application/json"), Tuple.of(HttpHeaderNames.CONTENT_LENGTH, "2")), new DefaultLastHttpContent(ascii("{}")));
+            List<ByteBuf> clientOutbound = sendAndOutBound(clientPipe, new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/client-resume"), joinHeaders(DefaultLastHttpHeaders.class, Tuple.of(HttpHeaderNames.HOST, "example.com"), Tuple.of(HttpHeaderNames.CONTENT_TYPE, "application/json"), Tuple.of(HttpHeaderNames.CONTENT_LENGTH, "2")), new DefaultLastHttpContent(ascii("{}")));
             assertEquals(3, clientOutbound.size());
-            assertEquals("POST /client-resume HTTP/1.1\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}", text(clientOutbound));
+            assertEquals("POST /client-resume HTTP/1.1\r\nhost: example.com\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}", text(clientOutbound));
         });
     }
 }

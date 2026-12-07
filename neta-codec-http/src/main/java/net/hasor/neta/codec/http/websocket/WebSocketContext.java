@@ -7,6 +7,9 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import java.util.List;
+import net.hasor.neta.codec.http.HttpMethod;
+import net.hasor.neta.codec.http.HttpVersion;
+
 /**
  * Context object representing the parsed websocket handshake result.
  * <p>
@@ -24,7 +27,7 @@ public interface WebSocketContext {
     /**
      * Return {@code true} when the current endpoint is the server side.
      */
-    boolean isServer();
+    boolean server();
 
     /**
      * Return {@code true} when the current endpoint is the client side.
@@ -43,10 +46,20 @@ public interface WebSocketContext {
      */
     int version();
 
+    /** Returns the actual opening HTTP request method, or null if unavailable. */
+    HttpMethod requestMethod();
+
+    /** Returns the opening HTTP version, distinct from the WebSocket version, or null if unavailable. */
+    HttpVersion requestProtocolVersion();
+
+    /** Returns the opening request's target scheme, or null when not supplied by the request. */
+    String requestScheme();
+
     /**
-     * Return the URI path from the handshake request, such as {@code "/chat"}.
+     * Return the original target from the handshake request, such as {@code "/chat?room=1"}.
+     * Query strings and absolute-form targets are preserved without decoding.
      * This value becomes available after the handshake completes.
-     * @return request path, or {@code null} if unavailable
+     * @return request target, or {@code null} if unavailable
      */
     String requestPath();
 

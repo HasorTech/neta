@@ -10,7 +10,9 @@ import java.util.Arrays;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpHeaders;
+import net.hasor.neta.codec.http.HttpObjectUtils;
 import net.hasor.neta.codec.http.cookie.Cookie;
+
 /**
  * Configuration object for automatically initiating a client-side handshake.
  * <p>
@@ -66,10 +68,12 @@ public class WebSocketAutoHandshakeConfig {
         if (StringUtils.isBlank(requestPath)) {
             throw new IllegalArgumentException("requestPath must not be blank");
         }
+
         this.requestPath = requestPath;
         this.requestHost = requestHost;
         this.requestOrigin = requestOrigin;
-        this.headers = new DefaultHttpHeaders();
+
+        this.headers = HttpObjectUtils.newHeaders();
         if (headers != null) {
             this.headers.appendHeaders(headers);
         }
@@ -79,6 +83,7 @@ public class WebSocketAutoHandshakeConfig {
         if (StringUtils.isNotBlank(requestOrigin)) {
             this.headers.setHeader("Origin", requestOrigin);
         }
+
         this.cookies = cookies == null ? new Cookie[0] : Arrays.copyOf(cookies, cookies.length);
     }
 
@@ -107,7 +112,7 @@ public class WebSocketAutoHandshakeConfig {
      * Return a copy of the additional request headers.
      */
     public HttpHeaders headers() {
-        return new DefaultHttpHeaders().appendHeaders(this.headers);
+        return HttpObjectUtils.newHeaders().appendHeaders(this.headers);
     }
 
     /**

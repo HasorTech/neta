@@ -16,6 +16,7 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Bridge duplexer that upgrades one routed client HTTP exchange into a websocket route.
  * <p>
@@ -27,19 +28,19 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-03-24
  */
 public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject, HttpObject, HttpObject, HttpObject> {
-    private static final String                  ROUTE_STATE_STORE_KEY = WebSocketClientUpgradeRouteDuplex.class.getName() + ".routeStateStore";
-    private static final String                  SEND_STAGE_QUEUE_KEY  = WebSocketClientUpgradeRouteDuplex.class.getName() + ".send";
-    private final WebSocketClientHandshakeDuplex delegate;
-    private final ProtoRoutingControl            control;
-    private final String                         targetRoute;
+    private static final String                         ROUTE_STATE_STORE_KEY = WebSocketClientUpgradeRouteDuplex.class.getName() + ".routeStateStore";
+    private static final String                         SEND_STAGE_QUEUE_KEY  = WebSocketClientUpgradeRouteDuplex.class.getName() + ".send";
+    private final        WebSocketClientHandshakeDuplex delegate;
+    private final        ProtoRoutingControl            control;
+    private final        String                         targetRoute;
 
     private static final class RouteState {
         private final HttpMessageParts requestParts         = new HttpMessageParts();
         private final List<HttpObject> bufferedRequestParts = new ArrayList<>();
-        private boolean                handshakePending;
-        private Boolean                currentRequestHandshake;
+        private       boolean          handshakePending;
+        private       Boolean          currentRequestHandshake;
         /** Buffered request parts that must be retried before consuming new input. */
-        private boolean                pendingFlush;
+        private       boolean          pendingFlush;
     }
 
     private static final class RouteStateStore {
@@ -189,7 +190,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                         sndDown.offerMessage(forward);
                     }
                 }
-                if (isRequestComplete(msg)) {
+                if (HttpMessageParts.isRequestComplete(msg)) {
                     this.resetRequestRoutingState(state, false);
                 }
                 continue;
@@ -211,8 +212,8 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
             state.bufferedRequestParts.add(msg);
             state.requestParts.appendRequest(msg);
 
-            if (!isHeaderSectionClosed(msg)) {
-                if (isRequestComplete(msg)) {
+            if (!HttpMessageParts.isHeaderSectionClosed(msg)) {
+                if (HttpMessageParts.isRequestComplete(msg)) {
                     // Keep buffered parts in memory and retry the flush on the next tick.
                     if (sndDown.slotSize() < state.bufferedRequestParts.size()) {
                         state.pendingFlush = true;
@@ -225,8 +226,8 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                 continue;
             }
 
-            boolean handshakeRequest = isHandshakeRequest(state.requestParts);
-            boolean requestComplete = isRequestComplete(msg);
+            boolean handshakeRequest = state.requestParts.isHandshakeRequest();
+            boolean requestComplete = HttpMessageParts.isRequestComplete(msg);
 
             if (handshakeRequest) {
                 RouteState handshakeState = bindHandshakeState(context, state);
@@ -302,7 +303,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         }
 
         RouteStateStore store = stateStore(context);
-        PartitionKey key = partitionKey(context, msg);
+        PartitionKey key = InternalUtils.handshakePartition(context, msg);
         RouteState state = store.states.get(key);
 
         if (state == null) {
@@ -317,7 +318,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
 
     private void removeState(ProtoContext context) {
         RouteStateStore store = stateStore(context);
-        store.states.remove(partitionKey(context, null));
+        store.states.remove(InternalUtils.handshakePartition(context, null));
     }
 
     private RouteStateStore stateStore(ProtoContext context) {
@@ -344,40 +345,13 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         return store;
     }
 
-    private static PartitionKey partitionKey(ProtoContext context, HttpObject msg) {
-        if (msg != null && msg.streamId() > 0 && isHttp2StreamMessage(context, msg)) {
-            return PartitionKey.newKey(msg.streamId());
-        }
-
-        PartitionKey key = PartitionKey.findKey(context);
-        if (key != null && !PartitionKey.defaultKey().equals(key)) {
-            return key;
-        }
-
-        return key != null ? key : PartitionKey.defaultKey();
-    }
-
-    private static boolean isHttp2StreamMessage(ProtoContext context, HttpObject msg) {
-        if (InternalUtils.resolveHttpScope(context) == HttpScope.STREAM) {
-            return true;
-        }
-        if (msg instanceof HttpRequest) {
-            return ((HttpRequest) msg).protocolVersion().majorVersion() == 2;
-        }
-        if (msg instanceof HttpResponse) {
-            return ((HttpResponse) msg).protocolVersion().majorVersion() == 2;
-        }
-        HttpVersion version = context.context(HttpVersion.class);
-        return version != null && version.majorVersion() == 2;
-    }
-
     private RouteState bindHandshakeState(ProtoContext context, RouteState state) {
         long streamId = state.requestParts.streamId();
         if (streamId <= 0) {
             return state;
-        } else {
-            return state(context, streamId);
         }
+
+        return state(context, streamId);
     }
 
     private ProtoStatus forwardSingleToHandshake(ProtoContext context, ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<HttpObject> sndDown) throws Throwable {
@@ -388,27 +362,6 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     private ProtoRcvQueueView<HttpObject> stageNextMessage(ProtoRcvQueue<HttpObject> src) {
         src.drainToQueue(SEND_STAGE_QUEUE_KEY, 1);
         return src.queueView(SEND_STAGE_QUEUE_KEY);
-    }
-
-    private static boolean isHandshakeRequest(HttpMessageParts request) {
-        if (InternalUtils.isStandardHttp2WebSocketRequest(request)) {
-            return true;
-        }
-        String upgrade = request.header(HttpHeaderNames.UPGRADE);
-        String connection = request.header(HttpHeaderNames.CONNECTION);
-        return HttpHeaderValues.WEBSOCKET.equalsIgnoreCase(upgrade) && connection != null && connection.toLowerCase().contains(HttpHeaderValues.UPGRADE);
-    }
-
-    private static boolean isHeaderSectionClosed(HttpObject msg) {
-        return msg instanceof LastHttpHeaders || isAggregateLikeRequest(msg);
-    }
-
-    private static boolean isRequestComplete(HttpObject msg) {
-        return msg instanceof LastHttpContent || isAggregateLikeRequest(msg);
-    }
-
-    private static boolean isAggregateLikeRequest(HttpObject msg) {
-        return msg instanceof HttpRequest && msg instanceof HttpContent;
     }
 
     private static boolean isHandshakeResponsePart(HttpObject msg) {

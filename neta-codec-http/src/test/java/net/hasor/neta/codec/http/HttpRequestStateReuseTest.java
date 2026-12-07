@@ -10,13 +10,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpRequestStateReuseTest extends AbstractHttpTest {
     private static final String[] REQUESTS = { //
             "POST /fixed HTTP/1.1\r\nHost: first\r\nContent-Length: 3\r\n\r\nabc",//
-            "POST /chunked HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nde\r\n1\r\nf\r\n0\r\nX-End: yes\r\n\r\n", //
+            "POST /chunked HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nde\r\n1\r\nf\r\n0\r\nX-End: yes\r\n\r\n", //
             "GET /empty HTTP/1.0\r\nHost: last\r\n\r\n" };
 
     @Test
@@ -32,29 +32,34 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
     @Test
     public void partialNextInitialLinePreservesTheCleanHeaderState() throws Throwable {
         autoCloseNeta(neta -> {
-            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLastDecoder("request", new HttpRequestDecoder()), VrtSoConfig.asServer());
+            // Each message fits the budget, but carrying over the prior fields would reject the second message.
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLastDecoder("request", new HttpRequestDecoder(8192, 76, 8192)), VrtSoConfig.asServer());
             List<HttpObject> held = new ArrayList<>();
+
             try {
                 held.addAll(receiveAndIntBound(pipe, ascii(REQUESTS[1])));
                 assertReset(pipe);
                 assertTrue(receiveAndIntBound(pipe, ascii("PO")).isEmpty());
+
                 List<HttpObject> start = receiveAndIntBound(pipe, ascii("ST /next HTTP/1.1\r\n"));
                 held.addAll(start);
+
                 assertEquals(1, start.size());
                 assertEquals("/next", ((HttpRequest) start.get(0)).uri());
-                HttpContext.RequestDecodeState state = pipe.channel().findProtoContext(HttpContext.class).req;
-                assertEquals(HttpContext.DecodePhase.READ_HEADER, state.decoderPhase);
+                HttpContextImpl.RequestDecodeState state = pipe.channel().findProtoContext(HttpContextImpl.class).req;
+                assertEquals(HttpContextImpl.DecodePhase.READ_HEADER, state.decoderPhase);
                 assertFalse(state.chunked);
                 assertEquals(-1, state.contentLength);
-                assertEquals(0, state.headerBytes);
                 assertEquals(0, state.bytesRead);
                 assertFalse(state.currentHeadersTrailer);
                 assertEquals(1, state.packetSequence);
-                List<HttpObject> end = receiveAndIntBound(pipe, ascii("Content-Length: 2\r\n\r\nxy"));
+
+                List<HttpObject> end = receiveAndIntBound(pipe, ascii("Host: example.test\r\nContent-Length: 2\r\n\r\nxy"));
                 held.addAll(end);
+
                 assertEquals(2, end.size());
-                assertTrue(end.get(0) instanceof LastHttpHeaders);
-                assertTrue(end.get(1) instanceof LastHttpContent);
+                assertInstanceOf(LastHttpHeaders.class, end.get(0));
+                assertInstanceOf(LastHttpContent.class, end.get(1));
                 assertEquals("xy", ((HttpContent) end.get(1)).content().getString(0, 2, StandardCharsets.US_ASCII));
                 assertTrue(receiveAndIntError(pipe).isEmpty());
                 assertReset(pipe);
@@ -68,12 +73,14 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLastDecoder("request", new HttpRequestDecoder(128, 96, 2)), VrtSoConfig.asServer());
             List<HttpObject> held = new ArrayList<>();
+
             try {
                 if (fragmented) {
                     for (String request : REQUESTS) {
                         for (int offset = 0; offset < request.length(); offset += 5) {
                             held.addAll(receiveAndIntBound(pipe, ascii(request.substring(offset, Math.min(request.length(), offset + 5)))));
                         }
+
                         assertReset(pipe);
                     }
                 } else {
@@ -83,6 +90,7 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
                 String[] bodies = { "abc", "def", "" };
                 int requests = 0, endings = 0, trailers = 0;
                 StringBuilder body = new StringBuilder();
+
                 for (HttpObject item : held) {
                     assertFalse(item.isBad());
                     if (item instanceof HttpRequest) {
@@ -93,15 +101,16 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
                         trailers++;
                         assertEquals("yes", ((HttpHeaders) item).getString("X-End"));
                     }
-                    if (item instanceof HttpContent) {
-                        HttpContent content = (HttpContent) item;
+                    if (item instanceof HttpContent content) {
                         body.append(content.content().getString(0, content.content().readableBytes(), StandardCharsets.US_ASCII));
                     }
                     if (item instanceof LastHttpContent) {
                         assertEquals(bodies[endings++], body.toString());
+
                         body.setLength(0);
                     }
                 }
+
                 assertEquals(3, requests);
                 assertEquals(3, endings);
                 assertEquals(1, trailers);
@@ -114,12 +123,12 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
     }
 
     private void assertReset(VirtualPipe pipe) {
-        HttpContext.RequestDecodeState state = pipe.channel().findProtoContext(HttpContext.class).req;
-        assertEquals(HttpContext.DecodePhase.READ_INITIAL, state.decoderPhase);
+        HttpContextImpl.RequestDecodeState state = pipe.channel().findProtoContext(HttpContextImpl.class).req;
+        assertEquals(HttpContextImpl.DecodePhase.READ_INITIAL, state.decoderPhase);
         assertFalse(state.chunked);
+        assertFalse(state.hostSeen);
         assertEquals(-1, state.contentLength);
         assertEquals(0, state.bytesRead);
-        assertEquals(0, state.headerBytes);
         assertEquals(0, state.packetSequence);
         assertFalse(state.currentHeadersTrailer);
         assertFalse(state.chunkSizeReady);
@@ -129,7 +138,5 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
         assertNull(state.currentMessage);
         assertNull(state.currentHeaders);
         assertNull(state.headerEntries);
-        assertNull(state.headerLineScratch);
-        assertNull(state.headerLineView);
     }
 }

@@ -9,21 +9,21 @@ package net.hasor.neta.codec.http;
 import java.util.List;
 import java.util.Set;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.bytebuf.ByteBufUtils;
-import net.hasor.neta.bytebuf.CompositeByteBuf;
 
 /**
  * Default implementation of {@link FullHttpRequest}.
  * <p>
  * This object represents a fully aggregated request and combines the request line,
- * header view, and aggregated content in a single instance.
+ * initial headers, optional trailers, and aggregated content in a single instance.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-18
  */
 public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> implements FullHttpRequest {
-    private final HttpRequest requestLine;
-    private final HttpHeaders headers;
-    private       ByteBuf     contentBuffer;
+    private final HttpRequest               requestLine;
+    private final DefaultHttpHeaders        headers;
+    private       DefaultTrailerHttpHeaders trailers;
+    private       ByteBuf                   contentBuffer;
+    private       boolean                   releasing;
 
     /**
      * Create an aggregated request with empty content and empty headers.
@@ -32,7 +32,7 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
      * @param uri request target
      */
     public DefaultFullHttpRequest(HttpVersion version, HttpMethod method, String uri) {
-        this(new DefaultHttpRequest(version, method, uri), (DefaultHttpHeaders) null, null);
+        this(new DefaultHttpRequest(version, method, uri), null, null, null);
     }
 
     /**
@@ -43,48 +43,47 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
      * @param content aggregated payload
      */
     public DefaultFullHttpRequest(HttpVersion version, HttpMethod method, String uri, ByteBuf content) {
-        this(new DefaultHttpRequest(version, method, uri), (DefaultHttpHeaders) null, content);
+        this(new DefaultHttpRequest(version, method, uri), null, null, content);
     }
 
-    DefaultFullHttpRequest(HttpRequest requestLine, DefaultHttpHeaders headers, ByteBuf content) {
+    DefaultFullHttpRequest(HttpRequest requestLine, DefaultHttpHeaders headers, DefaultTrailerHttpHeaders trailers, ByteBuf content) {
         if (requestLine == null) {
             throw new IllegalArgumentException("requestLine must not be null");
         }
 
         this.requestLine = requestLine;
         this.headers = headers != null ? headers : new DefaultHttpHeaders();
-        this.contentBuffer = normalizeContent(content);
+        this.trailers = trailers;
+        this.contentBuffer = DefaultHttpContent.appendOwned(ByteBuf.EMPTY, content);
+
         this.inheritHttpObjectState(requestLine);
         if (this.headers.isBad()) {
             this.setBadState(this.headers.badReason());
+        }
+        if (this.trailers != null && this.trailers.isBad()) {
+            this.setBadState(this.trailers.badReason());
         }
     }
 
     /**
      * Create an aggregated request from a request line, body payload, and zero or more header blocks.
-     * Header blocks are merged internally in-order.
+     * Initial and trailer blocks are merged independently in-order.
      * @param requestLine request line object
      * @param headerBlocks header blocks to merge into the final header view
      * @param content aggregated payload
      */
     public DefaultFullHttpRequest(DefaultHttpRequest requestLine, HttpHeaders[] headerBlocks, ByteBuf content) {
-        this(requestLine, mergeHeaders(headerBlocks), content);
-    }
-
-    private static DefaultHttpHeaders mergeHeaders(HttpHeaders[] headers) {
-        DefaultHttpHeaders merged = new DefaultHttpHeaders();
-        if (headers == null) {
-            return merged;
-        }
-        for (HttpHeaders headerBlock : headers) {
-            if (headerBlock != null && headerBlock.isBad()) {
-                merged.markBad(headerBlock.badReason());
+        this(requestLine, DefaultHttpHeaders.mergeInitialHeaders(headerBlocks), null, content);
+        if (headerBlocks != null) {
+            for (HttpHeaders block : headerBlocks) {
+                if (block instanceof TrailerHttpHeaders) {
+                    this.trailingHeaders().appendHeaders(block);
+                    if (block.isBad()) {
+                        this.markBad(block.badReason());
+                    }
+                }
             }
-
-            merged.appendHeaders(headerBlock);
         }
-
-        return merged;
     }
 
     @Override
@@ -97,7 +96,24 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
         super.streamId(streamId);
         this.requestLine.streamId(streamId);
         this.headers.streamId(streamId);
+        if (this.trailers != null) {
+            this.trailers.streamId(streamId);
+        }
         return this;
+    }
+
+    @Override
+    public boolean hasTrailingHeaders() {
+        return this.trailers != null && this.trailers.headerSize() > 0;
+    }
+
+    @Override
+    public TrailerHttpHeaders trailingHeaders() {
+        if (this.trailers == null) {
+            this.trailers = new DefaultTrailerHttpHeaders();
+            this.trailers.streamId(this.streamId());
+        }
+        return this.trailers;
     }
 
     //
@@ -125,6 +141,50 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
     @Override
     public HttpMethod method() {
         return this.requestLine.method();
+    }
+
+    @Override
+    public boolean isMethodSensitive() {
+        return this.requestLine.isMethodSensitive();
+    }
+
+    @Override
+    public FullHttpRequest method(HttpMethod method, boolean sensitive) {
+        this.requestLine.method(method, sensitive);
+        return this;
+    }
+
+    @Override
+    public boolean isUriSensitive() {
+        return this.requestLine.isUriSensitive();
+    }
+
+    @Override
+    public String scheme() {
+        return this.requestLine.scheme();
+    }
+
+    @Override
+    public FullHttpRequest scheme(String scheme) {
+        this.requestLine.scheme(scheme);
+        return this;
+    }
+
+    @Override
+    public boolean isSchemeSensitive() {
+        return this.requestLine.isSchemeSensitive();
+    }
+
+    @Override
+    public FullHttpRequest scheme(String scheme, boolean sensitive) {
+        this.requestLine.scheme(scheme, sensitive);
+        return this;
+    }
+
+    @Override
+    public FullHttpRequest uri(String uri, boolean sensitive) {
+        this.requestLine.uri(uri, sensitive);
+        return this;
     }
 
     /**
@@ -164,6 +224,17 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
     public FullHttpRequest addHeader(String name, String value) {
         this.headers.addHeader(name, value);
         return this;
+    }
+
+    @Override
+    public FullHttpRequest addHeader(String name, String value, boolean sensitive) {
+        this.headers.addHeader(name, value, sensitive);
+        return this;
+    }
+
+    @Override
+    public void forEachHeader(HeaderConsumer consumer) {
+        this.headers.forEachHeader(consumer);
     }
 
     @Override
@@ -226,7 +297,7 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
     }
 
     DefaultHttpHeaders headerBlock() {
-        return (DefaultHttpHeaders) this.headers;
+        return this.headers;
     }
 
     //
@@ -255,7 +326,7 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
             return;
         }
 
-        this.contentBuffer = appendContent(this.contentBuffer, content.transferContent());
+        this.contentBuffer = DefaultHttpContent.appendOwned(this.contentBuffer, content.transferContent());
     }
 
     public void appendContent(ByteBuf content) {
@@ -263,52 +334,7 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
             throw new IllegalArgumentException("content must not be null");
         }
 
-        this.contentBuffer = appendContent(this.contentBuffer, content);
-    }
-
-    private static ByteBuf normalizeContent(ByteBuf content) {
-        if (content == null) {
-            return ByteBuf.EMPTY;
-        }
-        if (content.readableBytes() == 0) {
-            if (content != ByteBuf.EMPTY) {
-                content.release();
-            }
-            return ByteBuf.EMPTY;
-        }
-        return content;
-    }
-
-    static ByteBuf appendContent(ByteBuf current, ByteBuf incoming) {
-        if (incoming == null) {
-            return current == null ? ByteBuf.EMPTY : current;
-        }
-
-        if (incoming.readableBytes() == 0) {
-            if (incoming != ByteBuf.EMPTY) {
-                incoming.release();
-            }
-            return current == null ? ByteBuf.EMPTY : current;
-        }
-
-        if (current == null || current == ByteBuf.EMPTY) {
-            return incoming;
-        }
-
-        if (current.readableBytes() == 0) {
-            current.release();
-            return incoming;
-        }
-
-        if (current instanceof CompositeByteBuf) {
-            ((CompositeByteBuf) current).addComponent(incoming);
-            return current;
-        }
-
-        CompositeByteBuf composite = ByteBufUtils.compositeBuffer(current.alloc() != null ? current.alloc() : incoming.alloc());
-        composite.addComponent(current);
-        composite.addComponent(incoming);
-        return composite;
+        this.contentBuffer = DefaultHttpContent.appendOwned(this.contentBuffer, content);
     }
 
     //
@@ -325,9 +351,26 @@ public class DefaultFullHttpRequest extends AbstractHttpObject<FullHttpRequest> 
      */
     @Override
     public void release() {
-        this.requestLine.release();
-        this.headers.release();
-        this.contentBuffer.release();
+        if (this.releasing) {
+            return;
+        }
+
+        this.releasing = true;
+
+        // Detach owned parts before a release callback can reenter this message.
+        DefaultTrailerHttpHeaders trailers = this.trailers;
+        ByteBuf content = this.contentBuffer;
+        this.trailers = null;
+        this.contentBuffer = ByteBuf.EMPTY;
         this.resetHttpObjectState();
+        try {
+            Throwable failure = HttpObjectCleanup.release(this.requestLine, null);
+            failure = HttpObjectCleanup.release(this.headers, failure);
+            failure = HttpObjectCleanup.release(trailers, failure);
+            failure = HttpObjectCleanup.release(content, failure);
+            HttpObjectCleanup.rethrow(failure);
+        } finally {
+            this.releasing = false;
+        }
     }
 }

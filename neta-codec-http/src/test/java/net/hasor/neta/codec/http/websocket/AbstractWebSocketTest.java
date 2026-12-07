@@ -7,6 +7,9 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.ProtoContext;
@@ -21,16 +24,25 @@ public class AbstractWebSocketTest extends AbstractHttpTest {
         return new ThroughProtoHandler<HttpObject>() {
             @Override
             public boolean onEvent(ProtoContext context, SoEvent event) {
-                if (event.getData() instanceof WebSocketHandshakeEvent) {
-                    if (routingControl != null) {
-                        routingControl.switchRouteNextTick(targetRoute);
-                    }
+                if (event.getData() instanceof WebSocketHandshakeEvent && routingControl != null) {
+                    routingControl.switchRouteNextTick(targetRoute);
                 }
                 return true;
             }
         };
     }
 
+    protected static String computeAcceptKey(String key) {
+        try {
+            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
+            byte[] digest = sha1.digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // Reading a frame as text transfers the supplied frame references to the test helper.
     protected static String text(WebSocketFrame... buffer) {
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer();
         try {

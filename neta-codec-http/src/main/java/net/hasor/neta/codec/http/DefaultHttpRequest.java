@@ -9,7 +9,7 @@ package net.hasor.neta.codec.http;
 /**
  * Default implementation of {@link HttpRequest}.
  * <p>
- * This object stores only the request line fields. Header blocks and content chunks
+ * This object stores request control data. Header blocks and content chunks
  * are represented later in the message stream as separate {@link HttpHeaders} and
  * {@link HttpContent} objects.
  * @author 赵永春 (zyc@hasor.net)
@@ -19,9 +19,23 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
     private HttpVersion  version;
     private HttpMethod   method;
     private String       uri;
+    private String       scheme;
     private CharSequence versionText;
     private CharSequence methodText;
     private CharSequence uriText;
+    private boolean      methodSensitive;
+    private boolean      uriSensitive;
+    private boolean      schemeSensitive;
+
+    /** Copies request-line values, sensitivity and message state without retaining the source. */
+    public DefaultHttpRequest(HttpRequest source) {
+        this(source.protocolVersion(), source.method(), source.uri());
+        this.methodSensitive = source.isMethodSensitive();
+        this.uriSensitive = source.isUriSensitive();
+        this.scheme = source.scheme();
+        this.schemeSensitive = source.isSchemeSensitive();
+        this.inheritHttpObjectState(source);
+    }
 
     /**
      * Create a request start-line object.
@@ -72,6 +86,7 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
         if (uri == null) {
             throw new IllegalArgumentException("uri must not be null");
         }
+
         this.versionText = version;
         this.methodText = method;
         this.uriText = uri;
@@ -105,6 +120,7 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
             this.versionText = this.version.text();
             return (String) this.versionText;
         }
+
         String resolved = HttpCharSequences.materialize(this.versionText);
         this.versionText = resolved;
         return resolved;
@@ -120,6 +136,7 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
         if (version == null) {
             throw new IllegalArgumentException("version must not be null");
         }
+
         HttpCharSequences.release(this.versionText);
         this.version = version;
         this.versionText = version.text();
@@ -149,6 +166,7 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
             this.methodText = this.method.name();
             return (String) this.methodText;
         }
+
         String resolved = HttpCharSequences.materialize(this.methodText);
         this.methodText = resolved;
         return resolved;
@@ -164,9 +182,22 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
         if (method == null) {
             throw new IllegalArgumentException("method must not be null");
         }
+
         HttpCharSequences.release(this.methodText);
         this.method = method;
         this.methodText = method.name();
+        return this;
+    }
+
+    @Override
+    public boolean isMethodSensitive() {
+        return this.methodSensitive;
+    }
+
+    @Override
+    public HttpRequest method(HttpMethod method, boolean sensitive) {
+        this.method(method);
+        this.methodSensitive = sensitive;
         return this;
     }
 
@@ -192,9 +223,45 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
         if (uri == null) {
             throw new IllegalArgumentException("uri must not be null");
         }
+
         HttpCharSequences.release(this.uriText);
         this.uri = uri;
         this.uriText = uri;
+        return this;
+    }
+
+    @Override
+    public boolean isUriSensitive() {
+        return this.uriSensitive;
+    }
+
+    @Override
+    public HttpRequest uri(String uri, boolean sensitive) {
+        this.uri(uri);
+        this.uriSensitive = sensitive;
+        return this;
+    }
+
+    @Override
+    public String scheme() {
+        return this.scheme;
+    }
+
+    @Override
+    public HttpRequest scheme(String scheme) {
+        this.scheme = scheme;
+        return this;
+    }
+
+    @Override
+    public boolean isSchemeSensitive() {
+        return this.schemeSensitive;
+    }
+
+    @Override
+    public HttpRequest scheme(String scheme, boolean sensitive) {
+        this.scheme = scheme;
+        this.schemeSensitive = sensitive;
         return this;
     }
 
@@ -215,8 +282,12 @@ public class DefaultHttpRequest extends AbstractHttpObject<HttpRequest> implemen
         this.version = null;
         this.method = null;
         this.uri = null;
+        this.scheme = null;
         this.versionText = null;
         this.methodText = null;
         this.uriText = null;
+        this.methodSensitive = false;
+        this.uriSensitive = false;
+        this.schemeSensitive = false;
     }
 }

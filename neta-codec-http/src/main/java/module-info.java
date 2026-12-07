@@ -5,19 +5,20 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
+@SuppressWarnings("requires-transitive-automatic")
 module net.hasor.neta.handler.codec {
     requires transitive jdk.net;
     requires transitive jdk.unsupported;
     requires transitive net.hasor.cobble;
     requires transitive net.hasor.neta;
-    requires static jzlib;
+    requires static org.jruby.jzlib;
 
     exports net.hasor.neta.codec.http;
     exports net.hasor.neta.codec.http.cookie;
-    exports net.hasor.neta.codec.http.cors;
     exports net.hasor.neta.codec.http.h2;
     exports net.hasor.neta.codec.http.h3;
     exports net.hasor.neta.codec.http.multipart;
+    exports net.hasor.neta.codec.http.headers;
     exports net.hasor.neta.codec.http.routing;
     exports net.hasor.neta.codec.http.websocket;
 }

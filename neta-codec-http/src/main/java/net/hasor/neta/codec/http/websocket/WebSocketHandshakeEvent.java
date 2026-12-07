@@ -8,15 +8,18 @@
 package net.hasor.neta.codec.http.websocket;
 import java.util.List;
 import net.hasor.neta.codec.http.AbstractHttpEvent;
+import net.hasor.neta.codec.http.HttpMethod;
+import net.hasor.neta.codec.http.HttpVersion;
+
 /**
  * Event published after the websocket opening handshake completes.
  * <p>
  * This event is produced centrally by
  * {@code AbstractWebSocketHandshake#finishWebSocketUpgrade(ProtoContext, WebSocketContext)}.
  * It is emitted after the handshake logic has installed the
- * {@link WebSocketContext} into both the current and root contexts and enabled
- * HTTP pass-through mode, then immediately published through the receive-side
- * event channel.
+ * {@link WebSocketContext} in the endpoint's context and enabled HTTP pass-through
+ * mode. Connection-scoped endpoints also install the context at the root;
+ * HTTP/2 endpoints retain stream-local state. The event is published in both directions.
  * </p>
  * <p>
  * Sequence diagram:
@@ -52,6 +55,7 @@ public class WebSocketHandshakeEvent extends AbstractHttpEvent {
         if (webSocketContext == null) {
             throw new IllegalArgumentException("webSocketContext must not be null");
         }
+
         this.streamId(streamId);
         this.context = webSocketContext;
     }
@@ -60,7 +64,7 @@ public class WebSocketHandshakeEvent extends AbstractHttpEvent {
      * Return {@code true} when the current endpoint is the server side.
      */
     public boolean isServer() {
-        return this.context.isServer();
+        return this.context.server();
     }
 
     /**
@@ -77,8 +81,23 @@ public class WebSocketHandshakeEvent extends AbstractHttpEvent {
         return this.context.version();
     }
 
+    /** Returns the actual opening HTTP request method, or null if unavailable. */
+    public HttpMethod requestMethod() {
+        return this.context.requestMethod();
+    }
+
+    /** Returns the opening HTTP version, or null if unavailable. */
+    public HttpVersion requestProtocolVersion() {
+        return this.context.requestProtocolVersion();
+    }
+
+    /** Returns the opening target scheme, or null when not supplied by the request. */
+    public String requestScheme() {
+        return this.context.requestScheme();
+    }
+
     /**
-     * Return the request path.
+     * Return the original request target, including any query string, without decoding.
      */
     public String requestPath() {
         return this.context.requestPath();

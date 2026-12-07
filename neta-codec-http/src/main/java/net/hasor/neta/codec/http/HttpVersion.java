@@ -6,7 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import net.hasor.cobble.StringUtils;
+import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Represents an HTTP protocol version as defined in
  * <a href="https://tools.ietf.org/html/rfc7230#section-2.6">RFC 7230, Section 2.6</a>.
@@ -18,6 +23,8 @@ import java.nio.charset.StandardCharsets;
  * @version : 2026-02-18
  */
 public final class HttpVersion {
+    /** HTTP/0.9 uses a GET-only request line and a close-delimited response without metadata. */
+    public static final HttpVersion HTTP_0_9 = new HttpVersion("HTTP", 0, 9, false);
     /** HTTP/1.0 closes the connection by default after each request or response. */
     public static final HttpVersion HTTP_1_0 = new HttpVersion("HTTP", 1, 0, false);
     /** HTTP/1.1 keeps connections alive by default. See RFC 7230. */
@@ -27,12 +34,80 @@ public final class HttpVersion {
     /** HTTP/3.0 runs over QUIC transport. See RFC 9114. */
     public static final HttpVersion HTTP_3_0 = new HttpVersion("HTTP", 3, 0, true);
 
+    static final String HTTP1_UNSUPPORTED_VERSION_DESCRIPTION = "Unsupported HTTP major version for this connection. Use HTTP/1.0 or HTTP/1.1.";
+
     private final String  protocolName;
     private final int     majorVersion;
     private final int     minorVersion;
     private final String  text;
     private final byte[]  textBytes;
     private final boolean keepAliveDefault;
+
+    // The byte-based parser is used by both HTTP/1 start-line decoders.
+    static HttpVersion parseHttp1(ByteBuf line, int offset, int length) {
+        if (length == Long.BYTES) {
+            long version = line.getInt64(offset);
+            if (line.order() == ByteOrder.LITTLE_ENDIAN) {
+                version = Long.reverseBytes(version);
+            }
+            // The canonical HTTP/1.0 and HTTP/1.1 tokens are exactly eight wire bytes.
+            if (version == 0x485454502f312e31L) {
+                return HttpVersion.HTTP_1_1;
+            }
+            if (version == 0x485454502f312e30L) {
+                return HttpVersion.HTTP_1_0;
+            }
+        }
+        // Check the full version length before matching the HTTP/ prefix.
+        boolean matchesVersionPrefix = length >= 8 && line.getByte(offset) == 'H' && line.getByte(offset + 1) == 'T' && line.getByte(offset + 2) == 'T' && line.getByte(offset + 3) == 'P' && line.getByte(offset + 4) == '/';
+        if (!matchesVersionPrefix) {
+            throw new HttpBadRequestException("invalid HTTP version");
+        }
+
+        int major;
+        int minor;
+        if (length == 8) {
+            major = line.getByte(offset + 5) - '0';
+            minor = line.getByte(offset + 7) - '0';
+            boolean missingVersionSeparator = line.getByte(offset + 6) != '.';
+            boolean validDigits = major >= 0 && major <= 9 && minor >= 0 && minor <= 9;
+            if (missingVersionSeparator || !validDigits) {
+                throw new HttpBadRequestException("invalid HTTP version digits");
+            }
+        } else {
+            int cursor = offset + 5;
+            int end = offset + length;
+            major = 0;
+            while (cursor < end && line.getByte(cursor) != '.') {
+                int digit = line.getByte(cursor++) - '0';
+                if (digit < 0 || digit > 9) {
+                    throw new HttpBadRequestException("invalid HTTP version digits");
+                }
+
+                // Only major 1 is supported; saturate so arbitrarily long decimals cannot wrap to 1.
+                major = Math.min(2, major * 10 + digit);
+            }
+            if (cursor == offset + 5 || cursor >= end - 1) {
+                throw new HttpBadRequestException("invalid HTTP version components");
+            }
+
+            minor = 0;
+            while (++cursor < end) {
+                int digit = line.getByte(cursor) - '0';
+                if (digit < 0 || digit > 9) {
+                    throw new HttpBadRequestException("invalid HTTP version digits");
+                }
+
+                minor |= digit;
+            }
+        }
+        if (major != 1) {
+            throw new HttpProtocolException(HttpStatus.HTTP_VERSION_NOT_SUPPORTED, HTTP1_UNSUPPORTED_VERSION_DESCRIPTION);
+        }
+
+        // Higher minor versions retain this major version's framing and use our supported semantics.
+        return minor == 0 ? HttpVersion.HTTP_1_0 : HttpVersion.HTTP_1_1;
+    }
 
     /**
      * Creates an HttpVersion instance.
@@ -42,7 +117,7 @@ public final class HttpVersion {
      * @param keepAliveDefault whether keep-alive is enabled by default
      */
     public HttpVersion(String protocolName, int majorVersion, int minorVersion, boolean keepAliveDefault) {
-        if (protocolName == null || protocolName.trim().isEmpty()) {
+        if (StringUtils.isEmpty(StringUtils.trim(protocolName))) {
             throw new IllegalArgumentException("protocolName must not be empty");
         }
         if (majorVersion < 0) {
@@ -52,7 +127,7 @@ public final class HttpVersion {
             throw new IllegalArgumentException("minorVersion must be >= 0");
         }
 
-        this.protocolName = protocolName.toUpperCase();
+        this.protocolName = StringUtils.upperCase(protocolName, Locale.ROOT);
         this.majorVersion = majorVersion;
         this.minorVersion = minorVersion;
         this.text = this.protocolName + "/" + majorVersion + "." + minorVersion;
@@ -68,23 +143,26 @@ public final class HttpVersion {
      * @throws IllegalArgumentException if the text does not follow the HTTP version format
      */
     public static HttpVersion valueOf(String text) {
-        if (text == null || text.isEmpty()) {
+        if (StringUtils.isEmpty(text)) {
             throw new IllegalArgumentException("text must not be empty");
         }
         // Fast path: direct comparison for canonical HTTP/1.x text without surrounding whitespace.
-        if ("HTTP/1.1".equals(text)) {
+        if (StringUtils.equals("HTTP/1.1", text)) {
             return HTTP_1_1;
         }
-        if ("HTTP/1.0".equals(text)) {
+        if (StringUtils.equals("HTTP/1.0", text)) {
             return HTTP_1_0;
         }
 
         // Slow path: normalize first, then try again.
-        text = text.trim().toUpperCase();
-        if ("HTTP/1.1".equals(text)) {
+        text = StringUtils.upperCase(text.trim(), Locale.ROOT);
+        if (StringUtils.equals("HTTP/0.9", text)) {
+            return HTTP_0_9;
+        }
+        if (StringUtils.equals("HTTP/1.1", text)) {
             return HTTP_1_1;
         }
-        if ("HTTP/1.0".equals(text)) {
+        if (StringUtils.equals("HTTP/1.0", text)) {
             return HTTP_1_0;
         }
 
@@ -93,6 +171,7 @@ public final class HttpVersion {
         if (slashIdx < 0) {
             throw new IllegalArgumentException("invalid version format: " + text);
         }
+
         String protocol = text.substring(0, slashIdx);
         String versionPart = text.substring(slashIdx + 1);
         int dotIdx = versionPart.indexOf('.');
@@ -115,7 +194,7 @@ public final class HttpVersion {
      * @return the matching HttpVersion
      */
     public static HttpVersion valueOf(CharSequence text) {
-        if (text == null || text.length() == 0) {
+        if (StringUtils.isEmpty(text)) {
             throw new IllegalArgumentException("text must not be empty");
         }
         if (text instanceof String) {
@@ -141,12 +220,14 @@ public final class HttpVersion {
         if (left.length() != right.length()) {
             return false;
         }
+
         for (int i = 0; i < right.length(); i++) {
             char c1 = left.charAt(i);
             char c2 = right.charAt(i);
             if (c1 == c2) {
                 continue;
             }
+
             if (c1 >= 'a' && c1 <= 'z') {
                 c1 = (char) (c1 - 32);
             }
@@ -154,6 +235,7 @@ public final class HttpVersion {
                 return false;
             }
         }
+
         return true;
     }
 
@@ -222,12 +304,12 @@ public final class HttpVersion {
         if (this == o) {
             return true;
         }
-        if (!(o instanceof HttpVersion)) {
+        if (!(o instanceof HttpVersion that)) {
             return false;
         }
-        HttpVersion that = (HttpVersion) o;
+
         return majorVersion == that.majorVersion && //
                 minorVersion == that.minorVersion &&//
-                protocolName.equals(that.protocolName);
+                StringUtils.equals(protocolName, that.protocolName);
     }
 }

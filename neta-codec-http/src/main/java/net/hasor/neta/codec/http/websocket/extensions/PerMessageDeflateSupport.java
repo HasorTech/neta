@@ -7,16 +7,19 @@
  */
 package net.hasor.neta.codec.http.websocket.extensions;
 import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
 import java.util.List;
 import com.jcraft.jzlib.Deflater;
 import com.jcraft.jzlib.GZIPException;
 import com.jcraft.jzlib.Inflater;
 import com.jcraft.jzlib.JZlib;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.codec.http.HttpStatus;
 import net.hasor.neta.codec.http.websocket.*;
+
 /**
  * Built-in support for the {@code permessage-deflate} websocket extension.
  * <p>
@@ -27,11 +30,11 @@ import net.hasor.neta.codec.http.websocket.*;
  * @version : 2026-04-07
  */
 public class PerMessageDeflateSupport implements WebSocketExtension {
-    public static final String                    EXTENSION_NAME             = "permessage-deflate";
-    public static final String                    CLIENT_NO_CONTEXT_TAKEOVER = "client_no_context_takeover";
-    public static final String                    SERVER_NO_CONTEXT_TAKEOVER = "server_no_context_takeover";
-    public static final String                    CLIENT_MAX_WINDOW_BITS     = "client_max_window_bits";
-    public static final String                    SERVER_MAX_WINDOW_BITS     = "server_max_window_bits";
+    public static final  String                   EXTENSION_NAME             = "permessage-deflate";
+    public static final  String                   CLIENT_NO_CONTEXT_TAKEOVER = "client_no_context_takeover";
+    public static final  String                   SERVER_NO_CONTEXT_TAKEOVER = "server_no_context_takeover";
+    public static final  String                   CLIENT_MAX_WINDOW_BITS     = "client_max_window_bits";
+    public static final  String                   SERVER_MAX_WINDOW_BITS     = "server_max_window_bits";
     private static final int                      DEFAULT_WINDOW_BITS        = 15;
     private static final PerMessageDeflateSupport INSTANCE                   = new PerMessageDeflateSupport();
     private static final byte[]                   DEFLATE_TAIL               = new byte[] { 0x00, 0x00, (byte) 0xFF, (byte) 0xFF };
@@ -64,6 +67,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
         if (request == null) {
             throw new IllegalArgumentException("request is null");
         }
+
         verifyRfc6455(request.version(), "websocket handshake failed: built-in extension support is currently limited to RFC6455.");
 
         WebSocketExtensionResult requested = parsePerMessageDeflate(request.requestedExtensions(), true, "websocket handshake failed: built-in extension support currently accepts only one requested extension and it must be permessage-deflate.");
@@ -232,6 +236,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
                 return false;
             }
         }
+
         return true;
     }
 
@@ -282,7 +287,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
     }
 
     private static ByteBuf wrapPayload(ProtoContext context, byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
+        if (ArrayUtils.isEmpty(bytes)) {
             return ByteBuf.EMPTY;
         }
 
@@ -292,23 +297,12 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
         return buffer;
     }
 
-    private static byte[] cloneMaskKey(WebSocketFrame frame) {
-        byte[] maskKey = frame.maskingKey();
-        if (maskKey == null || maskKey.length == 0) {
-            return null;
-        }
-
-        byte[] copy = new byte[maskKey.length];
-        System.arraycopy(maskKey, 0, copy, 0, maskKey.length);
-        return copy;
-    }
-
     private static final class PerMessageDeflateRuntimeExtension implements WebSocketExtensionRuntime {
         private final WebSocketExtensionResult negotiatedExtension;
-        private Inflater                       inboundInflater;
-        private boolean                        inboundActive;
-        private Deflater                       outboundDeflater;
-        private boolean                        outboundActive;
+        private       Inflater                 inboundInflater;
+        private       boolean                  inboundActive;
+        private       Deflater                 outboundDeflater;
+        private       boolean                  outboundActive;
 
         private PerMessageDeflateRuntimeExtension(WebSocketExtensionResult negotiatedExtension) {
             this.negotiatedExtension = negotiatedExtension;
@@ -372,27 +366,24 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
                 if (this.inboundActive) {
                     throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "compressed websocket message continuation expected before starting a new compressed message.");
                 }
+
                 ensureInboundInflater(context);
                 if (!frame.isFinalFragment()) {
                     this.inboundActive = true;
                 }
-            } else if (this.inboundActive) {
-                if (opcode == WebSocketOpcode.CONTINUATION) {
-                    // expected path
-                } else if (isDataOpcode(opcode)) {
+            } else if (!this.inboundActive || opcode != WebSocketOpcode.CONTINUATION) {
+                if (this.inboundActive && isDataOpcode(opcode)) {
                     throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "compressed websocket message continuation expected before starting a new data frame.");
-                } else {
-                    return frame;
                 }
-            } else {
                 return frame;
             }
 
             boolean noContextTakeover = this.inboundNoContextTakeover(context);
-            byte[] payload = this.inflateChunk(readPayload(frame), frame.isFinalFragment(), noContextTakeover);
+            byte[] payload = this.inflateChunk(readPayload(frame), frame.isFinalFragment());
             ByteBuf content = wrapPayload(context, payload);
-            WebSocketFrame decodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), false, false, false, frame.isMasked(), cloneMaskKey(frame), content, content.readableBytes());
+            WebSocketFrame decodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), false, false, false, frame.isMasked(), frame.maskingKey(), content, content.readableBytes());
             decodedFrame.streamId(frame.streamId());
+
             if (frame.isFinalFragment()) {
                 if (noContextTakeover) {
                     this.endInbound();
@@ -431,15 +422,16 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
 
             boolean firstFragment = !this.outboundActive;
             boolean noContextTakeover = this.outboundNoContextTakeover(context);
+
             byte[] payload;
             if (!frame.isFinalFragment()) {
                 if (!this.outboundActive) {
                     ensureOutboundDeflater(context);
                     this.outboundActive = true;
                 }
-                payload = this.deflateChunk(readPayload(frame), false, true);
+                payload = this.deflateChunk(readPayload(frame), false);
             } else if (this.outboundActive) {
-                payload = this.deflateChunk(readPayload(frame), true, true);
+                payload = this.deflateChunk(readPayload(frame), true);
                 if (noContextTakeover) {
                     this.endOutbound();
                 } else {
@@ -447,14 +439,14 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
                 }
             } else {
                 ensureOutboundDeflater(context);
-                payload = this.deflateChunk(readPayload(frame), true, true);
+                payload = this.deflateChunk(readPayload(frame), true);
                 if (noContextTakeover) {
                     this.endOutbound();
                 }
             }
 
             ByteBuf content = wrapPayload(context, payload);
-            WebSocketFrame encodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), firstFragment, false, false, frame.isMasked(), cloneMaskKey(frame), content, content.readableBytes());
+            WebSocketFrame encodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), firstFragment, false, false, frame.isMasked(), frame.maskingKey(), content, content.readableBytes());
             encodedFrame.streamId(frame.streamId());
             return encodedFrame;
         }
@@ -467,25 +459,25 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
 
         private boolean inboundNoContextTakeover(ProtoContext context) {
             WebSocketContext wsContext = WebSocketUtils.readyContext(context);
-            boolean isServer = wsContext != null && wsContext.isServer();
+            boolean isServer = wsContext != null && wsContext.server();
             return isServer ? this.negotiatedExtension.hasParameter(CLIENT_NO_CONTEXT_TAKEOVER) : this.negotiatedExtension.hasParameter(SERVER_NO_CONTEXT_TAKEOVER);
         }
 
         private boolean outboundNoContextTakeover(ProtoContext context) {
             WebSocketContext wsContext = WebSocketUtils.readyContext(context);
-            boolean isServer = wsContext != null && wsContext.isServer();
+            boolean isServer = wsContext != null && wsContext.server();
             return isServer ? this.negotiatedExtension.hasParameter(SERVER_NO_CONTEXT_TAKEOVER) : this.negotiatedExtension.hasParameter(CLIENT_NO_CONTEXT_TAKEOVER);
         }
 
         private int inboundWindowBits(ProtoContext context) {
             WebSocketContext wsContext = WebSocketUtils.readyContext(context);
-            boolean isServer = wsContext != null && wsContext.isServer();
+            boolean isServer = wsContext != null && wsContext.server();
             return negotiatedWindowBits(this.negotiatedExtension, isServer ? CLIENT_MAX_WINDOW_BITS : SERVER_MAX_WINDOW_BITS);
         }
 
         private int outboundWindowBits(ProtoContext context) {
             WebSocketContext wsContext = WebSocketUtils.readyContext(context);
-            boolean isServer = wsContext != null && wsContext.isServer();
+            boolean isServer = wsContext != null && wsContext.server();
             return negotiatedWindowBits(this.negotiatedExtension, isServer ? SERVER_MAX_WINDOW_BITS : CLIENT_MAX_WINDOW_BITS);
         }
 
@@ -501,7 +493,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
             }
         }
 
-        private byte[] inflateChunk(byte[] input, boolean finalFragment, boolean noContextTakeover) {
+        private byte[] inflateChunk(byte[] input, boolean finalFragment) {
             Inflater inflater = this.inboundInflater;
 
             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(16, input.length * 2));
@@ -517,7 +509,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
             return output.toByteArray();
         }
 
-        private byte[] deflateChunk(byte[] input, boolean finalFragment, boolean syncFlush) {
+        private byte[] deflateChunk(byte[] input, boolean finalFragment) {
             Deflater deflater = this.outboundDeflater;
 
             if (input.length > 0) {
@@ -526,9 +518,10 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
 
             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(16, input.length));
             byte[] buffer = new byte[256];
+
             while (true) {
                 deflater.setOutput(buffer);
-                int status = deflater.deflate(finalFragment ? (syncFlush ? JZlib.Z_SYNC_FLUSH : JZlib.Z_FINISH) : JZlib.Z_NO_FLUSH);
+                int status = deflater.deflate(finalFragment ? JZlib.Z_SYNC_FLUSH : JZlib.Z_NO_FLUSH);
                 int count = buffer.length - deflater.avail_out;
                 if (count > 0) {
                     output.write(buffer, 0, count);
@@ -546,11 +539,15 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
             }
 
             byte[] compressed = output.toByteArray();
-            if (finalFragment && syncFlush && compressed.length >= 4 && compressed[compressed.length - 4] == 0x00 && compressed[compressed.length - 3] == 0x00 && compressed[compressed.length - 2] == (byte) 0xFF && compressed[compressed.length - 1] == (byte) 0xFF) {
-                byte[] trimmed = new byte[compressed.length - 4];
+            int tailOffset = compressed.length - DEFLATE_TAIL.length;
+            boolean canHaveFlushTail = finalFragment && tailOffset >= 0;
+            boolean hasFlushTail = canHaveFlushTail && Arrays.equals(compressed, tailOffset, compressed.length, DEFLATE_TAIL, 0, DEFLATE_TAIL.length);
+            if (hasFlushTail) {
+                byte[] trimmed = new byte[tailOffset];
                 System.arraycopy(compressed, 0, trimmed, 0, trimmed.length);
                 return trimmed;
             }
+
             return compressed;
         }
 
@@ -563,6 +560,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
                 if (count > 0) {
                     output.write(buffer, 0, count);
                 }
+
                 if (status == JZlib.Z_NEED_DICT) {
                     throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "permessage-deflate payload requires a dictionary, which is not supported.");
                 }
@@ -572,6 +570,7 @@ public class PerMessageDeflateSupport implements WebSocketExtension {
                 if (status != JZlib.Z_OK && status != JZlib.Z_BUF_ERROR && status != JZlib.Z_STREAM_END) {
                     throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "permessage-deflate payload is invalid. status=" + status);
                 }
+
                 if (inflater.avail_in == 0 && inflater.avail_out > 0) {
                     break;
                 }

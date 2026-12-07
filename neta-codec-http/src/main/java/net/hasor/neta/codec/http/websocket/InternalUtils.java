@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
@@ -21,7 +22,10 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
+import net.hasor.neta.codec.http.h2.Http2StreamCloseEvent;
+
 /**
  * Package-private websocket helpers used only by the local codec implementation.
  * @author 赵永春 (zyc@hasor.net)
@@ -35,31 +39,80 @@ final class InternalUtils {
     private InternalUtils() {
     }
 
-    static ByteBuf decodeMaskedRange(ByteBuf source, int offset, int length, byte[] maskKey, long maskOffset) {
-        if (maskKey == null || maskKey.length != 4) {
-            throw new IllegalArgumentException("maskKey must contain exactly 4 bytes.");
+    enum CloseOutputRequest {
+        INSTANCE
+    }
+
+    static void completeCloseHandshake(ProtoContext context) throws Throwable {
+        if (resolveHttpVersion(context).majorVersion() == 2 && resolveHttpScope(context) == HttpScope.STREAM) {
+            context.fireEventSnd(CloseOutputRequest.class, CloseOutputRequest.INSTANCE);
+        } else {
+            executeCloseAction(context, WebSocketCloseType.TERMINATE);
         }
-        if (maskOffset < 0) {
-            throw new IllegalArgumentException("maskOffset must not be negative.");
+    }
+
+    private static final class Http2CloseState {
+        private final boolean        abort;
+        // Borrowed identity follows extension replacements until the frame encoder accepts it.
+        private       WebSocketFrame terminalFrame;
+
+        private Http2CloseState(boolean abort) {
+            this.abort = abort;
         }
-        if (length <= 0) {
-            return ByteBuf.EMPTY;
+    }
+
+    static void sendCloseReply(ProtoContext context, InternalWebSocketMessage reply, boolean abort) {
+        if (resolveHttpVersion(context).majorVersion() != 2 || resolveHttpScope(context) != HttpScope.STREAM) {
+            executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, reply.send(context));
+            return;
         }
 
-        byte[] decoded = new byte[length];
-        source.getBytes(offset, decoded, 0, length);
-        int keyIndex = (int) (maskOffset & 3L);
-        int i = 0;
-        for (; i + 4 <= length; i += 4) {
-            decoded[i] ^= maskKey[keyIndex];
-            decoded[i + 1] ^= maskKey[(keyIndex + 1) & 3];
-            decoded[i + 2] ^= maskKey[(keyIndex + 2) & 3];
-            decoded[i + 3] ^= maskKey[(keyIndex + 3) & 3];
+        context.context(Http2CloseState.class, new Http2CloseState(abort));
+        reply.endHttp2Stream = true;
+        reply.send(context).onFinal(sent -> {
+            if (sent.isCancelled() || sent.getCause() != null) {
+                executeCloseAction(context, WebSocketCloseType.TERMINATE);
+            }
+        });
+    }
+
+    static void markTerminalFrame(ProtoContext context, WebSocketFrame frame) {
+        Http2CloseState state = context.context(Http2CloseState.class);
+        if (state != null) {
+            state.terminalFrame = frame;
         }
-        for (; i < length; i++) {
-            decoded[i] ^= maskKey[(keyIndex + i) & 3];
+    }
+
+    static boolean isTerminalFrame(ProtoContext context, WebSocketFrame frame) {
+        if (frame.opcode() != WebSocketOpcode.CLOSE) {
+            return false;
         }
-        return ByteBuf.wrap(decoded);
+
+        Http2CloseState state = context.context(Http2CloseState.class);
+        return state != null && state.terminalFrame == frame;
+    }
+
+    static void replaceTerminalFrame(ProtoContext context, WebSocketFrame previous, WebSocketFrame next) {
+        if (previous.opcode() != WebSocketOpcode.CLOSE) {
+            return;
+        }
+
+        Http2CloseState state = context.context(Http2CloseState.class);
+        if (state != null && state.terminalFrame == previous) {
+            state.terminalFrame = next;
+        }
+    }
+
+    static void finishHttp2Close(ProtoContext context, Http2StreamCloseEvent event) {
+        if (event.inbound() || event.streamId() != resolveStreamId(context)) {
+            return;
+        }
+
+        Http2CloseState state = context.context(Http2CloseState.class);
+        context.context(Http2CloseState.class, null);
+        if (state != null && state.abort) {
+            executeCloseAction(context, WebSocketCloseType.TERMINATE);
+        }
     }
 
     static List<WebSocketExtensionResult> parseExtensions(String extensions) {
@@ -71,7 +124,7 @@ final class InternalUtils {
     }
 
     static List<WebSocketExtensionResult> parseExtensions(List<String> extensions) {
-        if (extensions == null || extensions.isEmpty()) {
+        if (CollectionUtils.isEmpty(extensions)) {
             return Collections.emptyList();
         }
 
@@ -88,7 +141,7 @@ final class InternalUtils {
     }
 
     static List<WebSocketExtensionRuntime> resolveRuntimeExtensions(List<WebSocketExtensionResult> extensionResults, WebSocketSettings settings) {
-        if (settings == null || extensionResults == null || extensionResults.isEmpty()) {
+        if (settings == null || CollectionUtils.isEmpty(extensionResults)) {
             return Collections.emptyList();
         }
 
@@ -127,7 +180,7 @@ final class InternalUtils {
         }
     }
 
-    static void validateClosePayload(ByteBuf content, boolean senderIsClient) {
+    private static void validateClosePayload(ByteBuf content, boolean senderIsClient) {
         if (content == null || content.readableBytes() == 0) {
             return;
         }
@@ -203,6 +256,9 @@ final class InternalUtils {
     static void clearCloseState(ProtoContext context) {
         setChannelFlag(context, WS_CLOSE_SENT_KEY, false);
         setChannelFlag(context, WS_CLOSE_RECEIVED_KEY, false);
+        if (context != null) {
+            context.context(Http2CloseState.class, null);
+        }
     }
 
     static void executeCloseAction(ProtoContext context, WebSocketCloseType actionType) {
@@ -231,6 +287,30 @@ final class InternalUtils {
         return scope != null ? scope : HttpScope.CONNECTION;
     }
 
+    static PartitionKey handshakePartition(ProtoContext context, HttpObject msg) {
+        if (msg != null && msg.streamId() > 0 && isHttp2StreamMessage(context, msg)) {
+            return PartitionKey.newKey(msg.streamId());
+        }
+
+        PartitionKey key = PartitionKey.findKey(context);
+        return key != null ? key : PartitionKey.defaultKey();
+    }
+
+    private static boolean isHttp2StreamMessage(ProtoContext context, HttpObject msg) {
+        if (resolveHttpScope(context) == HttpScope.STREAM) {
+            return true;
+        }
+        if (msg instanceof HttpRequest) {
+            return ((HttpRequest) msg).protocolVersion().majorVersion() == 2;
+        }
+        if (msg instanceof HttpResponse) {
+            return ((HttpResponse) msg).protocolVersion().majorVersion() == 2;
+        }
+
+        HttpVersion version = context.context(HttpVersion.class);
+        return version != null && version.majorVersion() == 2;
+    }
+
     static boolean isStandardHttp2WebSocketRequest(HttpMessageParts request) {
         if (request == null || request.protocolVersion() == null || request.protocolVersion().majorVersion() != 2) {
             return false;
@@ -238,6 +318,7 @@ final class InternalUtils {
         if (!HttpMethod.CONNECT.equals(request.method())) {
             return false;
         }
+
         return StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, request.header(HttpHeaderNames.PSEUDO_PROTOCOL));
     }
 
@@ -245,6 +326,7 @@ final class InternalUtils {
         if (response == null || response.protocolVersion() == null || response.protocolVersion().majorVersion() != 2 || response.status() == null) {
             return false;
         }
+
         int code = response.status().code();
         return code >= 200 && code < 300;
     }
@@ -283,9 +365,9 @@ final class InternalUtils {
 
         Runnable closeStream = () -> {
             try {
-                Http2ResetEvent resetEvent = new Http2ResetEvent(streamId, Http2ResetEvent.CANCEL).remote(false);
+                Http2ResetEvent resetEvent = new Http2ResetEvent(streamId, Http2ErrorCode.CANCEL).remote(false);
                 context.fireEventSnd(Http2ResetEvent.class, resetEvent);
-                context.fireEventRcv(Http2ResetEvent.class, new Http2ResetEvent(streamId, Http2ResetEvent.CANCEL).remote(false));
+                context.fireEventRcv(Http2ResetEvent.class, new Http2ResetEvent(streamId, Http2ErrorCode.CANCEL).remote(false));
             } catch (Throwable e) {
                 throw new IllegalStateException("failed to publish http2 reset event for websocket close. streamId=" + streamId, e);
             }
@@ -317,7 +399,7 @@ final class InternalUtils {
         throw new IllegalStateException(message);
     }
 
-    private static long resolveStreamId(ProtoContext context) {
+    static long resolveStreamId(ProtoContext context) {
         PartitionKey partitionKey = context != null ? PartitionKey.findKey(context) : null;
         if (partitionKey == null || PartitionKey.defaultKey().equals(partitionKey)) {
             return 0;

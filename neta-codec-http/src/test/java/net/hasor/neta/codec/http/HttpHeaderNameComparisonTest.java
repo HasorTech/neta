@@ -6,9 +6,10 @@ package net.hasor.neta.codec.http;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpHeaderNameComparisonTest {
     @Test
@@ -24,9 +25,10 @@ public class HttpHeaderNameComparisonTest {
                 ByteBuf source = kind == 0 ? ByteBuf.wrap(bytes) : ByteBuf.wrap(buffer.asReadOnlyBuffer());
                 HeaderEntryStore store = new HeaderEntryStore();
                 DefaultHttpHeaderEntry entry = new DefaultHttpHeaderEntry("Other", "0");
+
                 try {
                     store.addDecoded(source, 2, length, length + 3, 5);
-                    String lower = name.toLowerCase(Locale.ROOT);
+                    String lower = StringUtils.lowerCase(name, Locale.ROOT);
                     assertEquals(0, store.findFirstIndex(lower));
                     assertEquals("value", store.findFirstValue(lower));
                     buffer.put(2, (byte) 'X');
@@ -41,15 +43,18 @@ public class HttpHeaderNameComparisonTest {
                         assertTrue(store.matchesName(0, changed));
                         assertFalse(store.matchesName(0, changed + "x"));
                     }
+
                     assertEquals("X" + name.substring(1), store.getName(0));
                     assertEquals(1, source.refCnt());
                     buffer.put(2, (byte) 'Y');
+
                     assertEquals("value", store.findFirstValue(changed));
                     assertNull(store.findFirstValue("y" + lower.substring(1)));
                 } finally {
                     store.clear();
                     entry.release();
                     assertEquals(1, source.refCnt());
+
                     source.release();
                 }
             }
@@ -61,6 +66,7 @@ public class HttpHeaderNameComparisonTest {
         byte[] bytes = { 0, ':', '7' };
         ByteBuf source = ByteBuf.wrap(bytes);
         HeaderEntryStore store = new HeaderEntryStore();
+
         try {
             store.addDecoded(source, 0, 1, 2, 1);
             for (int value = 0; value < 256; value++) {

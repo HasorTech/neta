@@ -6,28 +6,25 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.routing;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.bytebuf.CompositeByteBuf;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoDuplex;
-import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
-import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.h2.Http2Settings;
+import net.hasor.neta.codec.ssl.SslContext;
+
 /**
- * Server-side bridge handling the RFC 7540 h2c upgrade flow over HTTP/1.1.
+ * Server-side bridge handling the legacy RFC 7540 h2c upgrade flow over cleartext HTTP/1.1.
+ * TLS connections pass through unchanged: HTTP/2 over TLS requires ALPN, not h2c upgrade.
  * <p>
  * This handler is designed to sit on the h2c branch after the regular HTTP/1.1 request codec. It
  * is responsible only for the upgrade transaction itself: buffering staged {@link HttpObject}
@@ -72,27 +69,52 @@ import net.hasor.neta.codec.http.h2.Http2Settings;
  * @version : 2026-04-07
  */
 public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObject, HttpObject, HttpObject> {
-    private static final Logger       logger              = Logger.getLogger(H2CUpgradeServerDuplex.class);
-    private static final String       UPGRADE_REQUEST_KEY = H2CUpgradeServerDuplex.class.getName() + ".upgradeRequest";
-    private final ProtoRoutingControl control;
-    private final Http2Settings       http2Settings;
-    private boolean                   upgraded;
+    private static final Logger logger = Logger.getLogger(H2CUpgradeServerDuplex.class);
+
+    private enum Phase {
+        HEAD,
+        BODY,
+        READY,
+        FORWARD,
+        REJECTED,
+        UPGRADING,
+        UPGRADED
+    }
+
+    private final ProtoRoutingControl   control;
+    private final Http2Settings         http2Settings;
+    private final int                   maxContentLength;
+    private final H2CUpgradePolicyCheck policyCheck;
+    private final Deque<HttpObject>     parts = new ArrayDeque<>();
+    private       Phase                 phase = Phase.HEAD;
+    private       int                   contentLength;
 
     /**
      * Creates an h2c upgrade bridge with the given routing controller.
      */
     public H2CUpgradeServerDuplex(ProtoRoutingControl control) {
-        this(control, Http2Settings.defaultLocalSettings(true));
+        this(control, 0, (context, request, headers) -> HttpHeaderUtils.evaluateRequestExpectation(headers));
     }
 
-    private H2CUpgradeServerDuplex(ProtoRoutingControl control, Http2Settings http2Settings) {
+    /**
+     * @param control routing controller
+     * @param maxContentLength configured request byte limit, or a nonpositive value for the buffer's maximum size
+     * @param policyCheck policy returning null, Continue, or a final rejection status for a completed head
+     */
+    public H2CUpgradeServerDuplex(ProtoRoutingControl control, int maxContentLength, H2CUpgradePolicyCheck policyCheck) {
         this.control = Objects.requireNonNull(control, "control is null");
-        this.http2Settings = http2Settings != null ? new Http2Settings(http2Settings) : Http2Settings.defaultLocalSettings(true);
+        this.maxContentLength = maxContentLength > 0 ? maxContentLength : Integer.MAX_VALUE;
+        this.policyCheck = Objects.requireNonNull(policyCheck, "policyCheck is null");
+        this.http2Settings = Http2Settings.defaultLocalSettings(true);
     }
 
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
-        Http2ContextImpl.ensureInitialized(context, true, this.http2Settings);
+        if (context.context(SslContext.class) == null) {
+            if (context.rootContext(Http2ContextImpl.class) == null) {
+                new Http2ContextImpl(true, this.http2Settings).attach(context);
+            }
+        }
     }
 
     @Override
@@ -100,9 +122,15 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
             ProtoRcvQueue<HttpObject> rcvUp, ProtoSndQueue<HttpObject> rcvDown,//
             ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<HttpObject> sndDown) throws Throwable {
         if (isRcv) {
+            if (context.context(SslContext.class) != null) {
+                while (rcvUp.hasMore() && this.forwardSingle(rcvUp, rcvDown)) {
+                    // Preserve downstream admission without buffering a TLS upgrade request.
+                }
+                return ProtoStatus.Next;
+            }
             return this.handleUpgradeRequest(context, rcvUp, rcvDown);
         } else {
-            if (this.upgraded) {
+            if (this.phase == Phase.UPGRADED) {
                 if (sndUp != null && sndUp.hasMore()) {
                     throw new HttpProtocolStateException("HTTP/2: h2c upgrade branch should switch to the h2 route before receiving post-upgrade outbound payload");
                 }
@@ -116,147 +144,266 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
     //
 
     private ProtoStatus handleUpgradeRequest(ProtoContext context, ProtoRcvQueue<HttpObject> rcvUp, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
-        if (this.tryFinalizeBufferedRequest(context, rcvUp, rcvDown)) {
-            return ProtoStatus.Next;
-        }
+        while (true) {
+            switch (this.phase) {
+                case REJECTED -> {
+                    while (rcvUp.hasMore()) {
+                        SoUtils.release(rcvUp.takeMessage());
+                    }
+                    return ProtoStatus.Next;
+                }
+                case UPGRADING, UPGRADED -> {
+                    return ProtoStatus.Next;
+                }
+                case READY -> {
+                    FullHttpRequest request = this.buildFullHttpRequest(context.byteBufAllocator());
+                    // Retire the HTTP/1 request before an outbound send can re-enter the receive path.
+                    this.resetRequest(Phase.UPGRADING);
+                    this.performUpgrade(context, request);
+                    return ProtoStatus.Next;
+                }
+                case FORWARD -> {
+                    if (!this.forwardRequest(rcvUp, rcvDown)) {
+                        return ProtoStatus.Next;
+                    }
+                    continue;
+                }
+                default -> {
+                    // Read the head or accumulate an admitted upgrade body.
+                }
+            }
 
-        while (rcvUp.hasMore()) {
+            if (!rcvUp.hasMore()) {
+                return ProtoStatus.Next;
+            }
+
             HttpObject message = rcvUp.peekMessage();
             if (message == null) {
                 rcvUp.takeMessage();
                 continue;
             }
-
-            if (this.upgraded) {
-                throw new HttpProtocolStateException("HTTP/2: h2c upgrade branch should switch to the h2 route before receiving post-upgrade inbound payload");
-            }
-
-            ProtoRcvQueueView<HttpObject> requestView = this.bufferedRequestView(rcvUp);
-            boolean bufferingRequest = requestView != null && requestView.hasMore();
-            if (!bufferingRequest && !(message instanceof HttpRequest)) {
+            if (this.parts.isEmpty() && !(message instanceof HttpRequest)) {
                 if (!this.forwardSingle(rcvUp, rcvDown)) {
                     return ProtoStatus.Next;
                 }
                 continue;
             }
 
-            rcvUp.drainToQueue(UPGRADE_REQUEST_KEY, 1);
-            if (isRequestComplete(message) && this.tryFinalizeBufferedRequest(context, rcvUp, rcvDown)) {
-                if (this.upgraded) {
-                    return ProtoStatus.Next;
+            if (this.phase == Phase.BODY && message instanceof HttpContent content) {
+                int size = content.content().readableBytes();
+                if (size > this.maxContentLength - this.contentLength) {
+                    long streamId = message.streamId();
+                    SoUtils.release(rcvUp.takeMessage());
+                    this.reject(context, streamId, HttpStatus.REQUEST_ENTITY_TOO_LARGE);
+                    continue;
                 }
-            } else if (!isRequestComplete(message)) {
+                this.contentLength += size;
+            }
+
+            // Staged objects are owned by the bridge instead of occupying receive queue slots.
+            this.parts.addLast(rcvUp.takeMessage());
+            if (this.phase == Phase.HEAD && message instanceof LastHttpHeaders) {
+                this.admitHead(context, isRequestComplete(message));
+            } else if (isRequestComplete(message)) {
+                this.phase = this.phase == Phase.BODY ? Phase.READY : Phase.FORWARD;
+            }
+        }
+    }
+
+    private void admitHead(ProtoContext context, boolean complete) {
+        HttpRequest request = (HttpRequest) this.parts.getFirst();
+        if (request instanceof FullHttpRequest full) {
+            this.admitHead(context, request, full, complete);
+            return;
+        }
+
+        DefaultHttpHeaders headers = HttpObjectUtils.newHeaders();
+        try {
+            for (HttpObject part : this.parts) {
+                if (part instanceof HttpHeaders block) {
+                    headers.appendHeaders(block);
+                }
+            }
+            this.admitHead(context, request, headers, complete);
+        } finally {
+            headers.release();
+        }
+    }
+
+    private void admitHead(ProtoContext context, HttpRequest request, HttpHeaders headers, boolean complete) {
+        if (!this.isValidUpgradeRequest(request, headers)) {
+            this.phase = Phase.FORWARD;
+            return;
+        }
+
+        HttpStatus status = this.policyCheck.check(context, request, headers);
+        if (status != null && status != HttpStatus.CONTINUE) {
+            this.reject(context, request.streamId(), status);
+            return;
+        }
+
+        long declared = headers.getLong(HttpHeaderNames.CONTENT_LENGTH, -1);
+        int received = request instanceof FullHttpRequest full ? full.content().readableBytes() : 0;
+        if (declared > this.maxContentLength || received > this.maxContentLength) {
+            this.reject(context, request.streamId(), HttpStatus.REQUEST_ENTITY_TOO_LARGE);
+            return;
+        }
+
+        byte[] settings = this.decodeSettingsPayload(headers.getString(HttpHeaderNames.HTTP2_SETTINGS));
+        Http2ContextImpl.require(context).applyH2cUpgradeSettings(settings);
+        this.contentLength = received;
+        this.phase = complete ? Phase.READY : Phase.BODY;
+        if (status == HttpStatus.CONTINUE) {
+            // The HTTP/1 encoder must publish this before 101, even if the body arrived with the head.
+            DefaultFullHttpResponse response = HttpObjectUtils.newFullResponse(HttpVersion.HTTP_1_1, HttpStatus.CONTINUE);
+            response.streamId(request.streamId());
+            context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
+        }
+    }
+
+    private boolean isValidUpgradeRequest(HttpRequest request, HttpHeaders headers) {
+        if (!HttpVersion.HTTP_1_1.equals(request.protocolVersion()) || !StringUtils.equalsIgnoreCase(HttpHeaderValues.H2C, headers.getString(HttpHeaderNames.UPGRADE))) {
+            return false;
+        }
+
+        List<String> settings = headers.getValues(HttpHeaderNames.HTTP2_SETTINGS);
+        if (settings.size() != 1 || StringUtils.isBlank(settings.get(0))) {
+            return false;
+        }
+        if (HttpHeaderUtils.hasAppliedTransferCoding(headers)) {
+            return false;
+        }
+
+        Set<String> options = HttpHeaderUtils.connectionOptions(headers);
+        return options.contains(HttpHeaderValues.UPGRADE) && options.contains(HttpHeaderNames.HTTP2_SETTINGS);
+    }
+
+    private boolean forwardRequest(ProtoRcvQueue<HttpObject> rcvUp, ProtoSndQueue<HttpObject> rcvDown) {
+        while (rcvDown != null && rcvDown.hasSlot()) {
+            boolean staged = !this.parts.isEmpty();
+            HttpObject message = staged ? this.parts.peekFirst() : rcvUp.peekMessage();
+            if (message == null) {
+                if (!rcvUp.hasMore()) {
+                    return false;
+                }
+                rcvUp.takeMessage();
                 continue;
             }
-        }
 
-        return ProtoStatus.Next;
-    }
-
-    private boolean tryFinalizeBufferedRequest(ProtoContext context, ProtoRcvQueue<HttpObject> rcvUp, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
-        ProtoRcvQueueView<HttpObject> requestView = this.bufferedRequestView(rcvUp);
-        if (requestView == null || !requestView.hasMore()) {
-            return false;
-        }
-
-        List<HttpObject> requestParts = requestView.peekMessage(-1);
-        if (requestParts.isEmpty()) {
-            requestView.discard();
-            return false;
-        }
-
-        HttpObject lastPart = requestParts.get(requestParts.size() - 1);
-        if (!isRequestComplete(lastPart)) {
-            return false;
-        }
-
-        if (isValidUpgradeRequest(requestParts)) {
-            FullHttpRequest request = this.buildFullHttpRequest(requestParts, context.byteBufAllocator());
-            try {
-                this.performUpgrade(context, request);
-            } finally {
-                requestView.discard();
+            if (!rcvDown.offerMessage(message)) {
+                return false;
             }
-            return true;
+            if (staged) {
+                this.parts.removeFirst();
+            } else {
+                rcvUp.takeMessage();
+            }
+            if (isRequestComplete(message)) {
+                this.resetRequest(Phase.HEAD);
+                return true;
+            }
         }
-
-        if (rcvDown == null || rcvDown.slotSize() < requestView.queueSize()) {
-            return false;
-        }
-
-        List<HttpObject> forwardedRequest = requestView.takeMessage(-1);
-        if (!forwardedRequest.isEmpty() && !rcvDown.offerMessage(forwardedRequest)) {
-            throw new HttpProtocolStateException("HTTP/2: failed to forward buffered h2c request after capacity pre-check");
-        }
-        return true;
+        return false;
     }
 
-    private boolean isValidUpgradeRequest(List<HttpObject> requestParts) {
-        HttpRequest requestLine = this.findRequestLine(requestParts);
-        if (requestLine == null || !HttpVersion.HTTP_1_1.equals(requestLine.protocolVersion())) {
-            return false;
+    private FullHttpRequest buildFullHttpRequest(ByteBufAllocator alloc) {
+        HttpRequest request = (HttpRequest) this.parts.getFirst();
+        if (request instanceof FullHttpRequest full) {
+            this.parts.removeFirst();
+            return full;
         }
 
-        if (!StringUtils.equalsIgnoreCase(HttpHeaderValues.H2C, this.getHeader(requestParts, HttpHeaderNames.UPGRADE))) {
-            return false;
-        }
-
-        List<String> headers = this.getHeaders(requestParts, HttpHeaderNames.HTTP2_SETTINGS);
-        if (headers.size() != 1 || StringUtils.isBlank(headers.get(0))) {
-            return false;
-        }
-
-        String c = this.getHeader(requestParts, HttpHeaderNames.CONNECTION);
-        return containsConnectionToken(c, HttpHeaderValues.UPGRADE) && containsConnectionToken(c, HttpHeaderNames.HTTP2_SETTINGS);
-    }
-
-    private ProtoRcvQueueView<HttpObject> bufferedRequestView(ProtoRcvQueue<HttpObject> rcvUp) {
-        if (rcvUp == null || !rcvUp.hasQueue(UPGRADE_REQUEST_KEY)) {
-            return null;
-        }
-        return rcvUp.queueView(UPGRADE_REQUEST_KEY);
-    }
-
-    private FullHttpRequest buildFullHttpRequest(List<HttpObject> requestParts, ByteBufAllocator alloc) {
-        HttpRequest requestLine = this.findRequestLine(requestParts);
-        if (requestLine == null) {
-            throw new HttpProtocolStateException("HTTP/2: incomplete h2c request state");
-        }
-
-        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+        DefaultHttpRequest line = HttpObjectUtils.copyRequestLine(request);
+        List<HttpHeaders> headers = new ArrayList<>();
         CompositeByteBuf content = null;
-        for (HttpObject part : requestParts) {
-            if (part instanceof HttpHeaders) {
-                headers.appendHeaders((HttpHeaders) part);
-            }
-            if (part instanceof HttpContent) {
-                ByteBuf bodyPart = ((HttpContent) part).transferContent();
-                if (bodyPart != null && bodyPart.readableBytes() > 0) {
+
+        try {
+            for (HttpObject part : this.parts) {
+                if (part instanceof HttpHeaders block) {
+                    headers.add(block);
+                }
+                if (part instanceof HttpContent piece && piece.content().readableBytes() > 0) {
                     if (content == null) {
                         content = ByteBufUtils.compositeBuffer(alloc);
                     }
-                    content.addComponent(bodyPart);
+                    ByteBuf bytes = piece.transferContent();
+                    try {
+                        content.addComponent(bytes);
+                    } catch (RuntimeException | Error failure) {
+                        SoUtils.release(bytes);
+                        throw failure;
+                    }
                 }
             }
-        }
 
-        FullHttpRequest request = new DefaultFullHttpRequest(new DefaultHttpRequest(requestLine.protocolVersion(), requestLine.method(), requestLine.uri()), new HttpHeaders[] { headers }, content == null ? ByteBuf.EMPTY : content);
-        request.streamId(requestLine.streamId());
-        return request;
+            FullHttpRequest full = new DefaultFullHttpRequest(line, headers.toArray(HttpHeaders[]::new), content);
+            full.streamId(request.streamId());
+            return full;
+        } catch (RuntimeException | Error failure) {
+            SoUtils.release(content);
+            SoUtils.release(line);
+            throw failure;
+        }
+    }
+
+    private void reject(ProtoContext context, long streamId, HttpStatus status) {
+        this.resetRequest(Phase.REJECTED);
+        DefaultFullHttpResponse response = HttpObjectUtils.automaticResponse(HttpVersion.HTTP_1_1, status);
+        response.streamId(streamId);
+        response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+        context.sendData(response).onFinal(sent -> {
+            if (sent.isCancelled() || sent.getCause() != null) {
+                context.getChannel().closeNow();
+            } else {
+                context.getChannel().close();
+            }
+        });
+    }
+
+    private void resetRequest(Phase next) {
+        this.phase = next;
+        while (!this.parts.isEmpty()) {
+            SoUtils.release(this.parts.removeFirst());
+        }
+        this.contentLength = 0;
+    }
+
+    @Override
+    public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable error, ProtoExceptionHolder holder) {
+        if (isRcv && this.phase != Phase.UPGRADED && error instanceof HttpProtocolException failure) {
+            holder.clear();
+            if (this.phase != Phase.REJECTED) {
+                long streamId = this.parts.isEmpty() ? 0 : this.parts.getFirst().streamId();
+                this.reject(context, streamId, failure.status());
+            }
+            return ProtoStatus.Stop;
+        }
+        return ProtoStatus.Next;
+    }
+
+    @Override
+    public void onClose(ProtoContext context) {
+        this.resetRequest(Phase.REJECTED);
     }
 
     private void performUpgrade(ProtoContext context, FullHttpRequest request) throws Throwable {
-        byte[] settingsPayload = decodeSettingsPayload(request.getString(HttpHeaderNames.HTTP2_SETTINGS));
-        Http2ContextImpl h2Context = Http2ContextImpl.require(context);
-        h2Context.applyH2cUpgradeSettings(settingsPayload);
-        h2Context.openH2cUpgradeStream(1);
+        boolean handedOff = false;
+        try {
+            Http2ContextImpl h2Context = Http2ContextImpl.require(context);
+            h2Context.openH2cUpgradeStream(1);
 
-        sendSwitchingProtocols(context);
-        context.fireEventSnd(HttpThroughEvent.class, new HttpThroughEvent(true, request.streamId()));
-        this.upgraded = true;
+            sendSwitchingProtocols(context);
+            context.fireEventSnd(HttpThroughEvent.class, new HttpThroughEvent(true, request.streamId()));
+            this.phase = Phase.UPGRADED;
 
-        promoteRequestToHttp2(context, request);
-        this.control.switchRoute(HttpRouteKey.BRANCH_H2, request);
+            h2Context.promoteH2cRequest(request);
+            this.control.switchRoute(HttpRouteKey.BRANCH_H2, request);
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
+                request.release();
+            }
+        }
         if (context.getConfig().isPrintLog()) {
             logger.info("[H2C-UPGRADE] channel=" + context.getChannel().getChannelId() + " upgraded request to stream=1 uri=" + request.uri());
         }
@@ -273,6 +420,7 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
             if (payload.length % 6 != 0) {
                 throw new HttpBadRequestException("HTTP/2: invalid HTTP2-Settings payload length " + payload.length);
             }
+
             return payload;
         } catch (IllegalArgumentException e) {
             throw new HttpBadRequestException("HTTP/2: invalid HTTP2-Settings header", e);
@@ -280,25 +428,11 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
     }
 
     private void sendSwitchingProtocols(ProtoContext context) throws Throwable {
-        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.SWITCHING_PROTOCOLS);
+        DefaultFullHttpResponse response = HttpObjectUtils.newFullResponse(HttpVersion.HTTP_1_1, HttpStatus.SWITCHING_PROTOCOLS);
         response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
         response.setHeader(HttpHeaderNames.UPGRADE, HttpHeaderValues.H2C);
-        response.setHeader(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
-        context.sendData(response).get();
-    }
-
-    private void promoteRequestToHttp2(ProtoContext context, FullHttpRequest request) {
-        FullHttpRequest fullRequest = request;
-        fullRequest.removeHeader(HttpHeaderNames.CONNECTION);
-        fullRequest.removeHeader(HttpHeaderNames.UPGRADE);
-        fullRequest.removeHeader(HttpHeaderNames.HTTP2_SETTINGS);
-        if (StringUtils.isBlank(fullRequest.getString(HttpHeaderNames.X_FORWARDED_PROTO))) {
-            fullRequest.setHeader(HttpHeaderNames.X_FORWARDED_PROTO, "http");
-        }
-
-        fullRequest.protocolVersion(HttpVersion.HTTP_2_0);
-        fullRequest.streamId(1);
-        Http2ContextImpl.require(context).markH2cUpgradedRequestEmitted(1);
+        // The 101 is encoded and queued before switching; never wait inside the receive pipeline.
+        context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
     }
 
     private ProtoStatus forwardSendPassthrough(ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<HttpObject> sndDown) {
@@ -316,6 +450,7 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
             if (!sndDown.offerMessage(message)) {
                 return ProtoStatus.Next;
             }
+
             sndUp.takeMessage();
         }
         return ProtoStatus.Next;
@@ -338,51 +473,6 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
 
     private static boolean isRequestComplete(HttpObject msg) {
         return msg instanceof LastHttpContent || (msg instanceof HttpRequest && msg instanceof HttpContent);
-    }
-
-    private boolean containsConnectionToken(String headerValue, String token) {
-        if (headerValue == null || token == null) {
-            return false;
-        }
-
-        String[] tokens = headerValue.split(",");
-        for (String item : tokens) {
-            if (token.equalsIgnoreCase(item.trim())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private HttpRequest findRequestLine(List<HttpObject> requestParts) {
-        for (HttpObject part : requestParts) {
-            if (part instanceof HttpRequest) {
-                return (HttpRequest) part;
-            }
-        }
-        return null;
-    }
-
-    private String getHeader(List<HttpObject> requestParts, String name) {
-        for (HttpObject part : requestParts) {
-            if (part instanceof HttpHeaders) {
-                String value = ((HttpHeaders) part).getString(name);
-                if (value != null) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    private List<String> getHeaders(List<HttpObject> requestParts, String name) {
-        ArrayList<String> values = new ArrayList<>();
-        for (HttpObject part : requestParts) {
-            if (part instanceof HttpHeaders) {
-                values.addAll(((HttpHeaders) part).getValues(name));
-            }
-        }
-        return values;
     }
 
 }

@@ -12,18 +12,20 @@ import java.util.Arrays;
 import java.util.Random;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpCharSequencesTest {
     @Test
     public void allUtf16CharactersPreserveIdentityAndFoldOnlyAsciiCasePairs() {
         StringBuilder left = new StringBuilder("a");
         StringBuilder right = new StringBuilder("a");
+
         for (int value = 0; value <= Character.MAX_VALUE; value++) {
             left.setCharAt(0, (char) value);
             right.setCharAt(0, (char) value);
             assertTrue(HttpCharSequences.equalsIgnoreCase(left, right));
+
             right.setCharAt(0, (char) (value ^ 0x20));
             assertEquals(fold(value) == fold(value ^ 0x20), HttpCharSequences.equalsIgnoreCase(left, right));
         }
@@ -35,6 +37,7 @@ public class HttpCharSequencesTest {
         Arrays.fill(bytes, (byte) 'a');
         char[] chars = "aaaaaaaaaaaa".toCharArray();
         ByteBuf source = ByteBuf.wrap(bytes);
+
         try {
             for (int position = 4; position < 8; position++) {
                 for (int left = 0; left < 256; left++) {
@@ -46,8 +49,6 @@ public class HttpCharSequencesTest {
                         boolean expected = fold(left) == fold(right);
                         assertEquals(expected, HttpCharSequences.equalsIgnoreCase(source, 0, bytes.length, rightText));
                         assertEquals(expected, HttpCharSequences.equalsIgnoreCase(leftText, rightText));
-                        assertEquals(expected, HttpCharSequences.containsIgnoreCase(source, 0, bytes.length, rightText));
-                        assertEquals(expected, HttpCharSequences.containsIgnoreCase(leftText, rightText));
                     }
                 }
                 bytes[position] = 'a';
@@ -66,6 +67,7 @@ public class HttpCharSequencesTest {
             random.nextBytes(bytes);
             ByteBuf source = ByteBuf.wrap(bytes);
             ByteBuf slice = source.slice(3, length + 10);
+
             try {
                 for (ByteOrder order : new ByteOrder[] { ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN }) {
                     slice.order(order);
@@ -114,8 +116,10 @@ public class HttpCharSequencesTest {
         try {
             StringBuilder right = new StringBuilder("ABCDEFGH");
             assertTrue(HttpCharSequences.equalsIgnoreCase(source, 0, 8, right));
+
             right.setCharAt(0, 'X');
             assertFalse(HttpCharSequences.equalsIgnoreCase(source, 0, 8, right));
+
             CharSequence firstMismatch = new CharSequence() {
                 public int length() {
                     return 8;
@@ -144,6 +148,7 @@ public class HttpCharSequencesTest {
         assertThrows(IllegalArgumentException.class, () -> HttpCharSequences.equalsIgnoreCase(source, -1, 4, "abcd"));
         assertTrue(HttpCharSequences.equalsIgnoreCase(source, -1, 0, ""));
         assertFalse(HttpCharSequences.equalsIgnoreCase(source, 0, 3, null));
+
         source.release();
         assertThrows(IllegalStateException.class, () -> HttpCharSequences.equalsIgnoreCase(source, 0, 3, "abc"));
     }
@@ -167,20 +172,35 @@ public class HttpCharSequencesTest {
     }
 
     @Test
-    public void containmentKeepsOffsetsEmptyNeedlesAndNonAsciiSemantics() {
-        String value = "__prefix AbC-Name suffix__";
-        ByteBuf source = ByteBuf.wrap(value.getBytes(StandardCharsets.US_ASCII));
-        try {
-            for (String needle : new String[] { "", "prefix", "ABC-name", "suffix", "__", "missing", "AbC_Name" }) {
-                assertEquals(HttpCharSequences.containsIgnoreCase(value.substring(2, value.length() - 2), needle), HttpCharSequences.containsIgnoreCase(source, 2, value.length() - 4, needle));
+    public void tokenContainmentPreservesOffsetsQuotesAndAsciiCase() {
+        String[] values = { "close", " keep-alive, ClOsE\t", "x-close", "\"other, close, tail\"", "x=\"one\\\",close,two\", keep-alive", ",,\tclose, ,", "x=\"one,close,two\", close", "" };
+        boolean[] matches = { true, true, false, false, false, true, true, false };
+
+        for (int i = 0; i < values.length; i++) {
+            String value = values[i];
+            ByteBuf source = ByteBuf.wrap(("__" + value + "__").getBytes(StandardCharsets.US_ASCII));
+
+            try {
+                assertEquals(matches[i], HttpCharSequences.containsTokenIgnoreCase(value, "close"), value);
+                assertEquals(matches[i], HttpCharSequences.containsTokenIgnoreCase(new StringBuilder(value), "close"), value);
+                for (ByteOrder order : new ByteOrder[] { ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN }) {
+                    source.order(order);
+                    assertEquals(matches[i], HttpCharSequences.containsTokenIgnoreCase(source, 2, value.length(), "close"), value);
+                }
+
+                assertFalse(HttpCharSequences.containsTokenIgnoreCase(source, 2, value.length(), ""));
+                assertFalse(HttpCharSequences.containsTokenIgnoreCase(source, 2, value.length(), null));
+            } finally {
+                source.release();
             }
-            assertFalse(HttpCharSequences.equalsIgnoreCase("\u212A", "k"));
-            assertFalse(HttpCharSequences.containsIgnoreCase("\u00C1", "\u00E1"));
-            assertTrue(HttpCharSequences.equalsIgnoreCase("\u00E1", new StringBuilder("\u00E1")));
-            assertFalse(HttpCharSequences.containsIgnoreCase(source, 0, value.length(), null));
-        } finally {
-            source.release();
         }
+
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase("clo\u017Fe", "close"));
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase("\u212A", "k"));
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase("\u00C1", "\u00E1"));
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase(null, "close"));
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase("close", null));
+        assertFalse(HttpCharSequences.containsTokenIgnoreCase(null, 0, 0, "close"));
     }
 
     private static int fold(int value) {

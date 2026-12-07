@@ -8,6 +8,7 @@
 package net.hasor.neta.codec.http;
 import java.util.List;
 import java.util.Set;
+
 /**
  * Represents an HTTP header block.
  * <p>
@@ -16,6 +17,11 @@ import java.util.Set;
  * blocks, and the header section is terminated by a final {@link LastHttpHeaders}.
  * For chunked messages, standalone {@link TrailerHttpHeaders} may still be emitted
  * before {@link LastHttpContent}.
+ * <p>
+ * The collection preserves received field lines without guessing how their values combine.
+ * Senders must follow each field's multiplicity rules (RFC 9110 section 5.3): repeated lines
+ * require list semantics or a defined exception such as Set-Cookie. Encoders reject known
+ * singleton duplicates; extension-field definitions remain the sender's responsibility.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-18
  */
@@ -80,7 +86,27 @@ public interface HttpHeaders extends HttpObject {
     HttpHeaders addHeader(String name, String value);
 
     /**
+     * Append a field with its confidentiality requirement. Sensitive values must not be
+     * placed in a shared compression dictionary or encoded as an indexed field value.
+     * This flag does not encrypt the field or redact application logs.
+     */
+    HttpHeaders addHeader(String name, String value, boolean sensitive);
+
+    /**
+     * Visit each field in insertion order, including duplicates and its sensitivity.
+     * The callback must not modify this collection. Copy fields through this method
+     * when their confidentiality requirement must survive forwarding.
+     */
+    void forEachHeader(HeaderConsumer consumer);
+
+    @FunctionalInterface
+    interface HeaderConsumer {
+        void accept(String name, String value, boolean sensitive);
+    }
+
+    /**
      * Set a header field and replace any existing values with the same name.
+     * Sensitivity is preserved if any replaced field was sensitive.
      * @param name header name
      * @param value header value
      * @return current header object

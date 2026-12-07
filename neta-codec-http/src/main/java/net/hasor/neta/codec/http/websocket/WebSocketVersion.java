@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
+import net.hasor.cobble.StringUtils;
+
 /**
  * Definitions of supported websocket protocol versions.
  * <p>
@@ -35,7 +37,7 @@ public enum WebSocketVersion {
      * @return matching version, or {@code null} if unknown
      */
     public static WebSocketVersion of(String version) {
-        if (version == null || version.isEmpty()) {
+        if (StringUtils.isEmpty(version)) {
             return V0;
         }
         switch (version.trim()) {

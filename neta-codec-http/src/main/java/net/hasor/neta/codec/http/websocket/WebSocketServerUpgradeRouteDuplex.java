@@ -9,12 +9,14 @@ package net.hasor.neta.codec.http.websocket;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Bridge duplexer that upgrades one routed server HTTP exchange into a websocket route.
  * <p>
@@ -26,21 +28,20 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-03-24
  */
 public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject, HttpObject, HttpObject, HttpObject> {
-    private static final String                  ROUTE_STATE_STORE_KEY   = WebSocketServerUpgradeRouteDuplex.class.getName() + ".routeStateStore";
-    private static final String                  BUFFER_QUEUE_PREFIX     = WebSocketServerUpgradeRouteDuplex.class.getName() + ".pendingRequest.";
-    private static final String                  RECEIVE_STAGE_QUEUE_KEY = WebSocketServerUpgradeRouteDuplex.class.getName() + ".receive";
-    private static final String                  SEND_STAGE_QUEUE_KEY    = WebSocketServerUpgradeRouteDuplex.class.getName() + ".send";
-    private final WebSocketServerHandshakeDuplex delegate;
-    private final ProtoRoutingControl            routingControl;
-    private final String                         targetRoute;
+    private static final String                         ROUTE_STATE_STORE_KEY   = WebSocketServerUpgradeRouteDuplex.class.getName() + ".routeStateStore";
+    private static final String                         RECEIVE_STAGE_QUEUE_KEY = WebSocketServerUpgradeRouteDuplex.class.getName() + ".receive";
+    private static final String                         SEND_STAGE_QUEUE_KEY    = WebSocketServerUpgradeRouteDuplex.class.getName() + ".send";
+    private final        WebSocketServerHandshakeDuplex delegate;
+    private final        ProtoRoutingControl            routingControl;
+    private final        String                         targetRoute;
 
     private static final class RouteState {
-        private final HttpMessageParts        requestParts = new HttpMessageParts();
-        private ProtoRcvQueueView<HttpObject> bufferedRequestViewRef;
-        private boolean                       handshakePending;
-        private Boolean                       currentRequestHandshake;
-        /** Buffered request view that must be flushed before consuming new input. */
-        private boolean                       pendingFlush;
+        private final HttpMessageParts       requestParts    = new HttpMessageParts();
+        // The request head can span several messages even when the ingress queue has one slot.
+        private final ProtoQueue<HttpObject> bufferedRequest = new ProtoQueue<>(-1);
+        private       boolean                handshakePending;
+        private       Boolean                currentRequestHandshake;
+        private       boolean                pendingFlush;
     }
 
     private static final class RouteStateStore {
@@ -110,6 +111,11 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     }
 
     private ProtoStatus handleReceive(ProtoContext context, ProtoRcvQueue<HttpObject> rcvUp, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
+        // Staged headers may be the only remaining input when output capacity recovers.
+        if (!this.flushPendingRequest(state(context), rcvDown)) {
+            return ProtoStatus.Next;
+        }
+
         while (rcvUp.hasMore()) {
             HttpObject msg = rcvUp.peekMessage();
             if (msg == null) {
@@ -119,11 +125,8 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
 
             // Retry a deferred buffered flush before consuming new request parts.
             RouteState pendingState = state(context, msg);
-            if (pendingState.pendingFlush) {
-                if (!this.flushBufferedRequest(pendingState, rcvDown)) {
-                    return ProtoStatus.Stop;
-                }
-                this.resetRequestRoutingState(pendingState, false);
+            if (!this.flushPendingRequest(pendingState, rcvDown)) {
+                return ProtoStatus.Next;
             }
 
             if (isResetTerminalContent(msg)) {
@@ -142,11 +145,12 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                     if (status != ProtoStatus.Next) {
                         return status;
                     }
+
                     this.switchIfReady(context, state);
                 } else {
                     // Do not take from rcvUp until rcvDown can accept one message.
                     if (!rcvDown.hasSlot()) {
-                        return ProtoStatus.Stop;
+                        return ProtoStatus.Next;
                     }
 
                     HttpObject forward = rcvUp.takeMessage();
@@ -155,8 +159,8 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                     }
                 }
 
-                if (isRequestComplete(msg)) {
-                    this.resetRequestRoutingState(state, false);
+                if (HttpMessageParts.isRequestComplete(msg)) {
+                    this.resetRequestRoutingState(state);
                 }
 
                 continue;
@@ -164,7 +168,7 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
 
             if (!state.requestParts.isActive() && !(msg instanceof HttpRequest)) {
                 if (!rcvDown.hasSlot()) {
-                    return ProtoStatus.Stop;
+                    return ProtoStatus.Next;
                 }
 
                 HttpObject forward = rcvUp.takeMessage();
@@ -174,39 +178,39 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                 continue;
             }
 
-            this.bufferNextRequestMessage(context, state, rcvUp, msg);
+            state.bufferedRequest.offerMessage(rcvUp.takeMessage());
             state.requestParts.appendRequest(msg);
 
-            if (!isHeaderSectionClosed(msg)) {
-                if (isRequestComplete(msg)) {
+            if (!HttpMessageParts.isHeaderSectionClosed(msg)) {
+                if (HttpMessageParts.isRequestComplete(msg)) {
                     if (!this.flushBufferedRequest(state, rcvDown)) {
-                        return ProtoStatus.Stop;
+                        return ProtoStatus.Next;
                     }
-                    this.resetRequestRoutingState(state, false);
+                    this.resetRequestRoutingState(state);
                 }
                 continue;
             }
 
-            boolean handshakeRequest = isHandshakeRequest(state.requestParts);
-            boolean requestComplete = isRequestComplete(msg);
+            boolean handshakeRequest = state.requestParts.isHandshakeRequest();
+            boolean requestComplete = HttpMessageParts.isRequestComplete(msg);
             if (handshakeRequest) {
                 state.handshakePending = true;
                 this.forwardBufferedToHandshake(state, context, rcvDown);
                 this.switchIfReady(context, state);
             } else {
                 if (!this.flushBufferedRequest(state, rcvDown)) {
-                    return ProtoStatus.Stop;
+                    return ProtoStatus.Next;
                 }
             }
 
             if (requestComplete) {
-                this.resetRequestRoutingState(state, false);
+                this.resetRequestRoutingState(state);
             } else {
                 state.currentRequestHandshake = handshakeRequest;
-                state.bufferedRequestViewRef = null;
                 state.requestParts.reset();
             }
         }
+
         return ProtoStatus.Next;
     }
 
@@ -240,6 +244,7 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
             if (!sndDown.hasSlot()) {
                 return ProtoStatus.Stop;
             }
+
             HttpObject msg = sndUp.takeMessage();
             if (msg != null) {
                 sndDown.offerMessage(msg);
@@ -255,7 +260,7 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         RouteState state = state(context);
         state.handshakePending = false;
-        this.resetRequestRoutingState(state, true);
+        this.resetRequestRoutingState(state);
         return this.delegate.onError(context, isRcv, e, eh);
     }
 
@@ -264,10 +269,17 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
      */
     @Override
     public void onClose(ProtoContext context) {
-        RouteState state = state(context);
-        state.handshakePending = false;
-        this.resetRequestRoutingState(state, true);
-        removeState(context);
+        RouteStateStore store = stateStore(context);
+        SoChannel<?> channel = context.getChannel();
+        if (channel != null && channel.isClose()) {
+            store.states.values().forEach(this::resetRequestRoutingState);
+            store.states.clear();
+        } else {
+            RouteState state = store.states.remove(InternalUtils.handshakePartition(context, null));
+            if (state != null) {
+                this.resetRequestRoutingState(state);
+            }
+        }
         this.delegate.onClose(context);
     }
 
@@ -283,29 +295,20 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     }
 
     private void forwardBufferedToHandshake(RouteState state, ProtoContext context, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
-        ProtoRcvQueueView<HttpObject> bufferedQueue = state.bufferedRequestViewRef;
-        if (bufferedQueue == null) {
-            return;
-        }
-
-        try {
-            while (bufferedQueue.hasMore()) {
-                HttpObject buffered = bufferedQueue.takeMessage();
-                if (buffered == null) {
-                    continue;
-                }
-
-                ProtoStatus status = this.delegate.onReceiveMessage(context, buffered, rcvDown);
-                if (status != ProtoStatus.Next) {
-                    throw new IllegalStateException("unexpected server handshake status while forwarding buffered request: " + status);
-                }
+        while (state.bufferedRequest.hasMore()) {
+            HttpObject buffered = state.bufferedRequest.takeMessage();
+            ProtoStatus status = this.delegate.onReceiveMessage(context, buffered, rcvDown);
+            if (status != ProtoStatus.Next) {
+                throw new IllegalStateException("unexpected server handshake status while forwarding buffered request: " + status);
             }
-        } finally {
-            state.bufferedRequestViewRef = null;
         }
     }
 
     private ProtoStatus forwardSingleToHandshake(ProtoContext context, ProtoRcvQueue<HttpObject> src, String stagingKey, ProtoSndQueue<HttpObject> down, boolean isRcv) throws Throwable {
+        if (!down.hasSlot()) {
+            return ProtoStatus.Stop;
+        }
+
         ProtoRcvQueueView<HttpObject> stagedView = this.stageNextMessage(src, stagingKey);
         if (isRcv) {
             return this.delegate.onReceiveData(context, stagedView, down);
@@ -320,46 +323,37 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     }
 
     private boolean flushBufferedRequest(RouteState state, ProtoSndQueue<HttpObject> rcvDown) {
-        ProtoRcvQueueView<HttpObject> bufferedQueue = state.bufferedRequestViewRef;
-        if (bufferedQueue == null || !bufferedQueue.hasMore()) {
-            state.bufferedRequestViewRef = null;
-            state.pendingFlush = false;
-            return true;
+        int transfer = Math.min(rcvDown.slotSize(), state.bufferedRequest.queueSize());
+        if (transfer > 0) {
+            rcvDown.offerMessage(state.bufferedRequest.takeMessage(transfer));
         }
 
-        // Leave buffered data in staging when downstream capacity is still insufficient.
-        if (rcvDown.slotSize() < bufferedQueue.queueSize()) {
-            state.pendingFlush = true;
+        state.pendingFlush = state.bufferedRequest.hasMore();
+        return !state.pendingFlush;
+    }
+
+    private boolean flushPendingRequest(RouteState state, ProtoSndQueue<HttpObject> down) {
+        if (!state.pendingFlush) {
+            return true;
+        }
+        if (!this.flushBufferedRequest(state, down)) {
             return false;
         }
 
-        rcvDown.offerMessage(bufferedQueue.takeMessage(-1));
-        state.bufferedRequestViewRef = null;
-        state.pendingFlush = false;
+        if (state.requestParts.isComplete()) {
+            this.resetRequestRoutingState(state);
+        } else {
+            state.currentRequestHandshake = false;
+            state.requestParts.reset();
+        }
         return true;
     }
 
-    private void resetRequestRoutingState(RouteState state, boolean releaseBuffered) {
-        if (state.bufferedRequestViewRef != null) {
-            if (releaseBuffered) {
-                state.bufferedRequestViewRef.discard();
-            }
-            state.bufferedRequestViewRef = null;
-        }
+    private void resetRequestRoutingState(RouteState state) {
+        state.bufferedRequest.clearAndRelease();
         state.pendingFlush = false;
         state.requestParts.reset();
         state.currentRequestHandshake = null;
-    }
-
-    private void bufferNextRequestMessage(ProtoContext context, RouteState state, ProtoRcvQueue<HttpObject> src, HttpObject msg) {
-        ProtoRcvQueueView<HttpObject> bufferedQueue = state.bufferedRequestViewRef;
-        if (bufferedQueue == null) {
-            String key = BUFFER_QUEUE_PREFIX + partitionKey(context, msg).getKey();
-            src.drainToQueue(key, 1);
-            state.bufferedRequestViewRef = src.queueView(key);
-        } else {
-            src.drainToQueue(bufferedQueue.getKey(), 1);
-        }
     }
 
     private RouteState state(ProtoContext context) {
@@ -376,7 +370,7 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         }
 
         RouteStateStore store = stateStore(context);
-        PartitionKey key = partitionKey(context, msg);
+        PartitionKey key = InternalUtils.handshakePartition(context, msg);
         RouteState state = store.states.get(key);
         if (state == null) {
             RouteState newState = new RouteState();
@@ -385,13 +379,6 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         }
         context.context(RouteState.class, state);
         return state;
-    }
-
-    private void removeState(ProtoContext context) {
-        RouteStateStore store = stateStore(context);
-        if (store != null) {
-            store.states.remove(partitionKey(context, null));
-        }
     }
 
     private RouteStateStore stateStore(ProtoContext context) {
@@ -408,52 +395,6 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         return store;
     }
 
-    private static PartitionKey partitionKey(ProtoContext context, HttpObject msg) {
-        if (msg != null && msg.streamId() > 0 && isHttp2StreamMessage(context, msg)) {
-            return PartitionKey.newKey(msg.streamId());
-        }
-        PartitionKey key = PartitionKey.findKey(context);
-        if (key != null && !PartitionKey.defaultKey().equals(key)) {
-            return key;
-        }
-        return key != null ? key : PartitionKey.defaultKey();
-    }
-
-    private static boolean isHttp2StreamMessage(ProtoContext context, HttpObject msg) {
-        if (InternalUtils.resolveHttpScope(context) == HttpScope.STREAM) {
-            return true;
-        }
-        if (msg instanceof HttpRequest) {
-            return ((HttpRequest) msg).protocolVersion().majorVersion() == 2;
-        }
-        if (msg instanceof HttpResponse) {
-            return ((HttpResponse) msg).protocolVersion().majorVersion() == 2;
-        }
-        HttpVersion version = context.context(HttpVersion.class);
-        return version != null && version.majorVersion() == 2;
-    }
-
-    private static boolean isHandshakeRequest(HttpMessageParts request) {
-        if (InternalUtils.isStandardHttp2WebSocketRequest(request)) {
-            return true;
-        }
-        String upgrade = request.header(HttpHeaderNames.UPGRADE);
-        String connection = request.header(HttpHeaderNames.CONNECTION);
-        return HttpHeaderValues.WEBSOCKET.equalsIgnoreCase(upgrade) && connection != null && connection.toLowerCase().contains(HttpHeaderValues.UPGRADE);
-    }
-
-    private static boolean isHeaderSectionClosed(HttpObject msg) {
-        return msg instanceof LastHttpHeaders || isAggregateLikeRequest(msg);
-    }
-
-    private static boolean isRequestComplete(HttpObject msg) {
-        return msg instanceof LastHttpContent || isAggregateLikeRequest(msg);
-    }
-
-    private static boolean isAggregateLikeRequest(HttpObject msg) {
-        return msg instanceof HttpRequest && msg instanceof HttpContent;
-    }
-
     private static boolean isResponseComplete(HttpObject msg) {
         return msg instanceof LastHttpHeaders || msg instanceof LastHttpContent || isAggregateLikeResponse(msg);
     }
@@ -463,6 +404,9 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     }
 
     private static boolean isResetTerminalContent(HttpObject msg) {
-        return msg instanceof LastHttpContent && msg.isBad() && msg.badReason() != null && msg.badReason().startsWith("HTTP/2 stream reset:");
+        // Only a bad terminal HTTP object can represent a stream reset.
+        return msg instanceof LastHttpContent && msg.isBad() &&
+                // Check the reason only when the terminal object is valid.
+                msg.badReason() != null && msg.badReason().startsWith("HTTP/2 stream reset:");
     }
 }

@@ -6,54 +6,37 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
-
 import java.util.Collections;
 import java.util.List;
-import net.hasor.cobble.StringUtils;
+import net.hasor.neta.codec.http.HttpMethod;
+import net.hasor.neta.codec.http.HttpVersion;
 
 final class MockWebSocketContext implements WebSocketContext {
-    private final boolean                        ready;
-    private final boolean                        server;
-    private final String                         subProtocol;
-    private final int                            version;
-    private final String                         requestPath;
-    private final String                         extensions;
-    private final List<WebSocketExtensionResult> extensionList;
+    private final boolean server;
+    private final int version;
+    private final String requestPath;
 
-    private MockWebSocketContext(boolean ready, boolean server, int version, String requestPath, String subProtocol, String extensions) {
-        this.ready = ready;
+    MockWebSocketContext(boolean server, int version, String requestPath) {
         this.server = server;
         this.version = version;
         this.requestPath = requestPath;
-        this.subProtocol = subProtocol;
-        this.extensions = extensions;
-        this.extensionList = StringUtils.isBlank(extensions) ? Collections.emptyList() : WebSocketExtensionResult.parse(extensions);
+    }
+
+    private MockWebSocketContext(boolean server, WebSocketVersion version, String requestPath) {
+        this(server, version.code(), requestPath);
     }
 
     static MockWebSocketContext server(WebSocketVersion version, String requestPath) {
-        return new MockWebSocketContext(true, true, version.code(), requestPath, null, null);
-    }
-
-    static MockWebSocketContext server(WebSocketVersion version, String requestPath, String extensions) {
-        return new MockWebSocketContext(true, true, version.code(), requestPath, null, extensions);
+        return new MockWebSocketContext(true, version, requestPath);
     }
 
     static MockWebSocketContext client(WebSocketVersion version, String requestPath) {
-        return new MockWebSocketContext(true, false, version.code(), requestPath, null, null);
-    }
-
-    static MockWebSocketContext client(WebSocketVersion version, String requestPath, String extensions) {
-        return new MockWebSocketContext(true, false, version.code(), requestPath, null, extensions);
+        return new MockWebSocketContext(false, version, requestPath);
     }
 
     @Override
     public boolean isReady() {
-        return this.ready;
-    }
-
-    @Override
-    public boolean isServer() {
-        return this.server;
+        return true;
     }
 
     @Override
@@ -63,17 +46,22 @@ final class MockWebSocketContext implements WebSocketContext {
 
     @Override
     public String subProtocol() {
-        return this.subProtocol;
+        return null;
     }
 
     @Override
-    public int version() {
-        return this.version;
+    public HttpMethod requestMethod() {
+        return null;
     }
 
     @Override
-    public String requestPath() {
-        return this.requestPath;
+    public HttpVersion requestProtocolVersion() {
+        return null;
+    }
+
+    @Override
+    public String requestScheme() {
+        return null;
     }
 
     @Override
@@ -88,25 +76,52 @@ final class MockWebSocketContext implements WebSocketContext {
 
     @Override
     public String extensions() {
-        return this.extensions;
+        return null;
     }
 
     @Override
     public List<WebSocketExtensionResult> extensionList() {
-        return this.extensionList;
+        return Collections.emptyList();
     }
 
     @Override
     public boolean hasExtension(String name) {
-        if (StringUtils.isBlank(name)) {
-            return false;
-        }
-
-        for (WebSocketExtensionResult result : this.extensionList) {
-            if (result != null && StringUtils.equalsIgnoreCase(result.name(), name)) {
-                return true;
-            }
-        }
         return false;
+    }
+
+    @Override
+    public boolean server() {
+        return this.server;
+    }
+
+    @Override
+    public int version() {
+        return this.version;
+    }
+
+    @Override
+    public String requestPath() {
+        return this.requestPath;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        return obj instanceof MockWebSocketContext other
+            && this.server == other.server
+            && this.version == other.version
+            && java.util.Objects.equals(this.requestPath, other.requestPath);
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = Boolean.hashCode(this.server);
+        hash = 31 * hash + Integer.hashCode(this.version);
+        hash = 31 * hash + java.util.Objects.hashCode(this.requestPath);
+        return hash;
+    }
+
+    @Override
+    public String toString() {
+        return "MockWebSocketContext[server=" + this.server + ", version=" + this.version + ", requestPath=" + this.requestPath + "]";
     }
 }

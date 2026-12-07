@@ -6,18 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.real.websocket;
-
-import static org.junit.Assert.*;
-
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-
+import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class NetaWebSocketClientHarness implements Closeable {
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -26,8 +25,8 @@ public class NetaWebSocketClientHarness implements Closeable {
     private final int           port;
     private final NetChannel    channel;
     private final Deque<byte[]> inboundChunks;
-    private byte[]              currentChunk;
-    private int                 currentOffset;
+    private       byte[]        currentChunk;
+    private       int           currentOffset;
 
     private NetaWebSocketClientHarness(NetManager neta, int port, NetChannel channel) {
         this.neta = neta;
@@ -36,14 +35,18 @@ public class NetaWebSocketClientHarness implements Closeable {
         this.inboundChunks = new ArrayDeque<>();
         this.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
             Object data = d.getData();
-            if (!(data instanceof ByteBuf)) {
+            if (!(data instanceof ByteBuf buf)) {
                 return;
             }
-            ByteBuf buf = (ByteBuf) data;
-            byte[] copy = new byte[buf.readableBytes()];
-            buf.getBytes(0, copy, 0, copy.length);
-            synchronized (this.inboundChunks) {
-                this.inboundChunks.addLast(copy);
+
+            try {
+                byte[] copy = new byte[buf.readableBytes()];
+                buf.getBytes(0, copy, 0, copy.length);
+                synchronized (this.inboundChunks) {
+                    this.inboundChunks.addLast(copy);
+                }
+            } finally {
+                buf.release();
             }
         });
     }
@@ -79,7 +82,7 @@ public class NetaWebSocketClientHarness implements Closeable {
         HttpResponseView response = this.readHttpResponse(timeoutMs);
         assertEquals(101, response.statusCode());
         assertEquals("websocket", response.header("upgrade"));
-        assertTrue(response.header("connection").toLowerCase().contains("upgrade"));
+        assertTrue(StringUtils.lowerCase(response.header("connection"), Locale.ROOT).contains("upgrade"));
         assertEquals(computeAcceptKey(key), response.header("sec-websocket-accept"));
     }
 
@@ -115,7 +118,7 @@ public class NetaWebSocketClientHarness implements Closeable {
     }
 
     public WebSocketFrameView awaitFrame(long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         int firstByte = this.readByte(deadline);
         int secondByte = this.readByte(deadline);
         int opcode = firstByte & 0x0F;
@@ -149,25 +152,28 @@ public class NetaWebSocketClientHarness implements Closeable {
     }
 
     private HttpResponseView readHttpResponse(long timeoutMs) throws Exception {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         String headerText = this.readHttpHeader(deadline);
         String[] lines = headerText.split("\\r\\n");
         String[] statusLine = lines[0].split(" ", 3);
         Map<String, String> headers = new LinkedHashMap<>();
         int contentLength = 0;
+
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i];
-            if (line.isEmpty()) {
+            if (StringUtils.isEmpty(line)) {
                 continue;
             }
+
             int p = line.indexOf(':');
             if (p < 0) {
                 continue;
             }
-            String name = line.substring(0, p).trim().toLowerCase();
+
+            String name = StringUtils.lowerCase(line.substring(0, p).trim(), Locale.ROOT);
             String value = line.substring(p + 1).trim();
             headers.put(name, value);
-            if ("content-length".equals(name)) {
+            if (StringUtils.equals("content-length", name)) {
                 contentLength = Integer.parseInt(value);
             }
         }
@@ -179,6 +185,7 @@ public class NetaWebSocketClientHarness implements Closeable {
     private String readHttpHeader(long deadline) throws Exception {
         StringBuilder builder = new StringBuilder();
         int matched = 0;
+
         while (matched < 4) {
             int value = this.readByte(deadline);
             builder.append((char) value);
@@ -190,6 +197,7 @@ public class NetaWebSocketClientHarness implements Closeable {
                 matched = (value == '\r') ? 1 : 0;
             }
         }
+
         return builder.toString();
     }
 
@@ -198,11 +206,12 @@ public class NetaWebSocketClientHarness implements Closeable {
         for (int i = 0; i < length; i++) {
             result[i] = (byte) this.readByte(deadline);
         }
+
         return result;
     }
 
     private int readByte(long deadline) throws Exception {
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() - deadline < 0) {
             if (this.currentChunk != null && this.currentOffset < this.currentChunk.length) {
                 return this.currentChunk[this.currentOffset++] & 0xFF;
             }
@@ -214,6 +223,7 @@ public class NetaWebSocketClientHarness implements Closeable {
             if (this.currentChunk != null) {
                 continue;
             }
+
             Thread.sleep(10L);
         }
         fail("Timed out waiting for inbound bytes.");

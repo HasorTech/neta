@@ -6,10 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.real.websocket;
-
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -18,12 +14,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.HttpHeaderNames;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class MixedHttpWebSocketPeerServer implements Closeable {
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -61,6 +60,7 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
                 if (webSocketKey == null) {
                     throw new IOException("missing Sec-WebSocket-Key");
                 }
+
                 writeHandshakeResponse(output, webSocketKey);
                 this.openLatch.countDown();
 
@@ -140,11 +140,13 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
     private static ParsedHttpRequest readHttpRequest(InputStream input) throws IOException {
         ByteArrayOutputStream headerOut = new ByteArrayOutputStream();
         int matched = 0;
+
         while (matched < 4) {
             int value = input.read();
             if (value < 0) {
                 throw new IOException("unexpected end of stream while reading headers");
             }
+
             headerOut.write(value);
             if ((matched == 0 && value == '\r') || (matched == 2 && value == '\r')) {
                 matched++;
@@ -155,24 +157,27 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
             }
         }
 
-        String headerText = new String(headerOut.toByteArray(), StandardCharsets.US_ASCII);
+        String headerText = headerOut.toString(StandardCharsets.US_ASCII);
         String[] lines = headerText.split("\\r\\n");
         String[] requestLine = lines[0].split(" ");
         Map<String, String> headers = new LinkedHashMap<>();
         int contentLength = 0;
+
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i];
-            if (line.isEmpty()) {
+            if (StringUtils.isEmpty(line)) {
                 continue;
             }
+
             int p = line.indexOf(':');
             if (p < 0) {
                 continue;
             }
-            String name = line.substring(0, p).trim().toLowerCase();
+
+            String name = StringUtils.lowerCase(line.substring(0, p).trim(), Locale.ROOT);
             String value = line.substring(p + 1).trim();
             headers.put(name, value);
-            if (HttpHeaderNames.CONTENT_LENGTH.equals(name)) {
+            if (StringUtils.equals(HttpHeaderNames.CONTENT_LENGTH, name)) {
                 contentLength = Integer.parseInt(value);
             }
         }
@@ -218,6 +223,7 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
             if (frame.opcode != 0x1) {
                 throw new IOException("expected text frame but got opcode=" + frame.opcode);
             }
+
             return new String(frame.payload, StandardCharsets.UTF_8);
         }
     }
@@ -228,6 +234,7 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
         if (firstByte < 0 || secondByte < 0) {
             throw new IOException("unexpected end of stream while reading websocket frame header");
         }
+
         int opcode = firstByte & 0x0F;
         boolean masked = (secondByte & 0x80) != 0;
         if (!masked) {
@@ -244,9 +251,11 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
 
         byte[] maskKey = readExact(input, 4);
         byte[] payload = readExact(input, payloadLength);
+
         for (int i = 0; i < payload.length; i++) {
             payload[i] = (byte) (payload[i] ^ maskKey[i & 3]);
         }
+
         return new WebSocketFrameData(opcode, payload);
     }
 
@@ -275,19 +284,22 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
     private static byte[] readExact(InputStream input, int length) throws IOException {
         byte[] data = new byte[length];
         int offset = 0;
+
         while (offset < length) {
             int readCount = input.read(data, offset, length - offset);
             if (readCount < 0) {
                 throw new IOException("unexpected end of stream");
             }
+
             offset += readCount;
         }
+
         return data;
     }
 
     private static final class ParsedHttpRequest {
-        private final String              method;
-        private final String              path;
+        private final String method;
+        private final String path;
         private final Map<String, String> headers;
 
         private ParsedHttpRequest(String method, String path, Map<String, String> headers) {
@@ -295,15 +307,75 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
             this.path = path;
             this.headers = headers;
         }
+
+        public String getMethod() {
+            return this.method;
+        }
+
+        public String getPath() {
+            return this.path;
+        }
+
+        public Map<String, String> getHeaders() {
+            return this.headers;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof ParsedHttpRequest other
+                && java.util.Objects.equals(this.method, other.method)
+                && java.util.Objects.equals(this.path, other.path)
+                && java.util.Objects.equals(this.headers, other.headers);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = java.util.Objects.hashCode(this.method);
+            hash = 31 * hash + java.util.Objects.hashCode(this.path);
+            hash = 31 * hash + java.util.Objects.hashCode(this.headers);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "ParsedHttpRequest[method=" + this.method + ", path=" + this.path + ", headers=" + this.headers + "]";
+        }
     }
 
     private static final class WebSocketFrameData {
-        private final int    opcode;
+        private final int opcode;
         private final byte[] payload;
 
         private WebSocketFrameData(int opcode, byte[] payload) {
             this.opcode = opcode;
             this.payload = payload;
+        }
+
+        public int getOpcode() {
+            return this.opcode;
+        }
+
+        public byte[] getPayload() {
+            return this.payload;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof WebSocketFrameData other
+                && this.opcode == other.opcode
+                && java.util.Objects.equals(this.payload, other.payload);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.opcode);
+            hash = 31 * hash + java.util.Objects.hashCode(this.payload);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "WebSocketFrameData[opcode=" + this.opcode + ", payload=" + this.payload + "]";
         }
     }
 }

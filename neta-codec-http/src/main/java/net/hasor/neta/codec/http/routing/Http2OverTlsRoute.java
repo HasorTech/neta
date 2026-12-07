@@ -14,6 +14,8 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslProtocol;
+
 /**
  * HTTPS ALPN route selector.
  * <p>
@@ -39,8 +41,9 @@ import net.hasor.neta.codec.ssl.SslContext;
  * Decision rules:
  * <ul>
  *   <li>returns {@code null} when {@link SslContext#isReady()} returns {@code false};</li>
- *   <li>returns {@value #BRANCH_H2} when the ALPN result is {@code "h2"};</li>
- *   <li>returns {@value #BRANCH_H1} for all other negotiated results.</li>
+ *   <li>returns {@value #BRANCH_H2} when ALPN is {@code "h2"} and TLS 1.2 or 1.3 was negotiated;</li>
+ *   <li>returns {@value #BRANCH_H1} for {@code http/1.0}, {@code http/1.1}, or absent ALPN;</li>
+ *   <li>rejects other negotiated identifiers without activating an HTTP codec.</li>
  * </ul>
  * <p>
  * Typical usage example:
@@ -49,7 +52,12 @@ import net.hasor.neta.codec.ssl.SslContext;
  *   alpn.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -&gt; {
  *       branch.addLast("h2-frame", new Http2FrameDuplex(true));
  *       branch.addLast("h2-object", new Http2ObjectDuplex(true));
- *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; partition.policy(new Http2ObjectPartitionPolicy()).byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576))));
+ *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; {
+ *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
+ *           partition.policy(policy).byDefault(controlCtx -&gt;
+ *               controlCtx.addLast("h2-lifecycle", new Http2ObjectStreamManager(partition.control(), policy)))
+ *               .byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576)));
+ *       });
  *       branch.addLastDecoder("h2-handler", new HttpDispatchHandler(true));
  *   });
  *   alpn.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -&gt; {
@@ -62,7 +70,7 @@ import net.hasor.neta.codec.ssl.SslContext;
  * </pre>
  * <p>
  * This selector applies to TLS entries that use the ALPN result as the only routing signal.
- * Use {@link HttpAggregatorOverTlsRoute} when the route also needs to inspect the decrypted HTTP first packet.
+ * {@link HttpAggregatorOverTlsRoute} uses the same ALPN-only selection for HTTPS entries.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-15
  * @see HttpAggregatorOverTlsRoute
@@ -85,9 +93,19 @@ public class Http2OverTlsRoute implements ProtoRoutingDataSelector<ByteBuf, Byte
         String protocol = sslCtx.getApplicationProtocol();
         String branch;
         if (StringUtils.equals("h2", protocol)) {
+            String tlsProtocol = sslCtx.getProtocol();
+            if (!StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, tlsProtocol) && !StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, tlsProtocol)) {
+                context.getChannel().close();
+                throw new IllegalStateException("HTTP/2 requires TLS 1.2 or later; negotiated " + tlsProtocol);
+            }
+
             branch = BRANCH_H2;
-        } else {
+        } else if (StringUtils.isEmpty(protocol) || StringUtils.equals("http/1.0", protocol) || StringUtils.equals("http/1.1", protocol)) {
             branch = BRANCH_H1;
+        } else {
+            // Drain TLS handshake output before closing without an HTTP response.
+            context.getChannel().close();
+            throw new IllegalStateException("Unsupported HTTP ALPN protocol: " + protocol);
         }
 
         if (printLog) {

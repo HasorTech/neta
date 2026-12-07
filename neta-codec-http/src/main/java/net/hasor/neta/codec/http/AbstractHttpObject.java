@@ -58,6 +58,7 @@ public abstract class AbstractHttpObject<T extends HttpObject> implements HttpOb
         if (source == null) {
             return;
         }
+
         this.streamId = source.streamId();
         this.bad = source.isBad();
         this.badReason = this.bad ? source.badReason() : null;

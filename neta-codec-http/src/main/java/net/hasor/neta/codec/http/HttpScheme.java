@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
+import net.hasor.cobble.StringUtils;
+
 /**
  * Represents the scheme component of an HTTP URI, as defined in
  * <a href="https://tools.ietf.org/html/rfc7230#section-2.7">RFC 7230, Section 2.7</a>.
@@ -62,10 +64,10 @@ public final class HttpScheme {
         if (this == o) {
             return true;
         }
-        if (!(o instanceof HttpScheme)) {
+        if (!(o instanceof HttpScheme that)) {
             return false;
         }
-        HttpScheme that = (HttpScheme) o;
-        return port == that.port && name.equals(that.name);
+
+        return port == that.port && StringUtils.equals(name, that.name);
     }
 }

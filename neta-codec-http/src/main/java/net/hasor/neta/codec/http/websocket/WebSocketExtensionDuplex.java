@@ -10,48 +10,56 @@ import java.util.List;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Duplex layer that applies negotiated runtime websocket extensions.
  * <p>
- * Inbound frames are decoded by runtime extensions in order, while outbound
- * frames are encoded before RSV usage is validated against the negotiated
- * extension set.
+ * Outbound frames are encoded in negotiated extension order; inbound frames
+ * are decoded in reverse order. RSV usage is validated against the negotiated
+ * extension set after encoding.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-04-07
  */
 public class WebSocketExtensionDuplex implements ProtoDuplex<WebSocketFrame, WebSocketFrame, WebSocketFrame, WebSocketFrame> {
+    private boolean inputClosing;
+
+    private WebSocketFrame pendingInbound;
+    private WebSocketFrame pendingOutbound;
+
     /**
-     * Leave events untouched and let the surrounding pipeline handle them.
+     * Defer input close until all transformed inbound frames have been forwarded.
      * @param context protocol context for the current channel
      * @param event propagated event
      * @param isRcv whether the event travels on the receive side
-     * @return always {@code true}
+     * @return whether to propagate the event immediately
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
+        if (isRcv && event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            this.inputClosing = true;
+            return false;
+        }
         return true;
     }
 
-    /**
-     * Apply inbound or outbound runtime extensions to the current frame flow.
-     * @param context protocol context for the current channel
-     * @param isRcv whether the current direction is inbound
-     * @param rcvUp inbound source queue
-     * @param rcvDown inbound destination queue
-     * @param sndUp outbound source queue
-     * @param sndDown outbound destination queue
-     * @return processing status
-     * @throws Throwable any extension error
-     */
     @Override
     public ProtoStatus onMessage(ProtoContext context, boolean isRcv,                        //
             ProtoRcvQueue<WebSocketFrame> rcvUp, ProtoSndQueue<WebSocketFrame> rcvDown,     //
             ProtoRcvQueue<WebSocketFrame> sndUp, ProtoSndQueue<WebSocketFrame> sndDown) throws Throwable {
-        if (isRcv) {
-            return this.processInbound(context, rcvUp, rcvDown);
-        } else {
-            return this.processOutbound(context, sndUp, sndDown);
+        if (!isRcv) {
+            return this.process(context, sndUp, sndDown, false);
         }
+
+        if (!this.inputClosing) {
+            return this.process(context, rcvUp, rcvDown, true);
+        }
+
+        this.process(context, rcvUp, rcvDown, true);
+        if (!rcvUp.hasMore() && this.pendingInbound == null) {
+            context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+        }
+        return ProtoStatus.Next;
     }
 
     /**
@@ -65,7 +73,11 @@ public class WebSocketExtensionDuplex implements ProtoDuplex<WebSocketFrame, Web
      */
     @Override
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
-        this.resetRuntimeExtensions(context, false);
+        try {
+            this.releasePending();
+        } finally {
+            this.resetRuntimeExtensions(context, false);
+        }
         return ProtoStatus.Next;
     }
 
@@ -75,53 +87,49 @@ public class WebSocketExtensionDuplex implements ProtoDuplex<WebSocketFrame, Web
      */
     @Override
     public void onClose(ProtoContext context) {
-        this.resetRuntimeExtensions(context, true);
+        try {
+            this.releasePending();
+        } finally {
+            this.resetRuntimeExtensions(context, true);
+        }
     }
 
-    private ProtoStatus processInbound(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketFrame> dst) {
-        while (src.hasMore()) {
-            WebSocketFrame frame = src.takeMessage();
-            if (frame == null) {
-                continue;
+    private ProtoStatus process(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketFrame> dst, boolean inbound) {
+        WebSocketFrame pending = inbound ? this.pendingInbound : this.pendingOutbound;
+        if (pending != null) {
+            if (!dst.hasSlot() || !dst.offerMessage(pending)) {
+                return ProtoStatus.Next;
             }
-
-            WebSocketFrame current = frame;
-            boolean offered = false;
-            try {
-                current = this.applyInboundExtensions(context, frame);
-                dst.offerMessage(current);
-                offered = true;
-            } finally {
-                if (!offered) {
-                    if (current != frame) {
-                        frame.release();
-                    }
-                    current.release();
-                }
+            if (inbound) {
+                this.pendingInbound = null;
+            } else {
+                this.pendingOutbound = null;
             }
         }
-        return ProtoStatus.Next;
-    }
 
-    private ProtoStatus processOutbound(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketFrame> dst) {
-        while (src.hasMore()) {
+        while (src.hasMore() && dst.hasSlot()) {
             WebSocketFrame frame = src.takeMessage();
             if (frame == null) {
                 continue;
             }
 
-            WebSocketFrame current = frame;
-            boolean offered = false;
+            WebSocketFrame current = this.applyExtensions(context, frame, inbound);
+            boolean owned = true;
+
             try {
-                current = this.applyOutboundExtensions(context, frame);
-                this.validateNegotiatedRsv(current, WebSocketUtils.runtimeExtensions(context));
-                dst.offerMessage(current);
-                offered = true;
-            } finally {
-                if (!offered) {
-                    if (current != frame) {
-                        frame.release();
+                if (!dst.offerMessage(current)) {
+                    // Stateful compression cannot be repeated after a shared-slot reservation.
+                    if (inbound) {
+                        this.pendingInbound = current;
+                    } else {
+                        this.pendingOutbound = current;
                     }
+                    owned = false;
+                    return ProtoStatus.Next;
+                }
+                owned = false;
+            } finally {
+                if (owned) {
                     current.release();
                 }
             }
@@ -130,39 +138,64 @@ public class WebSocketExtensionDuplex implements ProtoDuplex<WebSocketFrame, Web
         return ProtoStatus.Next;
     }
 
-    private WebSocketFrame applyInboundExtensions(ProtoContext context, WebSocketFrame frame) {
+    private WebSocketFrame applyExtensions(ProtoContext context, WebSocketFrame frame, boolean inbound) {
         WebSocketFrame current = frame;
-        List<WebSocketExtensionRuntime> runtimeExtensions = WebSocketUtils.runtimeExtensions(context);
-        for (WebSocketExtensionRuntime runtimeExtension : runtimeExtensions) {
-            if (!runtimeExtension.handlesInboundFrame(current)) {
-                continue;
+        try {
+            List<WebSocketExtensionRuntime> runtimeExtensions = WebSocketUtils.runtimeExtensions(context);
+            for (int offset = 0; offset < runtimeExtensions.size(); offset++) {
+                int index = inbound ? runtimeExtensions.size() - 1 - offset : offset;
+                WebSocketExtensionRuntime runtimeExtension = runtimeExtensions.get(index);
+                if (inbound && !runtimeExtension.handlesInboundFrame(current)) {
+                    continue;
+                }
+
+                WebSocketFrame next = inbound ? runtimeExtension.decodeFrame(context, current) : runtimeExtension.encodeFrame(context, current);
+                if (next == null) {
+                    throw new IllegalStateException("WebSocket extension returned a null frame");
+                }
+
+                if (next != current) {
+                    WebSocketFrame previous = current;
+                    current = next;
+                    if (!inbound) {
+                        InternalUtils.replaceTerminalFrame(context, previous, current);
+                    }
+                    previous.release();
+                }
             }
 
-            WebSocketFrame decoded = runtimeExtension.decodeFrame(context, current);
-            if (decoded != current) {
-                current.release();
-                current = decoded;
+            if (inbound) {
+                if (current.isRsv1() || current.isRsv2() || current.isRsv3()) {
+                    throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "RSV bits require a negotiated websocket extension.");
+                }
+            } else {
+                this.validateNegotiatedRsv(current, runtimeExtensions);
             }
-        }
-
-        if (!current.isRsv1() && !current.isRsv2() && !current.isRsv3()) {
             return current;
+        } catch (RuntimeException | Error failure) {
+            if (!inbound) {
+                InternalUtils.replaceTerminalFrame(context, current, null);
+            }
+            current.release();
+            throw failure;
         }
-
-        throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "RSV bits require a negotiated websocket extension.");
     }
 
-    private WebSocketFrame applyOutboundExtensions(ProtoContext context, WebSocketFrame frame) {
-        WebSocketFrame current = frame;
-        for (WebSocketExtensionRuntime runtimeExtension : WebSocketUtils.runtimeExtensions(context)) {
-            WebSocketFrame encoded = runtimeExtension.encodeFrame(context, current);
-            if (encoded != current) {
-                current.release();
-                current = encoded;
+    private void releasePending() {
+        WebSocketFrame inbound = this.pendingInbound;
+        WebSocketFrame outbound = this.pendingOutbound;
+        this.pendingInbound = null;
+        this.pendingOutbound = null;
+
+        try {
+            if (inbound != null) {
+                inbound.release();
+            }
+        } finally {
+            if (outbound != null) {
+                outbound.release();
             }
         }
-
-        return current;
     }
 
     private void validateNegotiatedRsv(WebSocketFrame frame, List<WebSocketExtensionRuntime> runtimeExtensions) {

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.cobble.logging.LoggerFactory;
@@ -23,6 +24,7 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.codec.http.*;
+
 /**
  * Server opening-handshake duplexer for WebSocket upgrades.
  * <p>
@@ -33,33 +35,34 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-03-22
  */
 public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
-    private static final Logger                logger          = LoggerFactory.getLogger(WebSocketServerHandshakeDuplex.class);
-    private static final String                STATE_STORE_KEY = WebSocketServerHandshakeDuplex.class.getName() + ".stateStore";
-    private final WebSocketSettings            settings;
-    private final WebSocketHandshakeAuthorizer authorizer;
-    private final boolean                      skipHandshakeRequestSnapshot;
+    private static final Logger                       logger          = LoggerFactory.getLogger(WebSocketServerHandshakeDuplex.class);
+    private static final String                       STATE_STORE_KEY = WebSocketServerHandshakeDuplex.class.getName() + ".stateStore";
+    private final        WebSocketSettings            settings;
+    private final        WebSocketHandshakeAuthorizer authorizer;
+    private final        boolean                      skipHandshakeRequestSnapshot;
 
     private static final class ServerHandshakeState {
-        private final HttpMessageParts    requestParts = new HttpMessageParts();
-        private boolean                   ready;
-        private boolean                   authPending;
-        private long                      authAttemptId;
-        private long                      attemptSeq;
-        private HttpVersion               httpVersion;
-        private HttpMethod                method;
-        private long                      streamId;
-        private boolean                   standardHttp2;
-        private WebSocketVersion          version;
-        private String                    path;
-        private String                    host;
-        private String                    origin;
-        private String                    protocols;
-        private String                    extensions;
-        private String                    key;
-        private String                    key1;
-        private String                    key2;
-        private byte[]                    key3;
-        private WebSocketHandshakeRequest handshakeRequest;
+        private final HttpMessageParts          requestParts = new HttpMessageParts();
+        private       boolean                   ready;
+        private       boolean                   authPending;
+        private       long                      authAttemptId;
+        private       long                      attemptSeq;
+        private       HttpVersion               httpVersion;
+        private       HttpMethod                method;
+        private       String                    scheme;
+        private       long                      streamId;
+        private       boolean                   standardHttp2;
+        private       WebSocketVersion          version;
+        private       String                    path;
+        private       String                    host;
+        private       String                    origin;
+        private       String                    protocols;
+        private       String                    extensions;
+        private       String                    key;
+        private       String                    key1;
+        private       String                    key2;
+        private       byte[]                    key3;
+        private       WebSocketHandshakeRequest handshakeRequest;
     }
 
     private static final class ServerHandshakeStateStore {
@@ -216,8 +219,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         return ProtoStatus.Next;
     }
 
-    //
-    // handleReceive
     private ProtoStatus handleReceive(ProtoContext context, ProtoRcvData<HttpObject> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
         while (src.hasMore()) {
             // Do not take from src until dst can accept one message.
@@ -246,7 +247,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             return ProtoStatus.Next;
         }
 
-        // ERROR1: someone rushing ahead during the handshake.
         if (state.authPending) {
             String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", Authorization is pending.";
             this.warnDropReason(context, "server-rcv", "drop inbound data while handshake, " + error);
@@ -255,7 +255,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             throw this.handshakeFailure(HttpStatus.BAD_REQUEST, error, false);
         }
 
-        // ERROR2: before 101 response is sent, only HTTP request fragments are valid handshake input.
         if (!isHttpRequestPart(msg)) {
             String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", HTTP request part required.";
             this.warnAndDrop(context, "server-rcv", msg);
@@ -264,8 +263,8 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         }
 
         boolean complete = false;
+        boolean rejectionPending = false;
         try {
-            // start handshake
             if (msg instanceof HttpRequest) {
                 if (state.requestParts.isActive()) {
                     state.requestParts.reset();
@@ -275,7 +274,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
                 }
             }
 
-            // collect data.
             state.requestParts.appendOwnedRequest(msg);
             complete = state.requestParts.isComplete();
             if (!complete && this.isHttp2HeaderOnlyHandshakeBoundary(msg, state.requestParts)) {
@@ -285,38 +283,40 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
                 return ProtoStatus.Next;
             }
 
-            // ERROR3: payload (RFC6455 no content, V0 allow 8 bytes)
-            boolean standardHttp2 = InternalUtils.isStandardHttp2WebSocketRequest(state.requestParts);
-            WebSocketVersion version = detectVersion(state.requestParts, standardHttp2);
+            // Only the legacy Hixie-76 handshake carries a challenge in the request body.
+            HttpMessageParts request = state.requestParts;
+            state.httpVersion = request.protocolVersion();
+            state.streamId = request.streamId();
+            state.standardHttp2 = InternalUtils.isStandardHttp2WebSocketRequest(request);
+            WebSocketVersion version = detectVersion(request, state.standardHttp2);
+            if (version == null && (state.standardHttp2 || isWebSocketUpgrade(request))) {
+                if (StringUtils.isNotBlank(request.header(HttpHeaderNames.SEC_WEBSOCKET_VERSION))) {
+                    throw this.unsupportedVersion(context, state.httpVersion);
+                }
+            }
 
-            String payloadError = verifyPayload(state, state.requestParts, version, standardHttp2);
+            String payloadError = verifyPayload(request, version);
             if (payloadError != null) {
                 String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", Invalid Payload.";
                 this.warnDropReason(context, "server-rcv", error);
                 throw this.handshakeFailure(HttpStatus.BAD_REQUEST, error, false);
             }
 
-            // ERROR4: bad handshake data
-            if (!tryHandshake(state, state.requestParts, version, standardHttp2)) {
+            if (!tryHandshake(state, request, version)) {
                 String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", Invalid Handshake Data.";
                 this.warnDropReason(context, "server-rcv", error);
                 throw this.handshakeFailure(HttpStatus.BAD_REQUEST, error, false);
             }
 
-            // ERROR5: incompatible versions
             if (!isCompatible(state.version)) {
-                DefaultHttpHeaders headers = new DefaultHttpHeaders();
-                headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_VERSION, String.valueOf(this.codecVersion.code()));
-
-                String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", Unsupported version: " + state.version;
-                this.warnDropReason(context, "server-rcv", error);
-                throw this.handshakeFailure(HttpStatus.UPGRADE_REQUIRED, error, headers, null, false);
+                throw this.unsupportedVersion(context, state.httpVersion);
             }
 
-            // authorize handshake
+            // The callback can complete after another handshake attempt has started.
             long attemptId = ++state.attemptSeq;
             state.authPending = true;
             state.authAttemptId = attemptId;
+
             if (this.skipHandshakeRequestSnapshot) {
                 HttpStatus successStatus = state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
                 this.safeFinishAuthorization(context, state, attemptId, true, successStatus.code(), successStatus.reasonPhrase(), DefaultLastHttpHeaders.EMPTY, null);
@@ -338,11 +338,15 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             if (state.authPending) {
                 return ProtoStatus.Stop;
             }
+        } catch (WebSocketHandshakeException e) {
+            // onError uses the request's protocol version and stream to send the rejection.
+            rejectionPending = true;
+            throw e;
         } finally {
             msg.release();
             if (complete) {
                 state.requestParts.reset();
-                if (!state.authPending) {
+                if (!state.authPending && !rejectionPending) {
                     discardHandshakeSnapshot(state);
                 }
             }
@@ -359,6 +363,23 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         return new WebSocketHandshakeException(status, message, headers, body, closeConnection);
     }
 
+    private WebSocketHandshakeException unsupportedVersion(ProtoContext context, HttpVersion version) {
+        DefaultHttpHeaders headers = HttpObjectUtils.newHeaders();
+        headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_VERSION, String.valueOf(this.codecVersion.code()));
+
+        HttpStatus status = HttpStatus.UPGRADE_REQUIRED;
+        if (version.majorVersion() == 1) {
+            headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
+            headers.setHeader(HttpHeaderNames.UPGRADE, HttpHeaderValues.WEBSOCKET);
+        } else if (version.majorVersion() == 2) {
+            status = HttpStatus.BAD_REQUEST;
+        }
+
+        String error = status.reasonPhrase() + ", Unsupported WebSocket version.";
+        this.warnDropReason(context, "server-rcv", error);
+        return this.handshakeFailure(status, error, headers, null, false);
+    }
+
     private boolean isHttp2HeaderOnlyHandshakeBoundary(HttpObject msg, HttpMessageParts requestParts) {
         if (!(msg instanceof LastHttpHeaders) || requestParts == null || requestParts.protocolVersion() == null) {
             return false;
@@ -369,22 +390,19 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         if (requestParts.body() != null && requestParts.body().readableBytes() > 0) {
             return false;
         }
-        if (InternalUtils.isStandardHttp2WebSocketRequest(requestParts)) {
-            return true;
-        }
+        return InternalUtils.isStandardHttp2WebSocketRequest(requestParts) || isWebSocketUpgrade(requestParts);
+    }
+
+    private boolean isWebSocketUpgrade(HttpMessageParts requestParts) {
         String upgrade = requestParts.header(HttpHeaderNames.UPGRADE);
         String connection = requestParts.header(HttpHeaderNames.CONNECTION);
         return StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, upgrade) && containsHeaderValueIgnoreCase(connection, HttpHeaderValues.UPGRADE);
     }
 
-    private String verifyPayload(ServerHandshakeState state, HttpMessageParts request, WebSocketVersion version, boolean standardHttp2) {
-        if (request == null || version == null) {
+    private String verifyPayload(HttpMessageParts request, WebSocketVersion version) {
+        if (version == null) {
             return null;
         }
-
-        state.httpVersion = request.protocolVersion();
-        state.streamId = request.streamId();
-        state.standardHttp2 = standardHttp2;
 
         ByteBuf body = request.body();
         int bodyLength = body != null ? body.readableBytes() : 0;
@@ -398,10 +416,11 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         if (bodyLength != 8) {
             return "legacy websocket handshake body must be exactly 8 bytes";
         }
+
         return null;
     }
 
-    private boolean tryHandshake(ServerHandshakeState state, HttpMessageParts request, WebSocketVersion version, boolean standardHttp2) {
+    private boolean tryHandshake(ServerHandshakeState state, HttpMessageParts request, WebSocketVersion version) {
         if (version == null) {
             return false;
         }
@@ -411,7 +430,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         String requestKey2 = null;
         byte[] requestKey3 = null;
         if (version.isRfc6455Framing()) {
-            if (!standardHttp2) {
+            if (!state.standardHttp2) {
                 requestKey = normalizeHeaderValue(request.header(HttpHeaderNames.SEC_WEBSOCKET_KEY));
                 if (requestKey == null) {
                     return false;
@@ -433,10 +452,8 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             body.getBytes(0, requestKey3, 0, 8);
         }
 
-        state.httpVersion = request.protocolVersion();
         state.method = request.method();
-        state.streamId = request.streamId();
-        state.standardHttp2 = standardHttp2;
+        state.scheme = request.scheme();
         state.version = version;
         state.path = request.uri();
         state.host = request.header(HttpHeaderNames.HOST);
@@ -449,21 +466,19 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         state.key3 = requestKey3;
 
         if (!this.skipHandshakeRequestSnapshot) {
-            WebSocketHandshakeRequest handshakeRequest = WebSocketHandshakeRequest.fromOwnedHeaders(state.version, state.path, state.protocols, state.extensions, request.headersView());
+            WebSocketHandshakeRequest handshakeRequest = WebSocketHandshakeRequest.fromOwnedHeaders(state.version, state.path, state.protocols, state.extensions, request.headersView(), request.protocolVersion(), request.scheme());
             handshakeRequest.streamId(state.streamId);
             state.handshakeRequest = handshakeRequest;
         }
         return true;
     }
 
-    //
-    // authorization
     private final class AuthorizationCallback implements WebSocketHandshakeCallback {
-        private final ProtoContext         context;
-        private final ServerHandshakeState state;
-        private final long                 attemptId;
-        private final AtomicBoolean        completed;
-        private volatile boolean           inAuthorize;
+        private final    ProtoContext         context;
+        private final    ServerHandshakeState state;
+        private final    long                 attemptId;
+        private final    AtomicBoolean        completed;
+        private volatile boolean              inAuthorize;
 
         private AuthorizationCallback(ProtoContext context, ServerHandshakeState state, long attemptId) {
             this.context = context;
@@ -490,7 +505,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
         @Override
         public void reject() {
-            this.reject(HttpStatus.METHOD_NOT_ALLOWED.code(), HttpStatus.METHOD_NOT_ALLOWED.reasonPhrase(), DefaultLastHttpHeaders.EMPTY, null);
+            this.reject(HttpStatus.FORBIDDEN);
         }
 
         @Override
@@ -529,6 +544,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             if (code < 400) {
                 throw new IllegalArgumentException("reject status code must be greater than or equal to 400.");
             }
+            HttpHeaderUtils.validateAllowHeader(headers, code);
 
             if (StringUtils.isBlank(reasonPhrase)) {
                 reasonPhrase = "Unknown";
@@ -587,7 +603,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             int versionCode = state.version != null ? state.version.code() : 13;
             List<WebSocketExtensionResult> extensionResults = InternalUtils.parseExtensions(negotiatedExtensions);
             List<WebSocketExtensionRuntime> runtimeExtensions = extensionResults.isEmpty() ? Collections.emptyList() : InternalUtils.resolveRuntimeExtensions(extensionResults, this.settings);
-            WebSocketContextImpl socketContext = new WebSocketContextImpl(true, negotiatedProtocol, versionCode, state.path, state.host, state.origin, extensionResults, runtimeExtensions);
+            WebSocketContextImpl socketContext = new WebSocketContextImpl(true, negotiatedProtocol, versionCode, state.path, state.host, state.origin, extensionResults, runtimeExtensions, state.method, state.httpVersion, state.scheme);
 
             this.finishWebSocketUpgrade(context, socketContext, state.streamId);
             state.ready = true;
@@ -608,10 +624,10 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
     private void finishHandshake(ProtoContext context, ServerHandshakeState state, HttpHeaders acceptHeaders) {
         HttpStatus successStatus = state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
-        DefaultHttpResponse responseLine = new DefaultHttpResponse(responseVersion(state), successStatus);
+        DefaultHttpResponse responseLine = HttpObjectUtils.newResponse(responseVersion(state), successStatus);
         responseLine.streamId(state.streamId);
 
-        DefaultLastHttpHeaders headers = new DefaultLastHttpHeaders();
+        DefaultLastHttpHeaders headers = HttpObjectUtils.newLastHeaders();
         headers.streamId(state.streamId);
 
         HttpObject lastContent = null;
@@ -620,7 +636,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             headers.setHeader(HttpHeaderNames.UPGRADE, HttpHeaderValues.WEBSOCKET);
             headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
             headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_ACCEPT, computeAcceptKey(state.key));
-            lastContent = new DefaultLastHttpContent(ByteBuf.EMPTY).streamId(state.streamId);
+            lastContent = HttpObjectUtils.newLastContent().streamId(state.streamId);
         } else {
             headers.setHeader(HttpHeaderNames.UPGRADE, "WebSocket");
             headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
@@ -635,14 +651,23 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             ByteBuf body = ByteBufAllocator.DEFAULT.buffer(challengeResponse.length, Integer.MAX_VALUE);
             body.writeBytes(challengeResponse, 0, challengeResponse.length);
             body.markWriter();
-            lastContent = new DefaultLastHttpContent(body).streamId(state.streamId);
+            lastContent = HttpObjectUtils.newLastContent(body).streamId(state.streamId);
         }
 
-        if (acceptHeaders != null) {
-            headers.appendHeaders(acceptHeaders);
+        try {
+            if (acceptHeaders != null) {
+                headers.appendHeaders(acceptHeaders);
+            }
+            validateNegotiatedHeaders(state, headers);
+        } catch (Throwable e) {
+            // The success response still belongs to this handler until sendEncoded takes it.
+            responseLine.release();
+            headers.release();
+            if (lastContent != null) {
+                lastContent.release();
+            }
+            throw e;
         }
-
-        validateNegotiatedHeaders(state, headers);
 
         if (lastContent != null) {
             context.sendEncoded(new Object[] { responseLine, headers, lastContent });
@@ -657,6 +682,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         if (selectedProtocols.size() > 1) {
             throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket handshake failed: server selected more than one websocket sub-protocol.");
         }
+
         if (!selectedProtocols.isEmpty()) {
             List<String> requestedProtocols = parseHeaderValues(state.protocols);
             if (requestedProtocols.isEmpty() || !requestedProtocols.contains(selectedProtocols.get(0))) {
@@ -717,14 +743,14 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
     private void rejectHandshake(ProtoContext context, ServerHandshakeState state, int code, String reasonPhrase, HttpHeaders headers, byte[] bodyBytes, boolean closeAfterSend) {
         ByteBuf body = ByteBuf.EMPTY;
-        if (bodyBytes != null && bodyBytes.length > 0) {
+        if (ArrayUtils.isNotEmpty(bodyBytes)) {
             body = ByteBufAllocator.DEFAULT.buffer(bodyBytes.length, Integer.MAX_VALUE);
             body.writeBytes(bodyBytes, 0, bodyBytes.length);
             body.markWriter();
         }
 
-        DefaultHttpResponse responseLine = new DefaultHttpResponse(responseVersion(state), HttpStatus.valueOf(code, reasonPhrase == null ? "" : reasonPhrase));
-        DefaultLastHttpHeaders responseHeaders = new DefaultLastHttpHeaders(headers);
+        DefaultHttpResponse responseLine = HttpObjectUtils.newResponse(responseVersion(state), HttpStatus.valueOf(code, StringUtils.defaultString(reasonPhrase)));
+        DefaultLastHttpHeaders responseHeaders = HttpObjectUtils.newLastHeaders(headers);
         responseLine.streamId(state.streamId);
         responseHeaders.streamId(state.streamId);
         responseHeaders.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.readableBytes()));
@@ -732,21 +758,20 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         context.sendData(responseLine);
         context.sendData(responseHeaders);
         if (closeAfterSend) {
-            InternalUtils.executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, context.sendData(new DefaultLastHttpContent(body).streamId(state.streamId)));
+            InternalUtils.executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, context.sendData(HttpObjectUtils.newLastContent(body).streamId(state.streamId)));
         } else {
-            context.sendData(new DefaultLastHttpContent(body).streamId(state.streamId));
+            context.sendData(HttpObjectUtils.newLastContent(body).streamId(state.streamId));
         }
     }
 
-    //
-    // tools
     private ServerHandshakeState state(ProtoContext context) {
         ServerHandshakeState state = context.context(ServerHandshakeState.class);
         return state != null ? state : state(context, null);
     }
 
     private ServerHandshakeState state(ProtoContext context, HttpObject msg) {
-        if (!useStateStore(context, msg)) {
+        PartitionKey key = InternalUtils.handshakePartition(context, msg);
+        if (PartitionKey.defaultKey().equals(key)) {
             ServerHandshakeState localState = context.context(ServerHandshakeState.class);
             if (localState == null) {
                 localState = new ServerHandshakeState();
@@ -757,7 +782,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
         ServerHandshakeStateStore store = stateStore(context);
 
-        PartitionKey key = partitionKey(context, msg);
         ServerHandshakeState state = store.states.get(key);
         if (state == null) {
             ServerHandshakeState newState = new ServerHandshakeState();
@@ -782,39 +806,6 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         return store;
     }
 
-    private static PartitionKey partitionKey(ProtoContext context, HttpObject msg) {
-        if (msg != null && msg.streamId() > 0 && isHttp2StreamMessage(context, msg)) {
-            return PartitionKey.newKey(msg.streamId());
-        }
-        PartitionKey key = PartitionKey.findKey(context);
-        if (key != null && !PartitionKey.defaultKey().equals(key)) {
-            return key;
-        }
-        return key != null ? key : PartitionKey.defaultKey();
-    }
-
-    private static boolean isHttp2StreamMessage(ProtoContext context, HttpObject msg) {
-        if (InternalUtils.resolveHttpScope(context) == HttpScope.STREAM) {
-            return true;
-        }
-        if (msg instanceof HttpRequest) {
-            return ((HttpRequest) msg).protocolVersion().majorVersion() == 2;
-        }
-        if (msg instanceof HttpResponse) {
-            return ((HttpResponse) msg).protocolVersion().majorVersion() == 2;
-        }
-        HttpVersion version = context.context(HttpVersion.class);
-        return version != null && version.majorVersion() == 2;
-    }
-
-    private static boolean useStateStore(ProtoContext context, HttpObject msg) {
-        if (msg != null && msg.streamId() > 0 && isHttp2StreamMessage(context, msg)) {
-            return true;
-        }
-        PartitionKey key = PartitionKey.findKey(context);
-        return key != null && !PartitionKey.defaultKey().equals(key);
-    }
-
     private HttpVersion responseVersion(ServerHandshakeState state) {
         return state.httpVersion != null ? state.httpVersion : HttpVersion.HTTP_1_1;
     }
@@ -832,6 +823,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     private void discardHandshakeSnapshot(ServerHandshakeState state) {
         state.httpVersion = null;
         state.method = null;
+        state.scheme = null;
         state.streamId = 0;
         state.standardHttp2 = false;
         state.version = null;
@@ -840,6 +832,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         state.origin = null;
         state.protocols = null;
         state.extensions = null;
+
         state.key = null;
         state.key1 = null;
         state.key2 = null;

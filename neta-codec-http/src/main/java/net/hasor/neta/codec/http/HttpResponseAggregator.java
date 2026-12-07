@@ -29,11 +29,19 @@ public class HttpResponseAggregator extends AbstractHttpAggregator<HttpResponse>
     }
 
     @Override
-    protected HttpObject newFullMessage(ProtoContext context, HttpResponse message, DefaultHttpHeaders headers, ByteBuf content) {
+    protected boolean isContentExpected(HttpResponse message) {
+        if (message instanceof DefaultHttpResponse response) {
+            return !response.isBodyForbidden();
+        }
+        return !message.status().forbidsResponseBody(null);
+    }
+
+    @Override
+    protected HttpObject newFullMessage(ProtoContext context, HttpResponse message, DefaultHttpHeaders headers, DefaultTrailerHttpHeaders trailers, ByteBuf content) {
         if (context.getConfig().isPrintLog()) {
             logger.info(this.logPrefix() + " channel=" + context.getChannel().getChannelId() + " response status=" + message.status().code() + " streamId=" + message.streamId() + " contentLength=" + content.readableBytes());
         }
-        return new DefaultFullHttpResponse(message, headers, content);
+        return new DefaultFullHttpResponse(message, headers, trailers, content);
     }
 
     @Override

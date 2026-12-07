@@ -10,6 +10,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Client-side HTTP/1.x duplex codec that combines response decoding and request encoding.
  * <p>
@@ -62,7 +63,12 @@ public class HttpClientDuplex implements ProtoDuplex<ByteBuf, HttpObject, HttpOb
      * Creates a client codec with the default decoding limits.
      */
     public HttpClientDuplex() {
-        this.decoder = new HttpResponseDecoder();
+        this(true);
+    }
+
+    /** Allows single-exchange callers that own request upload and final closure to close output themselves. */
+    public HttpClientDuplex(boolean closeOutputAfterResponse) {
+        this.decoder = new HttpResponseDecoder(closeOutputAfterResponse);
         this.encoder = new HttpRequestEncoder();
     }
 
@@ -82,7 +88,6 @@ public class HttpClientDuplex implements ProtoDuplex<ByteBuf, HttpObject, HttpOb
      */
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
-        HttpContext.getOrCreate(context);
         decoder.onInit(name, rcvSize, context);
         encoder.onInit(name, sndSize, context);
     }

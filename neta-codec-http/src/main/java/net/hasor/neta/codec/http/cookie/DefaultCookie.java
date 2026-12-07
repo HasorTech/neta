@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.cookie;
+import net.hasor.cobble.StringUtils;
+
 /**
  * Default implementation of {@link Cookie}.
  * <p>This implementation stores {@link String} values directly and does not keep a lazily resolved
@@ -24,16 +26,16 @@ package net.hasor.neta.codec.http.cookie;
  */
 public class DefaultCookie implements Cookie {
     /** Sentinel value indicating that {@code Max-Age} is not set. */
-    public static final long UNDEFINED_MAX_AGE = Long.MIN_VALUE;
-    private final String     name;
-    private String           value;
-    private String           domain;
-    private String           path;
-    private long             maxAge            = UNDEFINED_MAX_AGE;
-    private String           expires;
-    private boolean          secure;
-    private boolean          httpOnly;
-    private String           sameSite;
+    public static final long    UNDEFINED_MAX_AGE = Long.MIN_VALUE;
+    private final       String  name;
+    private             String  value;
+    private             String  domain;
+    private             String  path;
+    private             long    maxAge            = UNDEFINED_MAX_AGE;
+    private             String  expires;
+    private             boolean secure;
+    private             boolean httpOnly;
+    private             String  sameSite;
 
     /**
      * Creates a new cookie with the given name and value.
@@ -42,12 +44,13 @@ public class DefaultCookie implements Cookie {
      * @throws IllegalArgumentException if the name is {@code null}, empty, or the value is {@code null}
      */
     public DefaultCookie(CharSequence name, CharSequence value) {
-        if (name == null || name.length() == 0) {
+        if (StringUtils.isEmpty(name)) {
             throw new IllegalArgumentException("cookie name must not be null or empty");
         }
         if (value == null) {
             throw new IllegalArgumentException("cookie value must not be null");
         }
+
         this.name = name.toString();
         this.value = value.toString();
     }
@@ -178,6 +181,7 @@ public class DefaultCookie implements Cookie {
         if (value == null) {
             throw new IllegalArgumentException("cookie value must not be null");
         }
+
         this.value = value;
         return this;
     }
@@ -264,11 +268,11 @@ public class DefaultCookie implements Cookie {
         if (this == o) {
             return true;
         }
-        if (!(o instanceof Cookie)) {
+        if (!(o instanceof Cookie that)) {
             return false;
         }
-        Cookie that = (Cookie) o;
-        return this.name().equals(that.name()) && this.value().equals(that.value());
+
+        return StringUtils.equals(this.name(), that.name()) && StringUtils.equals(this.value(), that.value());
     }
 
     /**

@@ -7,16 +7,16 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import java.util.*;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.ObjectUtils;
 import net.hasor.cobble.StringUtils;
+
 /**
  * Structured representation of one websocket extension negotiation entry.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-04-07
  */
-public final class WebSocketExtensionResult {
-    private final String              name;
-    private final Map<String, String> parameters;
-
+public record WebSocketExtensionResult(String name, Map<String, String> parameters) {
     /**
      * Create a negotiation result with only an extension name.
      * @param name extension name
@@ -36,27 +36,11 @@ public final class WebSocketExtensionResult {
         }
 
         this.name = name.trim();
-        if (parameters == null || parameters.isEmpty()) {
+        if (CollectionUtils.isEmpty(parameters)) {
             this.parameters = Collections.emptyMap();
         } else {
             this.parameters = Collections.unmodifiableMap(new LinkedHashMap<>(parameters));
         }
-    }
-
-    /**
-     * Return the negotiated extension name.
-     * @return extension name
-     */
-    public String name() {
-        return this.name;
-    }
-
-    /**
-     * Return the negotiated extension parameters.
-     * @return extension parameters
-     */
-    public Map<String, String> parameters() {
-        return this.parameters;
     }
 
     /**
@@ -119,6 +103,7 @@ public final class WebSocketExtensionResult {
 
         String[] entries = headerValue.split(",");
         List<WebSocketExtensionResult> results = new ArrayList<>(entries.length);
+
         for (String entry : entries) {
             WebSocketExtensionResult result = parseEntry(entry);
             if (result != null) {
@@ -180,21 +165,11 @@ public final class WebSocketExtensionResult {
             return true;
         }
 
-        if (!(obj instanceof WebSocketExtensionResult)) {
+        if (!(obj instanceof WebSocketExtensionResult that)) {
             return false;
         }
 
-        WebSocketExtensionResult that = (WebSocketExtensionResult) obj;
-        return Objects.equals(this.name, that.name) && Objects.equals(this.parameters, that.parameters);
-    }
-
-    /**
-     * Return the hash code for this extension result.
-     * @return hash code
-     */
-    @Override
-    public int hashCode() {
-        return Objects.hash(this.name, this.parameters);
+        return StringUtils.equals(this.name, that.name) && ObjectUtils.equals(this.parameters, that.parameters);
     }
 
     /**
@@ -204,5 +179,23 @@ public final class WebSocketExtensionResult {
     @Override
     public String toString() {
         return this.asHeaderValue();
+    }
+
+    /**
+     * Return the negotiated extension name.
+     * @return extension name
+     */
+    @Override
+    public String name() {
+        return this.name;
+    }
+
+    /**
+     * Return the negotiated extension parameters.
+     * @return extension parameters
+     */
+    @Override
+    public Map<String, String> parameters() {
+        return this.parameters;
     }
 }

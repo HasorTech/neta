@@ -3,94 +3,165 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.codec.http;
-import java.lang.reflect.Field;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import com.sun.management.ThreadMXBean;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class CompactHeaderStorageTest extends AbstractHttpTest {
-    private static Object field(Object object, String name) throws Exception {
-        Field field = object.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(object);
+    @Test
+    public void emptyHeadersDoNotAcquireMetadata() {
+        DefaultHttpHeaders[] empty = new DefaultHttpHeaders[1536];
+        emptyHeaders(new DefaultHttpHeaders[3]);
+        ThreadMXBean allocations = allocationMeter();
+        long before = allocations == null ? 0 : allocations.getCurrentThreadAllocatedBytes();
+        emptyHeaders(empty);
+        if (allocations != null) {
+            long bytes = allocations.getCurrentThreadAllocatedBytes() - before;
+            assertTrue(bytes <= 128L * empty.length, "empty headers allocated backing metadata: " + bytes);
+        }
+        for (DefaultHttpHeaders headers : empty) {
+            try {
+                assertEquals(0, headers.headerSize());
+                headers.release();
+                assertEquals(0, headers.headerSize());
+                headers.addHeader("Name", "value");
+                assertEquals("value", headers.getString("name"));
+            } finally {
+                headers.release();
+                assertEquals(0, headers.headerSize());
+            }
+        }
     }
 
-    private static Object storage(DefaultHttpHeaders headers) throws Exception {
-        return field(headers.headerEntries(), "storage");
+    private static void emptyHeaders(DefaultHttpHeaders[] headers) {
+        for (int i = 0; i < headers.length; i += 3) {
+            headers[i] = new DefaultHttpHeaders();
+            headers[i + 1] = new DefaultLastHttpHeaders();
+            headers[i + 2] = new DefaultTrailerHttpHeaders();
+        }
+    }
+
+    private static ThreadMXBean allocationMeter() {
+        return ManagementFactory.getThreadMXBean() instanceof ThreadMXBean runtime && runtime.isThreadAllocatedMemoryEnabled() ? runtime : null;
     }
 
     @Test
-    public void emptyHeadersDoNotAcquireMetadata() throws Exception {
-        for (DefaultHttpHeaders headers : new DefaultHttpHeaders[] { new DefaultHttpHeaders(), new DefaultLastHttpHeaders(), new DefaultTrailerHttpHeaders() }) {
-            assertNull(storage(headers));
+    public void fieldSizeMatchesWireAfterReuseAndCaseInsensitiveRemoval() {
+        HeaderEntryStore headersStore = new HeaderEntryStore(8);
+        DefaultHttpHeaders headers = new DefaultHttpHeaders(headersStore);
+        try {
+            headers.addHeader("Previous", "different length");
+            headers.clearHeader();
+            headers.addHeader("X-Id", "one").addHeader("Keep", "two");
+            assertHeaderWire(headers, "X-Id: one\r\nKeep: two\r\n");
+
+            DefaultHttpHeaderEntry exposed = headersStore.get(0).retain();
+            try {
+                headers.removeHeader("X-iD");
+                assertEquals("one", exposed.getValue());
+                assertHeaderWire(headers, "Keep: two\r\n");
+            } finally {
+                exposed.release();
+            }
+
+            StringBuilder value = new StringBuilder("before");
+            headers.addHeader("Mutable", value);
+            value.append("-after");
+            assertHeaderWire(headers, "Keep: two\r\nMutable: before-after\r\n");
+        } finally {
             headers.release();
-            assertNull(storage(headers));
-            headers.addHeader("Name", "value");
-            assertNotNull(storage(headers));
-            headers.release();
-            assertNull(storage(headers));
+        }
+    }
+
+    private static void assertHeaderWire(DefaultHttpHeaders headers, String expected) {
+        int size = Http1Writer.headersSize(headers);
+        assertEquals(expected.length(), size);
+
+        ByteBuf wire = ByteBuf.wrap(new byte[size], true);
+        try {
+            Http1Writer.headers(wire, headers, null);
+            wire.markWriter();
+            assertEquals(expected, wire.getString(0, wire.readableBytes(), StandardCharsets.ISO_8859_1));
+        } finally {
+            wire.release();
         }
     }
 
     @Test
-    public void mutationOnlyMaterializesMatchingRowsAndRetainedEntriesSurvive() throws Exception {
-        ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
-        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+    public void mutationOnlyMaterializesMatchingRowsAndRetainedEntriesSurvive() {
+        byte[] bytes = "Name:42".getBytes(StandardCharsets.US_ASCII);
+        ByteBuf source = ByteBuf.wrap(bytes);
+        HeaderEntryStore headersStore = new HeaderEntryStore(8);
+        DefaultHttpHeaders headers = new DefaultHttpHeaders(headersStore);
         DefaultHttpHeaderEntry retained = null;
+
         try {
             for (int i = 0; i < 4; i++)
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
-            int[] ranges = (int[]) field(storage(headers), "ranges");
             headers.setHeader("Other", "value");
             headers.removeHeader("missing");
-            for (int i = 0; i < 4; i++)
-                assertEquals(4, ranges[i * 4 + 1]);
-            retained = headers.findFirstEntry("NAME").retain();
-            headers.setHeader("Name", "changed");
+            bytes[0] = 'G';
+            assertEquals(List.of("42", "42", "42", "42"), headers.getValues("game"));
+            assertNull(headers.getString("name"));
+            retained = headersStore.get(0).retain();
+            headers.setHeader("Game", "changed");
+
             assertEquals(2, headers.headerSize());
-            assertEquals("changed", headers.getString("name"));
+            assertEquals("changed", headers.getString("game"));
             assertEquals(1, retained.refCnt());
             assertEquals("42", retained.getValue());
-            assertEquals("Name", retained.getName());
+            assertEquals("Game", retained.getName());
             assertEquals(1, source.refCnt());
         } finally {
             headers.release();
-            if (retained != null)
+            if (retained != null) {
                 retained.release();
+            }
             assertEquals(1, source.refCnt());
+
             source.release();
         }
     }
 
     @Test
-    public void capacityBoundariesReuseArraysWithoutKeepingPayloads() throws Exception {
+    public void capacityBoundariesReuseArraysWithoutKeepingPayloads() {
+        ThreadMXBean allocations = allocationMeter();
         for (int count : new int[] { 4, 64, 65, 129 }) {
             ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
             DefaultHttpHeaders headers = new DefaultHttpHeaders();
             try {
-                for (int i = 0; i < count; i++)
-                    headers.addDecodedHeader(source, 0, 4, 5, 2);
-                Object first = storage(headers);
-                Object[] data = (Object[]) field(first, "data");
-                headers.release();
+                for (int i = 0; i < 4; i++) {
+                    fillAndRelease(headers, source, count);
+                }
+                long before = allocations == null ? 0 : allocations.getCurrentThreadAllocatedBytes();
+                for (int i = 0; i < 128; i++) {
+                    fillAndRelease(headers, source, count);
+                }
+                if (allocations != null) {
+                    long bytes = allocations.getCurrentThreadAllocatedBytes() - before;
+                    assertTrue(bytes < 8 * 1024, "recycled capacity for " + count + " rows allocated " + bytes + " bytes");
+                }
                 assertEquals(1, source.refCnt());
-                for (Object item : data)
-                    assertNull(item);
-                for (int i = 0; i < count; i++)
-                    headers.addDecodedHeader(source, 0, 4, 5, 2);
-                assertSame(first, storage(headers));
-                assertSame(data, field(storage(headers), "data"));
-                assertEquals(count, headers.headerSize());
+                assertEquals(0, headers.headerSize());
             } finally {
                 headers.release();
-                assertEquals(1, source.refCnt());
                 source.release();
             }
         }
+    }
+
+    private static void fillAndRelease(DefaultHttpHeaders headers, ByteBuf source, int count) {
+        for (int i = 0; i < count; i++) {
+            headers.addDecodedHeader(source, 0, 4, 5, 2);
+        }
+        assertEquals(count, headers.headerSize());
+        headers.release();
     }
 
     @Test
@@ -100,19 +171,23 @@ public class CompactHeaderStorageTest extends AbstractHttpTest {
         DefaultHttpHeaders original = new DefaultHttpHeaders();
         DefaultHttpHeaders target = new DefaultHttpHeaders();
         DefaultHttpHeaders copy = new DefaultHttpHeaders();
+
         try {
             for (int i = 0; i < 129; i++)
                 original.addDecodedHeader(source, 0, 4, 5, 2);
             target.addHeader("Other", "before");
-            target.transferHeaders(original);
+            target.appendOrTransferHeaders(original);
             original.release();
             assertEquals(2, source.refCnt());
             bytes[0] = 'G';
+
             assertNull(target.getString("Name"));
             assertEquals("42", target.getString("Game"));
             copy.appendHeaders(target);
             assertEquals(1, source.refCnt());
+
             target.release();
+
             assertEquals(129, copy.getValues("game").size());
             assertEquals("before", copy.getString("other"));
         } finally {
@@ -120,6 +195,7 @@ public class CompactHeaderStorageTest extends AbstractHttpTest {
             target.release();
             copy.release();
             assertEquals(1, source.refCnt());
+
             source.release();
         }
     }
@@ -129,13 +205,14 @@ public class CompactHeaderStorageTest extends AbstractHttpTest {
         for (boolean request : new boolean[] { true, false }) {
             autoCloseNeta(neta -> {
                 VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                    if (request)
+                    if (request) {
                         ctx.addLastDecoder("decoder", new HttpRequestDecoder());
-                    else
+                    } else {
                         ctx.addLastDecoder("decoder", new HttpResponseDecoder());
+                    }
                 }, request ? VrtSoConfig.asServer() : VrtSoConfig.asClient());
                 for (boolean nonempty : new boolean[] { false, true }) {
-                    String wire = (request ? "POST / HTTP/1.1\r\n" : "HTTP/1.1 200 OK\r\n") + "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n" + (nonempty ? "X-End: yes\r\n" : "") + "\r\n";
+                    String wire = (request ? "POST / HTTP/1.1\r\nHost: example.test\r\n" : "HTTP/1.1 200 OK\r\n") + "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n" + (nonempty ? "X-End: yes\r\n" : "") + "\r\n";
                     for (int split = 0; split <= wire.length(); split++) {
                         List<HttpObject> out = new ArrayList<>();
                         try {
@@ -143,14 +220,17 @@ public class CompactHeaderStorageTest extends AbstractHttpTest {
                             out.addAll(receiveAndIntBound(pipe, ascii(wire.substring(split))));
                             assertTrue(pipe.channelInboundErrors().isEmpty());
                             int ends = 0, trailers = 0;
+
                             for (HttpObject item : out) {
-                                if (item instanceof LastHttpContent)
+                                if (item instanceof LastHttpContent) {
                                     ends++;
+                                }
                                 if (item instanceof TrailerHttpHeaders headers) {
                                     trailers++;
                                     assertEquals("yes", headers.getString("X-End"));
                                 }
                             }
+
                             assertEquals(1, ends);
                             assertEquals(nonempty ? 1 : 0, trailers);
                         } finally {

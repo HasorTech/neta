@@ -9,6 +9,7 @@ package net.hasor.neta.codec.http.cookie;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Decodes a single HTTP response-side {@code Set-Cookie} header value into a
  * {@link DefaultCookie} instance.
@@ -57,7 +58,6 @@ public final class ServerCookieDecoder {
         int firstSemi = CookieUtils.indexOf(buf, 0, length, (byte) ';');
         int firstEnd = firstSemi < 0 ? length : firstSemi;
 
-        // Find '='.
         int eqIdx = CookieUtils.indexOf(buf, 0, firstEnd, (byte) '=');
         if (eqIdx <= 0) {
             throw new IllegalArgumentException("Invalid Set-Cookie header: missing '=' in name=value pair: " + buf.getString(0, firstEnd, StandardCharsets.US_ASCII));
@@ -95,11 +95,13 @@ public final class ServerCookieDecoder {
 
         // Parse attributes.
         int pos = firstSemi < 0 ? length : firstSemi + 1;
+
         while (pos < length) {
             int nextSemi = CookieUtils.indexOf(buf, pos, length, (byte) ';');
             int end = nextSemi < 0 ? length : nextSemi;
 
             int start = pos;
+
             while (start < end && buf.getByte(start) <= ' ') {
                 start++;
             }
@@ -120,6 +122,7 @@ public final class ServerCookieDecoder {
                 } else {
                     int keyLen = attrEq - start;
                     int aValStart = attrEq + 1;
+
                     while (aValStart < attrEnd && buf.getByte(aValStart) <= ' ') {
                         aValStart++;
                     }
@@ -129,25 +132,7 @@ public final class ServerCookieDecoder {
                     } else if (keyLen == 4 && CookieUtils.equalsIgnoreCase(buf, start, PATH)) {
                         cookie.setPath(buf.getString(aValStart, attrEnd - aValStart, StandardCharsets.US_ASCII));
                     } else if (keyLen == 7 && CookieUtils.equalsIgnoreCase(buf, start, MAX_AGE)) {
-                        long maxAge = 0;
-                        boolean negative = false;
-                        int mi = aValStart;
-                        if (mi < attrEnd && buf.getByte(mi) == '-') {
-                            negative = true;
-                            mi++;
-                        }
-                        boolean valid = false;
-                        for (; mi < attrEnd; mi++) {
-                            byte mc = buf.getByte(mi);
-                            if (mc < '0' || mc > '9') {
-                                break;
-                            }
-                            maxAge = maxAge * 10 + (mc - '0');
-                            valid = true;
-                        }
-                        if (valid) {
-                            cookie.setMaxAge(negative ? -maxAge : maxAge);
-                        }
+                        readMaxAge(cookie, buf, null, aValStart, attrEnd);
                     } else if (keyLen == 7 && CookieUtils.equalsIgnoreCase(buf, start, EXPIRES)) {
                         cookie.setExpires(buf.getString(aValStart, attrEnd - aValStart, StandardCharsets.US_ASCII));
                     } else if (keyLen == 8 && CookieUtils.equalsIgnoreCase(buf, start, SAMESITE)) {
@@ -199,6 +184,7 @@ public final class ServerCookieDecoder {
 
         // Trim leading and trailing whitespace around the value.
         int valStart = eqIdx + 1;
+
         while (valStart < firstEnd && setCookieHeader.charAt(valStart) <= ' ') {
             valStart++;
         }
@@ -217,12 +203,14 @@ public final class ServerCookieDecoder {
 
         // Parse attributes iteratively with indexOf to avoid split() and array allocations.
         int pos = firstSemi < 0 ? length : firstSemi + 1;
+
         while (pos < length) {
             int nextSemi = setCookieHeader.indexOf(';', pos);
             int end = nextSemi < 0 ? length : nextSemi;
 
             // Trim surrounding whitespace of the attribute.
             int start = pos;
+
             while (start < end && setCookieHeader.charAt(start) <= ' ') {
                 start++;
             }
@@ -234,7 +222,7 @@ public final class ServerCookieDecoder {
             if (start < attrEnd) {
                 int attrEq = setCookieHeader.indexOf('=', start);
                 if (attrEq < 0 || attrEq >= attrEnd) {
-                    // Flag attribute with no value, using regionMatches for case-insensitive comparison.
+                    // Secure and HttpOnly are flag attributes.
                     int attrLen = attrEnd - start;
                     if (attrLen == 6 && setCookieHeader.regionMatches(true, start, "secure", 0, 6)) {
                         cookie.setSecure(true);
@@ -242,10 +230,10 @@ public final class ServerCookieDecoder {
                         cookie.setHttpOnly(true);
                     }
                 } else {
-                    // key=value attribute, using regionMatches instead of toLowerCase().startsWith().
                     int keyLen = attrEq - start;
                     // Trim value boundaries and delay substring creation until a matching branch is chosen.
                     int aValStart = attrEq + 1;
+
                     while (aValStart < attrEnd && setCookieHeader.charAt(aValStart) <= ' ') {
                         aValStart++;
                     }
@@ -255,26 +243,7 @@ public final class ServerCookieDecoder {
                     } else if (keyLen == 4 && setCookieHeader.regionMatches(true, start, "path", 0, 4)) {
                         cookie.setPath(setCookieHeader.substring(aValStart, attrEnd));
                     } else if (keyLen == 7 && setCookieHeader.regionMatches(true, start, "max-age", 0, 7)) {
-                        // Parse the long value directly to avoid an extra substring allocation.
-                        long maxAge = 0;
-                        boolean negative = false;
-                        int mi = aValStart;
-                        if (mi < attrEnd && setCookieHeader.charAt(mi) == '-') {
-                            negative = true;
-                            mi++;
-                        }
-                        boolean valid = false;
-                        for (; mi < attrEnd; mi++) {
-                            char mc = setCookieHeader.charAt(mi);
-                            if (mc < '0' || mc > '9') {
-                                break;
-                            }
-                            maxAge = maxAge * 10 + (mc - '0');
-                            valid = true;
-                        }
-                        if (valid) {
-                            cookie.setMaxAge(negative ? -maxAge : maxAge);
-                        }
+                        readMaxAge(cookie, null, setCookieHeader, aValStart, attrEnd);
                     } else if (keyLen == 7 && setCookieHeader.regionMatches(true, start, "expires", 0, 7)) {
                         cookie.setExpires(setCookieHeader.substring(aValStart, attrEnd));
                     } else if (keyLen == 8 && setCookieHeader.regionMatches(true, start, "samesite", 0, 8)) {
@@ -288,5 +257,29 @@ public final class ServerCookieDecoder {
         }
 
         return cookie;
+    }
+
+    // Preserve a preceding Max-Age when the next attribute has no decimal digits.
+    private static void readMaxAge(DefaultCookie cookie, ByteBuf bytes, String text, int index, int end) {
+        boolean negative = index < end && (bytes != null ? bytes.getByte(index) : text.charAt(index)) == '-';
+        if (negative) {
+            index++;
+        }
+
+        int firstDigit = index;
+        long age = 0;
+
+        while (index < end) {
+            int ch = bytes != null ? bytes.getByte(index) : text.charAt(index);
+            if (ch < '0' || ch > '9') {
+                break;
+            }
+
+            age = age * 10 + (ch - '0');
+            index++;
+        }
+        if (index > firstDigit) {
+            cookie.setMaxAge(negative ? -age : age);
+        }
     }
 }

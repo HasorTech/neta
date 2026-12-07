@@ -14,6 +14,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.codec.http.websocket.extensions.DeflateFrameSupport;
 import net.hasor.neta.codec.http.websocket.extensions.PerMessageDeflateSupport;
 import net.hasor.neta.codec.http.websocket.extensions.XWebkitDeflateFrameSupport;
+
 /**
  * Unified entry point for WebSocket settings.
  * <p>
@@ -23,16 +24,16 @@ import net.hasor.neta.codec.http.websocket.extensions.XWebkitDeflateFrameSupport
  * @version : 2026-04-07
  */
 public class WebSocketSettings {
-    static final WebSocketHandshakeAuthorizer DEFAULT_HANDSHAKE_AUTHORIZER = (event, c) -> c.accept();
-    private static final WebSocketSettings     DEFAULT_V0                  = new WebSocketSettings(WebSocketVersion.V0);
-    private static final WebSocketSettings     DEFAULT_V7                  = new WebSocketSettings(WebSocketVersion.V7);
-    private static final WebSocketSettings     DEFAULT_V8                  = new WebSocketSettings(WebSocketVersion.V8);
-    private static final WebSocketSettings     DEFAULT_V13                 = new WebSocketSettings(WebSocketVersion.V13);
+    static final         WebSocketHandshakeAuthorizer DEFAULT_HANDSHAKE_AUTHORIZER = (event, c) -> c.accept();
+    private static final WebSocketSettings            DEFAULT_V0                   = new WebSocketSettings(WebSocketVersion.V0);
+    private static final WebSocketSettings            DEFAULT_V7                   = new WebSocketSettings(WebSocketVersion.V7);
+    private static final WebSocketSettings            DEFAULT_V8                   = new WebSocketSettings(WebSocketVersion.V8);
+    private static final WebSocketSettings            DEFAULT_V13                  = new WebSocketSettings(WebSocketVersion.V13);
 
-    private final WebSocketVersion         version;
-    private WebSocketAutoHandshakeConfig   handshakeAutoConfig;
-    private WebSocketHandshakeAuthorizer   handshakeAuthorizer;
-    private final List<WebSocketExtension> extensionSupports;
+    private final WebSocketVersion             version;
+    private       WebSocketAutoHandshakeConfig handshakeAutoConfig;
+    private       WebSocketHandshakeAuthorizer handshakeAuthorizer;
+    private final List<WebSocketExtension>     extensionSupports;
 
     /**
      * Create a settings object with default values.

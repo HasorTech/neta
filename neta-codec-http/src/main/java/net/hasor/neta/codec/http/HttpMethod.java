@@ -8,7 +8,10 @@
 package net.hasor.neta.codec.http;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import net.hasor.cobble.StringUtils;
+
 /**
  * Represents an HTTP request method, as defined in
  * <a href="https://tools.ietf.org/html/rfc7231#section-4">RFC 7231, Section 4</a>
@@ -64,17 +67,21 @@ public final class HttpMethod {
     /**
      * Creates an HTTP method with the given name.
      * The method name is validated as an HTTP token according to RFC 7230 §3.2.6.
-     * @param name method name, conventionally case-sensitive and usually uppercase
+     * @param name case-sensitive method name, usually uppercase
      * @throws IllegalArgumentException if the name is null, empty, or contains invalid characters
      */
     public HttpMethod(String name) {
-        if (name == null || name.trim().isEmpty()) {
+        if (StringUtils.isEmpty(name)) {
             throw new IllegalArgumentException("name must not be empty");
         }
-        name = name.trim();
+
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
-            if (Character.isISOControl(c) || Character.isWhitespace(c)) {
+            if (!(
+                    // ASCII letters and digits.
+                    c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' ||
+                            // Additional token characters.
+                            "!#$%&'*+-.^_`|~".indexOf(c) >= 0)) {
                 throw new IllegalArgumentException("invalid character in HTTP method name: 0x" + Integer.toHexString(c));
             }
         }
@@ -84,22 +91,16 @@ public final class HttpMethod {
 
     /**
      * Returns the {@link HttpMethod} for the given method name.
-     * Returns a cached constant for standard HTTP methods; otherwise creates a new instance.
+     * Returns a cached constant for an exact standard method name; otherwise creates a new instance.
      * @param name method name
      * @return matching HttpMethod
      */
     public static HttpMethod valueOf(String name) {
-        if (name == null || name.isEmpty()) {
+        if (StringUtils.isEmpty(name)) {
             throw new IllegalArgumentException("name must not be empty");
         }
-        // Fast path: direct lookup for canonical uppercase method names without extra whitespace.
+
         HttpMethod known = KNOWN_METHODS.get(name);
-        if (known != null) {
-            return known;
-        }
-        // Slow path: normalize first, then try again.
-        name = name.trim().toUpperCase();
-        known = KNOWN_METHODS.get(name);
         return known != null ? known : new HttpMethod(name);
     }
 
@@ -109,14 +110,37 @@ public final class HttpMethod {
      * @return matching HttpMethod
      */
     public static HttpMethod valueOf(CharSequence name) {
-        if (name == null || name.length() == 0) {
+        if (StringUtils.isEmpty(name)) {
             throw new IllegalArgumentException("name must not be empty");
         }
         if (name instanceof String) {
             return valueOf((String) name);
         }
+
         HttpMethod known = knownMethod(name);
-        return known != null ? known : new HttpMethod(name.toString().trim().toUpperCase());
+        return known != null ? known : new HttpMethod(name.toString());
+    }
+
+    /** Checks the syntax of the outgoing Allow field, including separately supplied lines. */
+    public static boolean isValidAllowField(List<String> values) {
+        for (String value : values) {
+            if (value == null) {
+                return false;
+            }
+            String line = StringUtils.strip(value, " \t");
+            if (StringUtils.isEmpty(line)) {
+                return values.size() == 1;
+            }
+
+            for (String item : StringUtils.splitPreserveAllTokens(line, ',')) {
+                try {
+                    HttpMethod.valueOf(StringUtils.strip(item, " \t"));
+                } catch (IllegalArgumentException failure) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static HttpMethod knownMethod(CharSequence name) {
@@ -147,6 +171,7 @@ public final class HttpMethod {
         if (matches(name, CONNECT.name)) {
             return CONNECT;
         }
+
         return null;
     }
 
@@ -154,19 +179,13 @@ public final class HttpMethod {
         if (left.length() != right.length()) {
             return false;
         }
+
         for (int i = 0; i < right.length(); i++) {
-            char c1 = left.charAt(i);
-            char c2 = right.charAt(i);
-            if (c1 == c2) {
-                continue;
-            }
-            if (c1 >= 'a' && c1 <= 'z') {
-                c1 = (char) (c1 - 32);
-            }
-            if (c1 != c2) {
+            if (left.charAt(i) != right.charAt(i)) {
                 return false;
             }
         }
+
         return true;
     }
 
@@ -204,6 +223,7 @@ public final class HttpMethod {
         if (!(o instanceof HttpMethod)) {
             return false;
         }
-        return name.equals(((HttpMethod) o).name);
+
+        return StringUtils.equals(name, ((HttpMethod) o).name);
     }
 }

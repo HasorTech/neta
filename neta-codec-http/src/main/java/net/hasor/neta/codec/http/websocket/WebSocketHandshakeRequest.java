@@ -8,6 +8,9 @@
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpHeaders;
+import net.hasor.neta.codec.http.HttpObjectUtils;
+import net.hasor.neta.codec.http.HttpVersion;
+
 /**
  * Snapshot object for a server-side opening handshake request.
  * <p>
@@ -17,9 +20,11 @@ import net.hasor.neta.codec.http.HttpHeaders;
  * @version : 2026-03-22
  */
 public class WebSocketHandshakeRequest {
-    private long                     streamId;
-    private boolean                  released;
+    private       long               streamId;
+    private       boolean            released;
     private final WebSocketVersion   version;
+    private final HttpVersion        protocolVersion;
+    private final String             scheme;
     private final String             requestPath;
     private final String             requestedProtocols;
     private final String             requestedExtensions;
@@ -45,29 +50,37 @@ public class WebSocketHandshakeRequest {
      * @param headers request headers
      */
     public WebSocketHandshakeRequest(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, HttpHeaders headers) {
-        this(version, requestPath, requestedProtocols, requestedExtensions, headers, true);
+        this(version, requestPath, requestedProtocols, requestedExtensions, headers, null, null);
     }
 
-    static WebSocketHandshakeRequest fromOwnedHeaders(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, DefaultHttpHeaders headers) {
-        return new WebSocketHandshakeRequest(version, requestPath, requestedProtocols, requestedExtensions, headers, false);
+    WebSocketHandshakeRequest(WebSocketHandshakeRequest source, String requestedExtensions) {
+        this(source.version(), source.requestPath(), source.requestedProtocols(), requestedExtensions, source.headers(), source.protocolVersion(), source.scheme());
+        this.streamId = source.streamId();
     }
 
-    private WebSocketHandshakeRequest(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, HttpHeaders headers, boolean copyHeaders) {
+    private WebSocketHandshakeRequest(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, HttpHeaders headers, HttpVersion protocolVersion, String scheme) {
+        this(version, requestPath, requestedProtocols, requestedExtensions, null, protocolVersion, scheme);
+        if (headers != null) {
+            this.headers.appendHeaders(headers);
+        }
+    }
+
+    static WebSocketHandshakeRequest fromOwnedHeaders(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, DefaultHttpHeaders headers, HttpVersion protocolVersion, String scheme) {
+        return new WebSocketHandshakeRequest(version, requestPath, requestedProtocols, requestedExtensions, headers, protocolVersion, scheme);
+    }
+
+    private WebSocketHandshakeRequest(WebSocketVersion version, String requestPath, String requestedProtocols, String requestedExtensions, DefaultHttpHeaders ownedHeaders, HttpVersion protocolVersion, String scheme) {
         if (version == null) {
             throw new IllegalArgumentException("version must not be null");
         }
+
         this.version = version;
+        this.protocolVersion = protocolVersion;
+        this.scheme = scheme;
         this.requestPath = requestPath;
         this.requestedProtocols = requestedProtocols;
         this.requestedExtensions = requestedExtensions;
-        if (!copyHeaders && headers instanceof DefaultHttpHeaders) {
-            this.headers = (DefaultHttpHeaders) headers;
-        } else {
-            this.headers = new DefaultHttpHeaders();
-        }
-        if (copyHeaders && headers != null) {
-            this.headers.appendHeaders(headers);
-        }
+        this.headers = ownedHeaders != null ? ownedHeaders : HttpObjectUtils.newHeaders();
     }
 
     /**
@@ -92,6 +105,16 @@ public class WebSocketHandshakeRequest {
      */
     public WebSocketVersion version() {
         return this.version;
+    }
+
+    /** Returns the opening request's HTTP version, or null for a manually constructed snapshot without metadata. */
+    public HttpVersion protocolVersion() {
+        return this.protocolVersion;
+    }
+
+    /** Returns the opening request's scheme, or null when absent. This is not inferred from TLS or forwarding headers. */
+    public String scheme() {
+        return this.scheme;
     }
 
     /**

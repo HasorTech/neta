@@ -7,11 +7,13 @@
  */
 package net.hasor.neta.codec.http;
 import java.nio.charset.StandardCharsets;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.codec.ssl.SslContext;
 
 /**
  * Decodes inbound socket bytes into staged HTTP/1.x request objects.
@@ -49,9 +51,11 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @version : 2026-02-18
  */
 public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
-    private static final HttpMethod[] STANDARD_METHODS                = { HttpMethod.GET, HttpMethod.POST, HttpMethod.HEAD, HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.OPTIONS, HttpMethod.PATCH, HttpMethod.TRACE, HttpMethod.CONNECT };
     private static final Logger       logger                          = Logger.getLogger(HttpRequestDecoder.class);
-    private static final int          DEFAULT_MAX_INITIAL_LINE_LENGTH = 4096;
+    private static final HttpMethod[] STANDARD_METHODS                = {//
+            HttpMethod.GET, HttpMethod.POST, HttpMethod.HEAD, HttpMethod.PUT, //
+            HttpMethod.DELETE, HttpMethod.OPTIONS, HttpMethod.PATCH, HttpMethod.TRACE, HttpMethod.CONNECT };
+    private static final int          DEFAULT_MAX_INITIAL_LINE_LENGTH = 8192;
     private static final int          DEFAULT_MAX_HEADER_SIZE         = 8192;
     private static final int          DEFAULT_MAX_CHUNK_SIZE          = 8192;
     private final        int          maxInitialLineLength;
@@ -92,7 +96,16 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
      */
     @Override
     public void onInit(String name, int poolSize, ProtoContext context) {
-        HttpContext.getOrCreate(context);
+        HttpContextImpl state = context.context(HttpContextImpl.class);
+        if (state == null) {
+            state = new HttpContextImpl().attach(context);
+        }
+        state.decodeRequests = true;
+    }
+
+    @Override
+    public void onActive(ProtoContext context) {
+        context.context(HttpContextImpl.class).activate(context);
     }
 
     /**
@@ -100,12 +113,17 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) {
+        if (event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            context.context(HttpContextImpl.class).req.inputEnded = true;
+            return false;
+        }
         if (event.getEventType() != HttpThroughEvent.class) {
             return true;
         }
 
         HttpThroughEvent throughEvent = (HttpThroughEvent) event.getData();
-        HttpContext httpCtx = HttpContext.getOrCreate(context);
+        HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
         boolean changed = httpCtx.switchTransparentMode(throughEvent.isEnabled(), throughEvent.streamId());
 
         if (context.getConfig().isPrintLog()) {
@@ -118,45 +136,67 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
     /**
      * Decodes the inbound byte stream into a sequence of request objects.
      */
-    @Override
-    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
-        HttpContext httpCtx = HttpContext.getOrCreate(context);
-        if (httpCtx.isTransparentMode()) {
-            while (src.hasMore()) {
-                // Backpressure boundary: do not take from src until dst can accept one message.
-                if (!dst.hasSlot()) {
-                    return ProtoStatus.Stop;
-                }
-
-                ByteBuf msg = src.takeMessage();
-                if (msg != null) {
-                    dst.offerMessage(DefaultHttpByteBuf.newInstance(msg, Math.toIntExact(httpCtx.transparentStreamId())));
-                }
+    private ProtoStatus processMessage(ProtoContext context, HttpContextImpl httpCtx, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
+        if (httpCtx.req.pendingError != null) {
+            src.skipMessage(src.queueSize());
+            if (httpCtx.req.pendingErrorSequence > httpCtx.publishedResponses()) {
+                return ProtoStatus.Next;
             }
+
+            // EOF delivery can wait for downstream queues; the pipeline now owns that recovery.
+            httpCtx.req.responseReadContext = null;
+            throw httpCtx.req.pendingError;
+        }
+        if (httpCtx.req.failed) {
+            src.skipMessage(src.queueSize());
+            return ProtoStatus.Abort;
+        }
+        if (httpCtx.isRequestTransparent()) {
+            return this.forwardTunnel(httpCtx, src, dst);
+        }
+        if (httpCtx.requestInputClosed) {
+            httpCtx.req.releaseAndReset();
+            src.skipMessage(src.queueSize());
+            return ProtoStatus.Next;
+        }
+        if (httpCtx.awaitingConnectResponse()) {
+            httpCtx.awaitConnectResponse(context, src.hasMore());
             return ProtoStatus.Next;
         }
 
         boolean printLog = context.getConfig().isPrintLog();
         long channelID = context.getChannel().getChannelId();
-        HttpContext.RequestDecodeState reqCtx = httpCtx.req;
+        HttpContextImpl.RequestDecodeState reqCtx = httpCtx.req;
         ByteBuf accumulator = null;
 
         try {
             while (true) {
+                if (!dst.hasSlot()) {
+                    // Let downstream drain its queue; its writable callback resumes this decoder.
+                    return ProtoStatus.Next;
+                }
                 switch (reqCtx.decoderPhase) {
                     // request
                     case READ_INITIAL: {
-                        reqCtx.finishInput(src);
                         reqCtx.releaseAccumulator();
                         accumulator = null;
-                        HttpRequest requestLine = this.decodeInitialLine(reqCtx, src);
+                        HttpRequest requestLine = this.decodeInitialLine(reqCtx, src, httpCtx.receivedRequests());
                         if (requestLine == null) {
                             return ProtoStatus.Next;
                         }
-                        httpCtx.req.initForHeaders();
-                        this.offerRequestObject(context, dst, reqCtx, requestLine, channelID, printLog);
 
-                        reqCtx.decoderPhase = this.nextState(reqCtx);
+                        if (!HttpMethod.CONNECT.equals(requestLine.method())) {
+                            String target = requestLine.uri();
+                            if (target.startsWith("/") || StringUtils.equals(target, "*")) {
+                                SslContext ssl = context.context(SslContext.class);
+                                requestLine.scheme(ssl != null && ssl.isReady() ? "https" : "http");
+                            } else {
+                                // The validated absolute target, not a proxy field, determines the scheme.
+                                requestLine.scheme(target.substring(0, target.indexOf(':')));
+                            }
+                        }
+                        reqCtx.decoderPhase = HttpContextImpl.DecodePhase.READ_HEADER;
+                        this.offerRequestObject(context, dst, httpCtx, requestLine, channelID, printLog);
                         break;
                     }
                     // header
@@ -171,12 +211,13 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
                         if (headers == null) {
                             return ProtoStatus.Next;
                         }
-                        this.offerRequestObject(context, dst, reqCtx, headers, channelID, printLog);
 
-                        reqCtx.decoderPhase = this.nextState(reqCtx);
-                        break;
-                    }
-                    case DONE_HEADER: {
+                        if (headers instanceof LastHttpHeaders) {
+                            httpCtx.recordUpgrade(reqCtx, false);
+                            httpCtx.recordRequestPersistence(reqCtx, false);
+                        }
+                        this.offerRequestObject(context, dst, httpCtx, headers, channelID, printLog);
+
                         reqCtx.decoderPhase = this.nextState(reqCtx);
                         break;
                     }
@@ -187,14 +228,17 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
                         if (content == null) {
                             return ProtoStatus.Next;
                         }
-                        this.offerRequestObject(context, dst, reqCtx, content, channelID, printLog);
+
+                        this.offerRequestObject(context, dst, httpCtx, content, channelID, printLog);
 
                         reqCtx.decoderPhase = this.nextState(reqCtx);
                         break;
                     }
                     case READ_CHUNK_SIZE: {
-                        accumulator = reqCtx.prepareInput(src);
-                        if (!this.decodeChunkSize(accumulator, reqCtx)) {
+                        reqCtx.finishInput(src);
+                        reqCtx.releaseAccumulator();
+                        accumulator = null;
+                        if (!reqCtx.readChunkSize(src, this.maxHeaderSize)) {
                             return ProtoStatus.Next;
                         }
 
@@ -203,18 +247,19 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
                     }
                     case READ_CHUNKED_CONTENT: {
                         accumulator = reqCtx.prepareInput(src);
-                        HttpContent content = this.decodeChunkedContent(context, reqCtx, accumulator);
+                        HttpContent content = this.decodeChunkedContent(reqCtx, accumulator);
                         if (content == null) {
                             return ProtoStatus.Next;
                         }
-                        this.offerRequestObject(context, dst, reqCtx, content, channelID, printLog);
+
+                        this.offerRequestObject(context, dst, httpCtx, content, channelID, printLog);
 
                         reqCtx.decoderPhase = this.nextState(reqCtx);
                         break;
                     }
                     case READ_CHUNK_DELIMITER: {
                         accumulator = reqCtx.prepareInput(src);
-                        if (!decodeChunkDelimiter(context, reqCtx, accumulator)) {
+                        if (!reqCtx.readChunkDelimiter(accumulator)) {
                             return ProtoStatus.Next;
                         }
 
@@ -234,7 +279,7 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
                         }
 
                         if (trailers.headerSize() > 0) {
-                            this.offerRequestObject(context, dst, reqCtx, trailers, channelID, printLog);
+                            this.offerRequestObject(context, dst, httpCtx, trailers, channelID, printLog);
                         } else {
                             trailers.release();
                         }
@@ -244,167 +289,243 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
                     // finish
                     case READ_END: {
                         if (reqCtx.emitEmptyEndContent) {
-                            this.offerRequestObject(context, dst, reqCtx, new DefaultLastHttpContent(ByteBuf.EMPTY), channelID, printLog);
+                            this.offerRequestObject(context, dst, httpCtx, HttpObjectUtils.newLastContent(), channelID, printLog);
                         }
+                        httpCtx.completeRequest(reqCtx.upgrade);
+                        boolean persistent = reqCtx.isPersistent();
                         httpCtx.req.reset();
                         reqCtx.finishInput(src);
-                        if (!src.hasMore()) {
+                        if (httpCtx.isRequestTransparent()) {
+                            return this.forwardTunnel(httpCtx, src, dst);
+                        }
+
+                        boolean hasInput = src.hasMore();
+                        if (httpCtx.awaitConnectResponse(context, hasInput)) {
                             return ProtoStatus.Next;
                         }
+                        if (!persistent || httpCtx.requestInputClosed) {
+                            httpCtx.requestInputClosed = true;
+                            reqCtx.releaseAccumulator();
+                            src.skipMessage(src.queueSize());
+                            return ProtoStatus.Next;
+                        }
+                        if (!hasInput) {
+                            return ProtoStatus.Next;
+                        }
+
                         break;
                     }
                     default:
                         return ProtoStatus.Next;
                 }
             }
-        } catch (HttpBadRequestException e) {
-            if (this.recoverBadRequest(context, reqCtx, dst, accumulator, channelID, printLog, e)) {
-                return ProtoStatus.Next;
-            }
-            throw e;
+        } catch (HttpProtocolException error) {
+            return this.deferRequestError(context, src, error);
         } finally {
             reqCtx.finishInput(src);
         }
     }
 
+    private ProtoStatus deferRequestError(ProtoContext context, ProtoRcvQueue<ByteBuf> src, HttpProtocolException error) {
+        HttpContextImpl httpContext = context.context(HttpContextImpl.class);
+        long sequence = httpContext.requestErrorSequence();
+        if (!httpContext.encodeResponses || sequence <= httpContext.publishedResponses()) {
+            throw error;
+        }
+
+        // Preserve earlier requests and their responses before reporting a later parse failure.
+        HttpContextImpl.RequestDecodeState state = httpContext.req;
+        state.finishInput(src);
+        state.releaseAndReset();
+        state.failed = true;
+        state.pendingError = error;
+        state.pendingErrorSequence = sequence;
+        state.responseReadContext = context;
+        src.skipMessage(src.queueSize());
+        return ProtoStatus.Next;
+    }
+
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
+        HttpContextImpl current = context.context(HttpContextImpl.class);
+        if (!current.req.inputEnded) {
+            return this.processMessage(context, current, src, dst);
+        }
+
+        ProtoStatus status = this.processMessage(context, current, src, dst);
+        if (status != ProtoStatus.Next || !dst.hasSlot()) {
+            return status;
+        }
+
+        HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
+        HttpContextImpl.RequestDecodeState state = httpCtx.req;
+        if (httpCtx.awaitingConnectResponse()) {
+            return ProtoStatus.Next;
+        }
+        boolean decodingHttp = !httpCtx.isRequestTransparent();
+        if (decodingHttp && (src.hasMore() || state.decoderPhase != HttpContextImpl.DecodePhase.READ_INITIAL || state.hasPendingInitialBytes())) {
+            return this.deferRequestError(context, src, new HttpProtocolException("Incomplete HTTP request at end of input"));
+        }
+
+        // A peer's half-close does not cancel requests already handed to the application.
+        if (!src.hasMore() && state.pendingError == null) {
+            if (httpCtx.responseMethod(false) == null) {
+                context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+            } else {
+                state.responseReadContext = context;
+            }
+        }
+        return ProtoStatus.Next;
+    }
+
     /**
-     * Resets request decoding state when an error path is entered.
+     * Releases pending state and makes malformed input terminal for this connection.
      */
     @Override
     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) throws Throwable {
-        HttpContext httpCtx = context.context(HttpContext.class);
+        if (e instanceof SoReadTimeoutException || HttpContextImpl.isModeSwitchRejected(e)) {
+            return ProtoStatus.Next;
+        }
+
+        HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
         if (httpCtx != null) {
-            httpCtx.markInboundError(HttpContext.InboundMessageType.REQUEST);
+            httpCtx.markInboundError(HttpContextImpl.InboundMessageType.REQUEST);
             httpCtx.req.releaseAndReset();
+            httpCtx.req.failed = true;
         }
 
         long channelID = context.getChannel().getChannelId();
         if (context.getConfig().isPrintLog()) {
-            logger.error("[HTTP-REQ] channel=" + channelID + " decoder error, request state reset. cause=" + e.getClass().getSimpleName() + ": " + e.getMessage(), e);
+            logger.error("[HTTP-REQ] channel=" + channelID + " decoder error, request parsing stopped. cause=" + e.getClass().getSimpleName() + ": " + e.getMessage(), e);
         } else {
-            logger.error("[HTTP-REQ] channel=" + channelID + " decoder error, request state reset. cause=" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            logger.error("[HTTP-REQ] channel=" + channelID + " decoder error, request parsing stopped. cause=" + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
         return ProtoStatus.Next;
     }
 
     @Override
     public void onClose(ProtoContext context) {
-        HttpContext httpCtx = context.context(HttpContext.class);
+        HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
         if (httpCtx != null) {
             httpCtx.req.releaseAndReset();
         }
     }
 
-    //
-
-    private HttpContext.DecodePhase nextState(HttpContext.RequestDecodeState reqCtx) {
+    private HttpContextImpl.DecodePhase nextState(HttpContextImpl.RequestDecodeState reqCtx) {
         switch (reqCtx.decoderPhase) {
-            case READ_INITIAL:
-                return reqCtx.currentMessage != null ?       //
-                        HttpContext.DecodePhase.READ_HEADER ://
-                        HttpContext.DecodePhase.READ_INITIAL;
             case READ_HEADER:
-                if (reqCtx.currentHeaders == null) {
-                    return HttpContext.DecodePhase.READ_HEADER;
+                if (!(reqCtx.currentHeaders instanceof LastHttpHeaders)) {
+                    return HttpContextImpl.DecodePhase.READ_HEADER;
                 }
-                return (reqCtx.currentHeaders instanceof LastHttpHeaders) ? //
-                        HttpContext.DecodePhase.DONE_HEADER :               //
-                        HttpContext.DecodePhase.READ_HEADER;
-            case DONE_HEADER:
                 if (reqCtx.chunked) {
-                    return HttpContext.DecodePhase.READ_CHUNK_SIZE;
+                    return HttpContextImpl.DecodePhase.READ_CHUNK_SIZE;
                 }
                 if (reqCtx.contentLength > 0) {
                     reqCtx.bytesRead = 0;
-                    return HttpContext.DecodePhase.READ_FIXED_LENGTH_CONTENT;
+                    return HttpContextImpl.DecodePhase.READ_FIXED_LENGTH_CONTENT;
                 }
                 reqCtx.emitEmptyEndContent = true;
-                return HttpContext.DecodePhase.READ_END;
+                return HttpContextImpl.DecodePhase.READ_END;
             case READ_FIXED_LENGTH_CONTENT:
-                return reqCtx.bytesRead < reqCtx.contentLength ?            //
-                        HttpContext.DecodePhase.READ_FIXED_LENGTH_CONTENT : //
-                        endState(reqCtx, false);
+                return reqCtx.bytesRead < reqCtx.contentLength ? HttpContextImpl.DecodePhase.READ_FIXED_LENGTH_CONTENT : endState(reqCtx, false);
             case READ_CHUNK_SIZE:
                 if (!reqCtx.chunkSizeReady) {
-                    return HttpContext.DecodePhase.READ_CHUNK_SIZE;
+                    return HttpContextImpl.DecodePhase.READ_CHUNK_SIZE;
                 }
                 reqCtx.chunkSizeReady = false;
-                return reqCtx.currentChunkSize == 0 ?                //
-                        HttpContext.DecodePhase.READ_HEADER_TRAILER ://
-                        HttpContext.DecodePhase.READ_CHUNKED_CONTENT;
+                return reqCtx.currentChunkSize == 0 ? HttpContextImpl.DecodePhase.READ_HEADER_TRAILER : HttpContextImpl.DecodePhase.READ_CHUNKED_CONTENT;
             case READ_CHUNKED_CONTENT:
-                return reqCtx.bytesRead < reqCtx.currentChunkSize ?   //
-                        HttpContext.DecodePhase.READ_CHUNKED_CONTENT ://
-                        HttpContext.DecodePhase.READ_CHUNK_DELIMITER;
+                return reqCtx.bytesRead < reqCtx.currentChunkSize ? HttpContextImpl.DecodePhase.READ_CHUNKED_CONTENT : HttpContextImpl.DecodePhase.READ_CHUNK_DELIMITER;
             case READ_CHUNK_DELIMITER:
                 if (!reqCtx.chunkDelimiterReady) {
-                    return HttpContext.DecodePhase.READ_CHUNK_DELIMITER;
+                    return HttpContextImpl.DecodePhase.READ_CHUNK_DELIMITER;
                 }
                 reqCtx.chunkDelimiterReady = false;
-                return HttpContext.DecodePhase.READ_CHUNK_SIZE;
+                return HttpContextImpl.DecodePhase.READ_CHUNK_SIZE;
             case READ_HEADER_TRAILER:
-                return reqCtx.trailerComplete ?//
-                        endState(reqCtx, true) :   //
-                        HttpContext.DecodePhase.READ_HEADER_TRAILER;
+                return reqCtx.trailerComplete ? endState(reqCtx, true) : HttpContextImpl.DecodePhase.READ_HEADER_TRAILER;
             case READ_END:
             default:
-                return HttpContext.DecodePhase.READ_END;
+                return HttpContextImpl.DecodePhase.READ_END;
         }
     }
 
-    private HttpContext.DecodePhase endState(HttpContext.RequestDecodeState reqCtx, boolean emitEmptyEndContent) {
+    private HttpContextImpl.DecodePhase endState(HttpContextImpl.RequestDecodeState reqCtx, boolean emitEmptyEndContent) {
         reqCtx.emitEmptyEndContent = emitEmptyEndContent;
-        return HttpContext.DecodePhase.READ_END;
+        return HttpContextImpl.DecodePhase.READ_END;
     }
 
     // line-part
-    private HttpRequest decodeInitialLine(HttpContext.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src) {
+    private HttpRequest decodeInitialLine(HttpContextImpl.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src, long sequence) {
         while (true) {
-            ByteBuf accumulator = HttpInitialLineScanner.read(src, reqCtx, this.maxInitialLineLength);
+            ByteBuf accumulator = reqCtx.scanner.readRequestLine(src, this.maxInitialLineLength);
             if (accumulator == null) {
                 return null;
             }
-            int lineFeedIndex = reqCtx.initialLineFeedIndex;
+
+            int lineFeedIndex = reqCtx.scanner.lineFeedIndex();
 
             boolean hasCarriageReturn = lineFeedIndex > 0 && accumulator.getUInt8(lineFeedIndex - 1) == '\r';
             int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
             int consumedBytes = lineLength + (hasCarriageReturn ? 2 : 1);
             if (lineLength == 0) {
-                HttpInitialLineScanner.consume(reqCtx, accumulator, consumedBytes);
+                reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 continue;
             }
 
             if (lineLength > this.maxInitialLineLength) {
-                HttpInitialLineScanner.consume(reqCtx, accumulator, consumedBytes);
+                reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 throw new HttpInitialLineTooLongException("request line too long: " + lineLength + " > " + maxInitialLineLength, maxInitialLineLength, lineLength);
             }
 
             int firstSpace = accumulator.expect((byte) ' ', lineLength);
             if (firstSpace <= 0) {
-                HttpInitialLineScanner.consume(reqCtx, accumulator, consumedBytes);
+                reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 throw new HttpBadRequestException("invalid request line");
             }
 
-            int secondSpace = -1;
-            for (int i = firstSpace + 1; i < lineLength; i++) {
-                if (accumulator.getUInt8(i) == ' ') {
-                    secondSpace = i;
-                    break;
-                }
+            int targetStart = firstSpace + 1;
+            int checkedEnd = targetStart;
+            if (targetStart < lineLength && accumulator.getByte(targetStart) == '/') {
+                checkedEnd = HttpUriUtils.pathAndQueryEnd(accumulator, targetStart, lineLength);
             }
-            if (secondSpace <= firstSpace + 1 || secondSpace >= lineLength - 1) {
-                HttpInitialLineScanner.consume(reqCtx, accumulator, consumedBytes);
+            // For other target forms, find the wire separator before validating the target against its method.
+            int separator = checkedEnd;
+            while (separator < lineLength && accumulator.getByte(separator) != ' ') {
+                separator++;
+            }
+            boolean validOriginTarget = checkedEnd > targetStart && checkedEnd == separator;
+            int secondSpace = separator == lineLength ? -1 : separator;
+            boolean simple = secondSpace == -1 && firstSpace == 3 && resolveStandardMethod(accumulator, firstSpace) == HttpMethod.GET;
+            if (simple) {
+                secondSpace = lineLength;
+            }
+            if (secondSpace <= firstSpace + 1 || !simple && secondSpace >= lineLength - 1) {
+                reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 throw new HttpBadRequestException("invalid request line");
             }
 
             try {
-                HttpVersion version = this.resolveHttpVersion(accumulator, secondSpace + 1, lineLength - secondSpace - 1);
+                HttpVersion version = simple ? HttpVersion.HTTP_0_9 : HttpVersion.parseHttp1(accumulator, secondSpace + 1, lineLength - secondSpace - 1);
                 HttpMethod method = resolveStandardMethod(accumulator, firstSpace);
-                String uri = this.materializeAscii(accumulator, firstSpace + 1, secondSpace - firstSpace - 1);
-                reqCtx.currentMessage = method != null ? new DefaultHttpRequest(version, method, uri) : new DefaultHttpRequest(version.text(), this.materializeAscii(accumulator, 0, firstSpace), uri);
+                if (method == null) {
+                    try {
+                        method = HttpMethod.valueOf(this.materializeAscii(accumulator, 0, firstSpace));
+                    } catch (IllegalArgumentException e) {
+                        throw new HttpBadRequestException("invalid request method", e);
+                    }
+                }
+                if (!validOriginTarget || method == HttpMethod.CONNECT) {
+                    HttpUriUtils.validateHttp1RequestTarget(accumulator, targetStart, secondSpace - targetStart, method);
+                }
+                String uri = this.materializeAscii(accumulator, targetStart, secondSpace - targetStart);
+                reqCtx.currentMessage = new DecodedRequest(version, method, uri, sequence);
+                reqCtx.currentMessageOwned = true;
+                reqCtx.protocolVersion = version;
+                reqCtx.contentLengthRequired = version == HttpVersion.HTTP_1_0 && HttpMethod.POST.equals(method);
                 return reqCtx.currentMessage;
             } finally {
-                HttpInitialLineScanner.consume(reqCtx, accumulator, consumedBytes);
+                reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
             }
         }
     }
@@ -415,6 +536,7 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
             if (name.length() != length) {
                 continue;
             }
+
             int index = 0;
             while (index < length && line.getUInt8(index) == name.charAt(index)) {
                 index++;
@@ -426,44 +548,108 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
         return null;
     }
 
+    static final class DecodedRequest extends DefaultHttpRequest {
+        final long sequence;
+        boolean abandoned;
+
+        private DecodedRequest(HttpVersion version, HttpMethod method, String uri, long sequence) {
+            super(version, method, uri);
+            this.sequence = sequence;
+        }
+    }
+
     // header
-    private HttpHeaders decodeHeaders(HttpContext.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src) {
+    private HttpHeaders decodeHeaders(HttpContextImpl.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src) {
+        if (reqCtx.protocolVersion == HttpVersion.HTTP_0_9) {
+            reqCtx.currentHeaders = HttpObjectUtils.newLastHeaders();
+            reqCtx.currentHeadersOwned = true;
+            reqCtx.contentLength = 0;
+            return reqCtx.currentHeaders;
+        }
+
         boolean endOfHeaders;
         try {
-            endOfHeaders = HttpHeaderStreamingScanner.scan(src, reqCtx, this.maxHeaderSize, HttpRequestDecoder::decodeHeaderLine);
+            endOfHeaders = reqCtx.scanner.scanHeaderLines(src, reqCtx, this.maxHeaderSize, reqCtx.protocolVersion == HttpVersion.HTTP_1_0, false, HttpRequestDecoder::decodeHeaderLine);
+            if (endOfHeaders && reqCtx.protocolVersion == HttpVersion.HTTP_1_1 && !reqCtx.hostSeen) {
+                throw new HttpBadRequestException("missing Host field in HTTP/1.1 request");
+            }
+            if (endOfHeaders && reqCtx.transferEncoding && !reqCtx.chunked) {
+                throw new HttpBadRequestException("request transfer coding must end with chunked");
+            }
+            if (endOfHeaders && reqCtx.contentLengthRequired && reqCtx.contentLength < 0) {
+                throw new HttpBadRequestException("missing Content-Length field in an inbound HTTP/1.0 POST request");
+            }
         } catch (RuntimeException | Error e) {
             reqCtx.releaseHeaderEntries();
             throw e;
         }
+
+        // The published header block takes ownership of the decoded entries.
         HeaderEntryStore headerEntries = reqCtx.headerEntries;
         reqCtx.headerEntries = null;
 
         if (headerEntries == null) {
-            reqCtx.currentHeaders = endOfHeaders ? new DefaultLastHttpHeaders() : null;
+            reqCtx.currentHeaders = endOfHeaders ? HttpObjectUtils.newLastHeaders() : null;
         } else {
-            reqCtx.currentHeaders = endOfHeaders ? new DefaultLastHttpHeaders(headerEntries, false) : new DefaultHttpHeaders(headerEntries, false);
+            reqCtx.currentHeaders = endOfHeaders ? new DefaultLastHttpHeaders(headerEntries) : new DefaultHttpHeaders(headerEntries);
         }
 
         if (reqCtx.currentHeaders != null && reqCtx.currentMessage != null) {
             reqCtx.currentHeaders.streamId(reqCtx.currentMessage.streamId());
         }
+        reqCtx.currentHeadersOwned = reqCtx.currentHeaders != null;
 
         return reqCtx.currentHeaders;
     }
 
-    private static void decodeHeaderLine(HttpContext.RequestDecodeState reqCtx, ByteBuf line, int nameStart, int nameLength, int valueStart, int valueLength) {
-        if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.TRANSFER_ENCODING) && !reqCtx.chunked && HttpCharSequences.containsIgnoreCase(line, valueStart, valueLength, HttpHeaderValues.CHUNKED)) {
-            reqCtx.chunked = true;
-            reqCtx.contentLength = -1;
-        } else if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.CONTENT_LENGTH) && reqCtx.contentLength < 0 && !reqCtx.chunked && !HttpCharSequences.isBlank(line, valueStart, valueLength)) {
-            try {
-                reqCtx.contentLength = HttpCharSequences.parseLong(line, valueStart, valueLength);
-                if (reqCtx.contentLength < 0) {
-                    throw new HttpContentTooLargeException("negative Content-Length: " + reqCtx.contentLength);
-                }
-            } catch (NumberFormatException e) {
-                throw new HttpBadRequestException("invalid Content-Length", e);
+    private ProtoStatus forwardTunnel(HttpContextImpl httpCtx, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<HttpObject> dst) {
+        while (src.hasMore() && dst.hasSlot()) {
+            ByteBuf message = src.takeMessage();
+            if (message != null) {
+                dst.offerMessage(HttpObjectUtils.wrapBytes(message, httpCtx.transparentStreamId()));
             }
+        }
+        return ProtoStatus.Next;
+    }
+
+    private static void decodeHeaderLine(HttpContextImpl.RequestDecodeState reqCtx, ByteBuf line, int nameStart, int nameLength, int valueStart, int valueLength) {
+        // The framing field names have distinct wire lengths. Other names are still stored below.
+        switch (nameLength) {
+            case 17:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.TRANSFER_ENCODING)) {
+                    reqCtx.readTransferEncoding(line, valueStart, valueLength);
+                }
+                break;
+            case 14:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.CONTENT_LENGTH)) {
+                    reqCtx.readContentLength(line, valueStart, valueLength);
+                }
+                break;
+            case 4:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.HOST)) {
+                    if (reqCtx.hostSeen) {
+                        throw new HttpBadRequestException("multiple Host fields");
+                    }
+
+                    HttpUriUtils.validateHost(line, valueStart, valueLength);
+                    reqCtx.hostSeen = true;
+                }
+                break;
+            case 7:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.UPGRADE)) {
+                    reqCtx.readUpgrade(line, valueStart, valueLength, true);
+                }
+                break;
+            case 10:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.CONNECTION)) {
+                    reqCtx.readConnection(line, valueStart, valueLength, false);
+                }
+                break;
+            case 6:
+                if (HttpCharSequences.equalsIgnoreCase(line, nameStart, nameLength, HttpHeaderNames.EXPECT)) {
+                    reqCtx.expectContinue |= HttpCharSequences.containsTokenIgnoreCase(line, valueStart, valueLength, "100-continue");
+                }
+                break;
         }
 
         if (reqCtx.headerEntries == null) {
@@ -473,8 +659,7 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
     }
 
     // body
-    private HttpContent decodeFixedLengthContent(HttpContext.RequestDecodeState reqCtx, ByteBuf accumulator) {
-        // chunk for fixed-length. (RFC 7230 §3.3.2)
+    private HttpContent decodeFixedLengthContent(HttpContextImpl.RequestDecodeState reqCtx, ByteBuf accumulator) {
         int readable = accumulator.readableBytes();
         long remaining = reqCtx.contentLength - reqCtx.bytesRead;
         int toRead = (int) Math.min(Math.min(remaining, readable), this.maxChunkSize);
@@ -482,70 +667,21 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
         if (toRead > 0) {
             ByteBuf content = accumulator.slice(0, toRead);
             accumulator.skipReadableBytes(toRead);
-            HttpContext.DecodeState.markReaderDeferred(accumulator);
+            HttpContextImpl.DecodeState.markReaderDeferred(accumulator);
             reqCtx.bytesRead += toRead;
 
             remaining = reqCtx.contentLength - reqCtx.bytesRead;
             if (remaining == 0) {
-                return new DefaultLastHttpContent(content);
+                return HttpObjectUtils.newLastContent(content);
             } else {
-                return new DefaultHttpContent(content);
+                return HttpObjectUtils.newContent(content);
             }
         } else {
             return null;
         }
     }
 
-    private boolean decodeChunkSize(ByteBuf accumulator, HttpContext.RequestDecodeState reqCtx) {
-        int lineFeedIndex = accumulator.expect((byte) '\n', this.maxHeaderSize + 2);
-        if (lineFeedIndex < 0) {
-            return false;
-        }
-
-        boolean hasCarriageReturn = lineFeedIndex > 0 && accumulator.getUInt8(lineFeedIndex - 1) == '\r';
-        int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
-        int consumedBytes = lineLength + (hasCarriageReturn ? 2 : 1);
-        reqCtx.currentChunkSize = parseChunkSize(accumulator, lineLength);
-        reqCtx.bytesRead = 0;
-        reqCtx.chunkSizeReady = true;
-        accumulator.skipReadableBytes(consumedBytes);
-        HttpContext.DecodeState.markReaderDeferred(accumulator);
-        return true;
-    }
-
-    private static int parseChunkSize(ByteBuf line, int lineLength) {
-        int sizeEnd = line.expect((byte) ';', lineLength);
-        if (sizeEnd < 0) {
-            sizeEnd = lineLength;
-        }
-
-        int sizeStart = 0;
-        while (sizeStart < sizeEnd && isHorizontalWhitespace(line.getUInt8(sizeStart))) {
-            sizeStart++;
-        }
-        while (sizeEnd > sizeStart && isHorizontalWhitespace(line.getUInt8(sizeEnd - 1))) {
-            sizeEnd--;
-        }
-        if (sizeStart >= sizeEnd) {
-            throw new HttpBadRequestException("empty chunk size");
-        }
-
-        long size = 0;
-        for (int i = sizeStart; i < sizeEnd; i++) {
-            int digit = hexValue(line.getUInt8(i));
-            if (digit < 0) {
-                throw new HttpBadRequestException("invalid chunk size");
-            }
-            size = (size << 4) | digit;
-            if (size > Integer.MAX_VALUE) {
-                throw new HttpBadRequestException("chunk size too large: " + size);
-            }
-        }
-        return (int) size;
-    }
-
-    private HttpContent decodeChunkedContent(ProtoContext context, HttpContext.RequestDecodeState reqCtx, ByteBuf accumulator) {
-        // chunk for chunk-data. (RFC 7230 §4.1)
+    private HttpContent decodeChunkedContent(HttpContextImpl.RequestDecodeState reqCtx, ByteBuf accumulator) {
         int readable = accumulator.readableBytes();
         long remaining = reqCtx.currentChunkSize - reqCtx.bytesRead;
         int toRead = (int) Math.min(Math.min(remaining, readable), maxChunkSize);
@@ -553,57 +689,23 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
         if (toRead > 0) {
             ByteBuf content = accumulator.slice(0, toRead);
             accumulator.skipReadableBytes(toRead);
-            HttpContext.DecodeState.markReaderDeferred(accumulator);
+            HttpContextImpl.DecodeState.markReaderDeferred(accumulator);
             reqCtx.bytesRead += toRead;
-            return new DefaultHttpContent(content);
+            return HttpObjectUtils.newContent(content);
         }
 
         return null;
     }
 
-    private boolean decodeChunkDelimiter(ProtoContext context, HttpContext.RequestDecodeState reqCtx, ByteBuf accumulator) {
-        int lineFeedIndex = accumulator.expect((byte) '\n', this.maxHeaderSize + 2);
-        if (lineFeedIndex < 0) {
-            return false;
-        }
-
-        boolean hasCarriageReturn = lineFeedIndex > 0 && accumulator.getUInt8(lineFeedIndex - 1) == '\r';
-        int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
-        if (lineLength != 0) {
-            throw new HttpBadRequestException("invalid chunk delimiter");
-        }
-        accumulator.skipReadableBytes(hasCarriageReturn ? 2 : 1);
-        HttpContext.DecodeState.markReaderDeferred(accumulator);
-        reqCtx.chunkDelimiterReady = true;
-        return true;
-    }
-
-    private boolean recoverBadRequest(ProtoContext context, HttpContext.RequestDecodeState reqCtx, ProtoSndQueue<HttpObject> dst, ByteBuf accumulator, long channelID, boolean printLog, HttpBadRequestException e) {
-        if (reqCtx.currentMessage == null) {
-            return false;
-        }
-        if (reqCtx.decoderPhase != HttpContext.DecodePhase.READ_CHUNK_SIZE && reqCtx.decoderPhase != HttpContext.DecodePhase.READ_CHUNKED_CONTENT && reqCtx.decoderPhase != HttpContext.DecodePhase.READ_CHUNK_DELIMITER) {
-            return false;
-        }
-
-        reqCtx.currentMessage.markBad(e.getMessage());
-
-        DefaultLastHttpContent lastContent = new DefaultLastHttpContent(ByteBuf.EMPTY);
-        lastContent.streamId(reqCtx.currentMessage.streamId());
-        this.offerRequestObject(context, dst, reqCtx, lastContent, channelID, printLog);
-
-        accumulator.clear();
-        reqCtx.reset();
-        return true;
-    }
-
     // trailer
-    private TrailerHttpHeaders decodeChunkTrailer(HttpContext.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src) {
+    private TrailerHttpHeaders decodeChunkTrailer(HttpContextImpl.RequestDecodeState reqCtx, ProtoRcvQueue<ByteBuf> src) {
         if (!reqCtx.currentHeadersTrailer) {
-            reqCtx.currentHeaders = new DefaultTrailerHttpHeaders();
+            reqCtx.currentHeaders = HttpObjectUtils.newTrailers();
+            reqCtx.currentHeadersOwned = true;
             reqCtx.currentHeadersTrailer = true;
         }
-        boolean complete = HttpHeaderStreamingScanner.scan(src, reqCtx, this.maxHeaderSize, (state, line, nameStart, nameLength, valueStart, valueLength) -> {
+        boolean complete = reqCtx.scanner.scanHeaderLines(src, reqCtx, this.maxHeaderSize, reqCtx.protocolVersion == HttpVersion.HTTP_1_0, true, (state, line, nameStart, nameLength, valueStart, valueLength) -> {
+            HttpHeaderUtils.validateInboundFramingTrailers(line, nameStart, nameLength);
             state.currentHeaders.addDecodedHeader(line, nameStart, nameLength, valueStart, valueLength);
         });
         if (!complete) {
@@ -615,81 +717,46 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
             trailers.streamId(reqCtx.currentMessage.streamId());
         }
         reqCtx.currentHeaders = null;
+        reqCtx.currentHeadersOwned = false;
         reqCtx.currentHeadersTrailer = false;
         reqCtx.trailerComplete = true;
         return trailers;
     }
 
-    private void offerRequestObject(ProtoContext context, ProtoSndQueue<HttpObject> dst, HttpContext.RequestDecodeState reqCtx, HttpObject httpObject, long channelID, boolean printLog) {
+    private void offerRequestObject(ProtoContext context, ProtoSndQueue<HttpObject> dst, HttpContextImpl httpCtx, HttpObject httpObject, long channelID, boolean printLog) throws ProtoFullException {
+        HttpContextImpl.RequestDecodeState reqCtx = httpCtx.req;
         long packetSequence = ++reqCtx.packetSequence;
         if (printLog) {
             logger.info("[HTTP-REQ] channel=" + channelID + " packet=" + packetSequence + " type=" + packetType(httpObject) + " " + packetSummary(reqCtx, httpObject));
         }
         if (httpObject instanceof HttpRequest) {
+            httpCtx.recordRequest((HttpRequest) httpObject, false);
             HttpVersion version = ((HttpRequest) httpObject).protocolVersion();
             context.context(HttpVersion.class, version);
             context.context(HttpScope.class, HttpScope.CONNECTION);
         }
-        dst.offerMessage(httpObject);
+
+        boolean offered = dst.offerMessage(httpObject);
+        if (httpObject == reqCtx.currentMessage) {
+            reqCtx.currentMessageOwned = false;
+        }
+        if (httpObject == reqCtx.currentHeaders) {
+            reqCtx.currentHeadersOwned = false;
+        }
+        if (!offered) {
+            httpObject.release();
+            throw ProtoFullException.INSTANCE;
+        }
+
+        if (httpObject instanceof LastHttpContent) {
+            reqCtx.messageComplete = true;
+        }
     }
 
     // utils
 
-    private HttpVersion resolveHttpVersion(ByteBuf line, int offset, int length) {
-        if (length == 8 && matchesAsciiIgnoreCase(line, offset, "HTTP/1.1")) {
-            return HttpVersion.HTTP_1_1;
-        }
-        if (length == 8 && matchesAsciiIgnoreCase(line, offset, "HTTP/1.0")) {
-            return HttpVersion.HTTP_1_0;
-        }
-        if (length == 8 && matchesAsciiIgnoreCase(line, offset, "HTTP/2.0")) {
-            return HttpVersion.HTTP_2_0;
-        }
-        if (length == 8 && matchesAsciiIgnoreCase(line, offset, "HTTP/3.0")) {
-            return HttpVersion.HTTP_3_0;
-        }
-        return HttpVersion.valueOf(this.materializeAscii(line, offset, length));
-    }
-
     private String materializeAscii(ByteBuf source, int offset, int length) {
         return length == 0 ? "" : source.getString(offset, length, StandardCharsets.US_ASCII);
-    }
-
-    private static int hexValue(int value) {
-        if (value >= '0' && value <= '9') {
-            return value - '0';
-        }
-        if (value >= 'a' && value <= 'f') {
-            return value - 'a' + 10;
-        }
-        if (value >= 'A' && value <= 'F') {
-            return value - 'A' + 10;
-        }
-        return -1;
-    }
-
-    private static boolean isHorizontalWhitespace(int value) {
-        return value == ' ' || value == '\t';
-    }
-
-    private static boolean matchesAsciiIgnoreCase(ByteBuf source, int offset, CharSequence expected) {
-        for (int i = 0; i < expected.length(); i++) {
-            int actual = source.getUInt8(offset + i);
-            int target = expected.charAt(i);
-            if (actual == target) {
-                continue;
-            }
-            if (actual >= 'a' && actual <= 'z') {
-                actual -= 32;
-            }
-            if (target >= 'a' && target <= 'z') {
-                target -= 32;
-            }
-            if (actual != target) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static String packetType(HttpObject httpObject) {
@@ -711,10 +778,11 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
         if (httpObject instanceof HttpContent) {
             return "content";
         }
+
         return httpObject.getClass().getSimpleName();
     }
 
-    private static String packetSummary(HttpContext.RequestDecodeState reqCtx, HttpObject httpObject) {
+    private static String packetSummary(HttpContextImpl.RequestDecodeState reqCtx, HttpObject httpObject) {
         String requestSummary = requestSummary(reqCtx.currentMessage);
         if (httpObject instanceof HttpRequest request) {
             return "method=" + request.method() + " uri=" + request.uri() + " version=" + request.protocolVersion().text();
@@ -729,6 +797,7 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
             int readableBytes = content.content() == null ? 0 : content.content().readableBytes();
             return requestSummary + " bytes=" + readableBytes + " end=" + (httpObject instanceof LastHttpContent);
         }
+
         return requestSummary + " object=" + httpObject;
     }
 

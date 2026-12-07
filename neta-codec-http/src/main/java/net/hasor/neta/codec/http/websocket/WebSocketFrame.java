@@ -8,6 +8,7 @@
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.HttpObject;
+
 /**
  * Wire-level frame model for websocket traffic.
  * <p>
@@ -97,20 +98,11 @@ public interface WebSocketFrame extends HttpObject {
     int payloadLength();
 
     static WebSocketFrame create(WebSocketOpcode opcode, boolean finalFragment, boolean masked, byte[] maskingKey, ByteBuf content) {
-        if (content == null) {
-            throw new IllegalArgumentException("content must not be null");
-        }
-        return DefaultWebSocketFrame.newFrame(opcode, finalFragment, false, false, false, masked, maskingKey, content, content.readableBytes());
+        return create(opcode, finalFragment, false, false, false, masked, maskingKey, content);
     }
 
     static WebSocketFrame create(WebSocketOpcode opcode, boolean finalFragment, boolean masked, byte[] maskingKey, ByteBuf content, int payloadLength) {
-        if (content == null) {
-            throw new IllegalArgumentException("content must not be null");
-        }
-        if (payloadLength < 0) {
-            throw new IllegalArgumentException("payloadLength must not be negative");
-        }
-        return DefaultWebSocketFrame.newFrame(opcode, finalFragment, false, false, false, masked, maskingKey, content, payloadLength);
+        return create(opcode, finalFragment, false, false, false, masked, maskingKey, content, payloadLength);
     }
 
     static WebSocketFrame create(WebSocketOpcode opcode, boolean finalFragment, boolean rsv1, boolean rsv2, boolean rsv3, boolean masked, byte[] maskingKey, ByteBuf content) {
@@ -127,6 +119,7 @@ public interface WebSocketFrame extends HttpObject {
         if (payloadLength < 0) {
             throw new IllegalArgumentException("payloadLength must not be negative");
         }
+
         return DefaultWebSocketFrame.newFrame(opcode, finalFragment, rsv1, rsv2, rsv3, masked, maskingKey, content, payloadLength);
     }
 }

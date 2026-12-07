@@ -10,6 +10,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpObject;
+
 /**
  * Duplex frame codec for websocket traffic after the handshake.
  * <p>
@@ -91,9 +92,7 @@ public class WebSocketFrameDuplex implements ProtoDuplex<HttpObject, WebSocketFr
         }
     }
 
-    /**
-     * Forward the error to the codec corresponding to the current direction.
-     */
+    /** Forward the error to the codec corresponding to the current direction. */
     @Override
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         if (isRcv) {

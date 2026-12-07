@@ -17,4 +17,13 @@ package net.hasor.neta.codec.http;
  * @version : 2022-11-03
  */
 public interface FullHttpResponse extends HttpResponse, LastHttpHeaders, LastHttpContent {
+    /** Returns whether the independent trailer section contains any fields. */
+    boolean hasTrailingHeaders();
+
+    /**
+     * Returns the mutable trailer section, creating it on first access.
+     * The response owns this section and releases it with the rest of the message.
+     * Trailer fields are not included in the initial-header accessors.
+     */
+    TrailerHttpHeaders trailingHeaders();
 }

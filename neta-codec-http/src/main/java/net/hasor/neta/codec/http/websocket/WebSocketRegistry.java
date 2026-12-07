@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.SoChannel;
 import net.hasor.neta.channel.routing.PartitionKey;
+
 /**
  * Registry that stores websocket contexts by endpoint key.
  * <p>
@@ -19,11 +20,11 @@ import net.hasor.neta.channel.routing.PartitionKey;
  * @version : 2026-04-08
  */
 public final class WebSocketRegistry {
-    private static final String                                           CLOSE_CLEANUP_BOUND_KEY = WebSocketRegistry.class.getName() + ".closeCleanupBound";
-    private volatile WebSocketContext                                     connectionContext;
-    private volatile ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> streamContexts;
+    private static final String                                                    CLOSE_CLEANUP_BOUND_KEY = WebSocketRegistry.class.getName() + ".closeCleanupBound";
+    private volatile     WebSocketContext                                          connectionContext;
+    private volatile     ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> streamContexts;
 
-    private WebSocketRegistry() {
+    WebSocketRegistry() {
     }
 
     /**
@@ -37,6 +38,7 @@ public final class WebSocketRegistry {
         if (webSocketContext == null && endpointKey != null && !endpointKey.isConnectionScope()) {
             return resolve(context, WebSocketRegistryKey.connectionScope());
         }
+
         return webSocketContext;
     }
 
@@ -63,12 +65,7 @@ public final class WebSocketRegistry {
      * @return ready websocket context, or {@code null}
      */
     public static WebSocketContext resolve(SoChannel<?> channel) {
-        WebSocketRegistryKey endpointKey = resolveEndpointKey(channel);
-        WebSocketContext webSocketContext = resolve(channel, endpointKey);
-        if (webSocketContext == null && endpointKey != null && !endpointKey.isConnectionScope()) {
-            return resolve(channel, WebSocketRegistryKey.connectionScope());
-        }
-        return webSocketContext;
+        return resolve(channel, WebSocketRegistryKey.connectionScope());
     }
 
     /**
@@ -88,62 +85,26 @@ public final class WebSocketRegistry {
         return webSocketContext != null && webSocketContext.isReady() ? webSocketContext : null;
     }
 
-    //
-
-    /**
-     * Bind a websocket context to the specified endpoint in the current registry.
-     * @param context protocol context
-     * @param key endpoint key
-     * @param wsContext websocket context
-     */
-    static void bind(ProtoContext context, WebSocketRegistryKey key, WebSocketContext wsContext) {
-        if (context == null) {
-            throw new IllegalArgumentException("context must not be null.");
-        }
-
-        WebSocketRegistry registry = ensure(context);
-        registry.bind(key, wsContext);
+    void bind(ProtoContext context, WebSocketRegistryKey key, WebSocketContext wsContext) {
+        this.bind(key, wsContext);
         if (!key.isConnectionScope()) {
-            bindCloseCleanup(context, registry);
+            this.bindCloseCleanup(context.getChannel());
         }
     }
-
-    /**
-     * Remove the websocket context bound to the specified endpoint from the current registry.
-     * @param context protocol context
-     * @param key endpoint key
-     * @return removed websocket context, or {@code null}
-     */
-    static WebSocketContext remove(ProtoContext context, WebSocketRegistryKey key) {
-        if (context == null || key == null) {
-            return null;
-        }
-
-        WebSocketRegistry registry = get(context);
-        if (registry == null) {
-            return null;
-        }
-        return registry.remove(key);
-    }
-
-    //
-    //
-    //
-    //
-    //
 
     /**
      * Bind a websocket context to the specified endpoint.
      * @param endpointKey endpoint key
      * @param webSocketContext websocket context
      */
-    void bind(WebSocketRegistryKey endpointKey, WebSocketContext webSocketContext) {
+    private void bind(WebSocketRegistryKey endpointKey, WebSocketContext webSocketContext) {
         if (endpointKey == null) {
             throw new IllegalArgumentException("endpointKey must not be null.");
         }
         if (webSocketContext == null) {
             throw new IllegalArgumentException("webSocketContext must not be null.");
         }
+
         if (endpointKey.isConnectionScope()) {
             this.connectionContext = webSocketContext;
         } else {
@@ -165,11 +126,12 @@ public final class WebSocketRegistry {
             this.connectionContext = null;
             return previous;
         }
+
         ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> contexts = this.streamContexts;
         return contexts != null ? contexts.remove(endpointKey) : null;
     }
 
-    void clear() {
+    private void clear() {
         this.connectionContext = null;
         ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> contexts = this.streamContexts;
         if (contexts != null) {
@@ -189,6 +151,7 @@ public final class WebSocketRegistry {
         if (endpointKey.isConnectionScope()) {
             return this.connectionContext;
         }
+
         ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> contexts = this.streamContexts;
         return contexts != null ? contexts.get(endpointKey) : null;
     }
@@ -199,8 +162,6 @@ public final class WebSocketRegistry {
     public WebSocketContext get() {
         return this.get(WebSocketRegistryKey.connectionScope());
     }
-
-    //
 
     /**
      * Return the registry attached to the current or root protocol context.
@@ -217,11 +178,7 @@ public final class WebSocketRegistry {
             return registry;
         }
 
-        registry = context.rootContext(WebSocketRegistry.class);
-        if (registry != null) {
-            context.context(WebSocketRegistry.class, registry);
-        }
-        return registry;
+        return context.rootContext(WebSocketRegistry.class);
     }
 
     /**
@@ -236,12 +193,11 @@ public final class WebSocketRegistry {
         return channel.findProtoContext(WebSocketRegistry.class);
     }
 
-    private static void bindCloseCleanup(ProtoContext context, WebSocketRegistry registry) {
-        if (context == null || registry == null || context.getChannel() == null) {
+    private void bindCloseCleanup(SoChannel<?> channel) {
+        if (channel == null) {
             return;
         }
 
-        SoChannel<?> channel = context.getChannel();
         Object bound = channel.getAttribute(CLOSE_CLEANUP_BOUND_KEY);
         if (Boolean.TRUE.equals(bound)) {
             return;
@@ -249,10 +205,7 @@ public final class WebSocketRegistry {
 
         channel.setAttribute(CLOSE_CLEANUP_BOUND_KEY, true);
         channel.onClose(ch -> {
-            WebSocketRegistry currentRegistry = WebSocketRegistry.get(ch);
-            if (currentRegistry != null) {
-                currentRegistry.clear();
-            }
+            this.clear();
         });
     }
 
@@ -261,16 +214,15 @@ public final class WebSocketRegistry {
      * @param context protocol context
      * @return existing or newly created registry
      */
-    static WebSocketRegistry ensure(ProtoContext context) {
+    WebSocketRegistry attach(ProtoContext context) {
         WebSocketRegistry registry = get(context);
         if (registry != null) {
             return registry;
         }
 
-        registry = new WebSocketRegistry();
-        context.context(WebSocketRegistry.class, registry);
-        context.rootContext(WebSocketRegistry.class, registry);
-        return registry;
+        context.context(WebSocketRegistry.class, this);
+        context.rootContext(WebSocketRegistry.class, this);
+        return this;
     }
 
     private ConcurrentHashMap<WebSocketRegistryKey, WebSocketContext> streamContexts() {
@@ -278,6 +230,7 @@ public final class WebSocketRegistry {
         if (contexts != null) {
             return contexts;
         }
+
         synchronized (this) {
             contexts = this.streamContexts;
             if (contexts == null) {
@@ -304,12 +257,5 @@ public final class WebSocketRegistry {
         } catch (NumberFormatException e) {
             return WebSocketRegistryKey.connectionScope();
         }
-    }
-
-    private static WebSocketRegistryKey resolveEndpointKey(SoChannel<?> channel) {
-        if (channel == null) {
-            return WebSocketRegistryKey.connectionScope();
-        }
-        return WebSocketRegistryKey.connectionScope();
     }
 }

@@ -7,15 +7,19 @@
  */
 package net.hasor.neta.codec.http.websocket.extensions;
 import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.codec.http.HttpStatus;
 import net.hasor.neta.codec.http.websocket.*;
+
 /**
  * Built-in support for the legacy {@code deflate-frame} websocket extension.
  * <p>
@@ -26,10 +30,10 @@ import net.hasor.neta.codec.http.websocket.*;
  * @version : 2026-04-07
  */
 public class DeflateFrameSupport implements WebSocketExtension {
-    public static final String               EXTENSION_NAME = "deflate-frame";
+    public static final  String              EXTENSION_NAME = "deflate-frame";
     private static final DeflateFrameSupport INSTANCE       = new DeflateFrameSupport();
     private static final byte[]              DEFLATE_TAIL   = new byte[] { 0x00, 0x00, (byte) 0xFF, (byte) 0xFF };
-    private final String                     extensionName;
+    private final        String              extensionName;
 
     /**
      * Return the singleton support instance.
@@ -144,7 +148,7 @@ public class DeflateFrameSupport implements WebSocketExtension {
     }
 
     private static ByteBuf wrapPayload(ProtoContext context, byte[] bytes) {
-        if (bytes == null || bytes.length == 0) {
+        if (ArrayUtils.isEmpty(bytes)) {
             return ByteBuf.EMPTY;
         }
 
@@ -154,17 +158,6 @@ public class DeflateFrameSupport implements WebSocketExtension {
         return buffer;
     }
 
-    private static byte[] cloneMaskKey(WebSocketFrame frame) {
-        byte[] maskKey = frame.maskingKey();
-        if (maskKey == null || maskKey.length == 0) {
-            return null;
-        }
-
-        byte[] copy = new byte[maskKey.length];
-        System.arraycopy(maskKey, 0, copy, 0, maskKey.length);
-        return copy;
-    }
-
     private static byte[] deflate(byte[] input) {
         Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
         try {
@@ -172,17 +165,22 @@ public class DeflateFrameSupport implements WebSocketExtension {
             deflater.finish();
             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(16, input.length));
             byte[] buffer = new byte[256];
+
             while (!deflater.finished()) {
                 int count = deflater.deflate(buffer);
                 if (count <= 0) {
                     break;
                 }
+
                 output.write(buffer, 0, count);
             }
 
             byte[] compressed = output.toByteArray();
-            if (compressed.length >= 4 && compressed[compressed.length - 4] == 0x00 && compressed[compressed.length - 3] == 0x00 && compressed[compressed.length - 2] == (byte) 0xFF && compressed[compressed.length - 1] == (byte) 0xFF) {
-                byte[] trimmed = new byte[compressed.length - 4];
+            int tailOffset = compressed.length - DEFLATE_TAIL.length;
+            boolean canHaveFlushTail = tailOffset >= 0;
+            boolean hasFlushTail = canHaveFlushTail && Arrays.equals(compressed, tailOffset, compressed.length, DEFLATE_TAIL, 0, DEFLATE_TAIL.length);
+            if (hasFlushTail) {
+                byte[] trimmed = new byte[tailOffset];
                 System.arraycopy(compressed, 0, trimmed, 0, trimmed.length);
                 return trimmed;
             }
@@ -203,6 +201,7 @@ public class DeflateFrameSupport implements WebSocketExtension {
 
             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(16, input.length * 2));
             byte[] buffer = new byte[256];
+
             while (!inflater.finished()) {
                 int count = inflater.inflate(buffer);
                 if (count > 0) {
@@ -232,58 +231,58 @@ public class DeflateFrameSupport implements WebSocketExtension {
         }
     }
 
-    private static final class DeflateFrameRuntimeExtension implements WebSocketExtensionRuntime {
-        private final WebSocketExtensionResult negotiatedExtension;
-
-        private DeflateFrameRuntimeExtension(WebSocketExtensionResult negotiatedExtension) {
-            this.negotiatedExtension = negotiatedExtension;
-        }
+    private record DeflateFrameRuntimeExtension(WebSocketExtensionResult negotiatedExtension) implements WebSocketExtensionRuntime {
 
         @Override
-        public WebSocketExtensionResult negotiatedExtension() {
-            return this.negotiatedExtension;
-        }
-
-        @Override
-        public boolean handlesInboundFrame(WebSocketFrame frame) {
-            return frame != null && frame.isRsv1() && !frame.isRsv2() && !frame.isRsv3();
-        }
-
-        @Override
-        public boolean handlesOutboundFrame(WebSocketFrame frame) {
-            if (frame == null || frame.isRsv2() || frame.isRsv3()) {
-                return false;
-            }
-            return isDataOpcode(frame.opcode());
-        }
-
-        @Override
-        public WebSocketFrame decodeFrame(ProtoContext context, WebSocketFrame frame) {
-            WebSocketOpcode opcode = frame.opcode();
-            if (opcode == null) {
-                throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "websocket frame opcode must not be null.");
-            }
-            if (!isDataOpcode(opcode)) {
-                throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "deflate-frame does not apply to websocket control frames.");
+            public boolean handlesInboundFrame(WebSocketFrame frame) {
+                return frame != null && frame.isRsv1() && !frame.isRsv2() && !frame.isRsv3();
             }
 
-            ByteBuf content = wrapPayload(context, inflate(readPayload(frame)));
-            WebSocketFrame decodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), false, false, false, frame.isMasked(), cloneMaskKey(frame), content, content.readableBytes());
-            decodedFrame.streamId(frame.streamId());
-            return decodedFrame;
-        }
-
-        @Override
-        public WebSocketFrame encodeFrame(ProtoContext context, WebSocketFrame frame) {
-            WebSocketOpcode opcode = frame.opcode();
-            if (!isDataOpcode(opcode) || frame.isRsv1() || frame.isRsv2() || frame.isRsv3()) {
-                return frame;
+            @Override
+            public boolean handlesOutboundFrame(WebSocketFrame frame) {
+                if (frame == null || frame.isRsv2() || frame.isRsv3()) {
+                    return false;
+                }
+                return isDataOpcode(frame.opcode());
             }
 
-            ByteBuf content = wrapPayload(context, deflate(readPayload(frame)));
-            WebSocketFrame encodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), true, false, false, frame.isMasked(), cloneMaskKey(frame), content, content.readableBytes());
-            encodedFrame.streamId(frame.streamId());
-            return encodedFrame;
+            @Override
+            public WebSocketFrame decodeFrame(ProtoContext context, WebSocketFrame frame) {
+                WebSocketOpcode opcode = frame.opcode();
+                if (opcode == null) {
+                    throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "websocket frame opcode must not be null.");
+                }
+                if (!isDataOpcode(opcode)) {
+                    throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "deflate-frame does not apply to websocket control frames.");
+                }
+
+                ByteBuf content = wrapPayload(context, inflate(readPayload(frame)));
+                WebSocketFrame decodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), false, false, false, frame.isMasked(), frame.maskingKey(), content, content.readableBytes());
+                decodedFrame.streamId(frame.streamId());
+                return decodedFrame;
+            }
+
+            @Override
+            public WebSocketFrame encodeFrame(ProtoContext context, WebSocketFrame frame) {
+                WebSocketOpcode opcode = frame.opcode();
+                if (!isDataOpcode(opcode) || frame.isRsv1() || frame.isRsv2() || frame.isRsv3()) {
+                    return frame;
+                }
+
+                ByteBuf content = wrapPayload(context, deflate(readPayload(frame)));
+                WebSocketFrame encodedFrame = WebSocketFrame.create(frame.opcode(), frame.isFinalFragment(), true, false, false, frame.isMasked(), frame.maskingKey(), content, content.readableBytes());
+                encodedFrame.streamId(frame.streamId());
+                return encodedFrame;
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof DeflateFrameRuntimeExtension other && Objects.equals(this.negotiatedExtension, other.negotiatedExtension);
+            }
+
+        @Override
+            public String toString() {
+                return "DeflateFrameRuntimeExtension[negotiatedExtension=" + this.negotiatedExtension + "]";
+            }
         }
-    }
 }

@@ -8,14 +8,13 @@
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoExceptionHolder;
-import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.codec.http.DefaultHttpByteBuf;
+import net.hasor.neta.codec.http.DefaultLastHttpContent;
 import net.hasor.neta.codec.http.HttpObject;
+import net.hasor.neta.codec.http.HttpObjectUtils;
+
 /**
  * Encode {@link WebSocketFrame} into upgraded HTTP payload objects.
  * <p>
@@ -40,15 +39,19 @@ import net.hasor.neta.codec.http.HttpObject;
  * @version : 2026-02-18
  */
 public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpObject> {
-    private static final Logger              logger           = Logger.getLogger(WebSocketFrameEncoder.class);
-    private static final int                 XOR_SCRATCH_SIZE = 4096;
+    private static final Logger              logger            = Logger.getLogger(WebSocketFrameEncoder.class);
+    private static final int                 XOR_SCRATCH_SIZE  = 4096;
     private static final byte                MASK_RULE_UNKNOWN = 0;
     private static final byte                MASK_RULE_REQUIRE = 1;
     private static final byte                MASK_RULE_REJECT  = 2;
-    private static final ThreadLocal<byte[]> XOR_SCRATCH      = ThreadLocal.withInitial(() -> new byte[XOR_SCRATCH_SIZE]);
-    private final WebSocketVersion           defaultVersion;
-    private final boolean                    detectVersion;
-    private byte                             outboundMaskRule;
+    private static final ThreadLocal<byte[]> XOR_SCRATCH       = ThreadLocal.withInitial(() -> new byte[XOR_SCRATCH_SIZE]);
+    private final        WebSocketVersion    defaultVersion;
+    private final        boolean             detectVersion;
+    private              byte                outboundMaskRule;
+    private              boolean             closeEncoded;
+    private              boolean             closeOutputRequested;
+    private              boolean             outputEnded;
+    private              long                closeStreamId;
 
     /**
      * Create an encoder for the specified WebSocket protocol version.
@@ -90,18 +93,35 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
 
     // RFC 6455 encoding (V7, V8, V13)
 
+    @Override
+    public boolean onEvent(ProtoContext context, SoEvent event) {
+        if (event.getData() != InternalUtils.CloseOutputRequest.INSTANCE) {
+            return true;
+        }
+
+        this.closeOutputRequested = true;
+        context.flush().onFinal(future -> {
+            if (future.isCancelled() || future.getCause() != null) {
+                InternalUtils.executeCloseAction(context, WebSocketCloseType.TERMINATE);
+            }
+        });
+        return false;
+    }
+
     /**
      * Encode outbound WebSocket frames into HTTP payload objects.
      */
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
         WebSocketVersion version = resolveVersion(context);
-        while (src.hasMore()) {
-            WebSocketFrame inputFrame = src.takeMessage();
+        while (src.hasMore() && dst.hasSlot()) {
+            WebSocketFrame inputFrame = src.peekMessage();
             if (inputFrame == null) {
+                src.takeMessage();
                 continue;
             }
 
+            boolean consume = true;
             try {
                 ByteBuf encoded;
                 if (version.isRfc6455Framing()) {
@@ -110,9 +130,51 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
                     encoded = encodeHixie76(context, inputFrame);
                 }
 
-                dst.offerMessage(DefaultHttpByteBuf.newInstance(encoded, inputFrame.streamId()));
+                HttpObject output = InternalUtils.isTerminalFrame(context, inputFrame) ? HttpObjectUtils.newLastContent(encoded).streamId(inputFrame.streamId()) : HttpObjectUtils.wrapBytes(encoded, inputFrame.streamId());
+                boolean accepted = false;
+
+                try {
+                    accepted = dst.offerMessage(output);
+                    if (!accepted) {
+                        // A shared queue may reserve the last slot after hasSlot().
+                        consume = false;
+                        return ProtoStatus.Next;
+                    }
+
+                    if (inputFrame.opcode() == WebSocketOpcode.CLOSE) {
+                        this.closeEncoded = true;
+                        this.closeStreamId = inputFrame.streamId();
+                        this.outputEnded = output instanceof DefaultLastHttpContent;
+                    }
+                } finally {
+                    if (!accepted) {
+                        output.release();
+                    }
+                }
             } finally {
-                inputFrame.release();
+                if (consume) {
+                    src.takeMessage();
+                    InternalUtils.replaceTerminalFrame(context, inputFrame, null);
+                    inputFrame.release();
+                }
+            }
+        }
+
+        boolean endOutputPending = this.closeOutputRequested && this.closeEncoded && !this.outputEnded;
+        if (endOutputPending && dst.hasSlot()) {
+            // Use the same queue as the CLOSE bytes, including when downstream is flow-blocked.
+            HttpObject end = HttpObjectUtils.newLastContent().streamId(this.closeStreamId);
+            boolean accepted = false;
+
+            try {
+                accepted = dst.offerMessage(end);
+                if (accepted) {
+                    this.outputEnded = true;
+                }
+            } finally {
+                if (!accepted) {
+                    end.release();
+                }
             }
         }
 
@@ -120,8 +182,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
     }
 
     /**
-     * Handle encoding errors. The encoder itself is stateless and does not keep
-     * buffered frame state.
+     * Report encoding errors. Pending input remains owned by the pipeline.
      */
     @Override
     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) throws Throwable {
@@ -136,12 +197,15 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
     }
 
     /**
-     * Close the encoder. No additional cleanup is required because no buffered
-     * state is retained.
+     * Reset per-stream framing and close-handshake state.
      */
     @Override
     public void onClose(ProtoContext context) {
         this.outboundMaskRule = MASK_RULE_UNKNOWN;
+        this.closeEncoded = false;
+        this.closeOutputRequested = false;
+        this.outputEnded = false;
+        this.closeStreamId = 0;
     }
 
     // Hixie-76 encoding (V0)
@@ -156,6 +220,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
         // Determine how many 7-bit groups are needed.
         int groups = 1;
         int tmp = length;
+
         while (tmp > 0x7F) {
             groups++;
             tmp >>= 7;
@@ -192,7 +257,6 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
 
         ByteBuf out = context.byteBufAllocator().buffer(headerSize + payloadLen, Integer.MAX_VALUE);
 
-        // Byte 0: FIN + opcode
         byte byte0 = (byte) ((frame.isFinalFragment() ? 0x80 : 0x00) |//
                 (frame.isRsv1() ? 0x40 : 0x00) |                      //
                 (frame.isRsv2() ? 0x20 : 0x00) |                      //
@@ -227,11 +291,14 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
                 byte[] scratch = XOR_SCRATCH.get();
                 int remaining = payloadLen;
                 int srcOff = 0;
+
                 while (remaining > 0) {
                     int chunk = Math.min(remaining, XOR_SCRATCH_SIZE);
                     content.getBytes(srcOff, scratch, 0, chunk);
+
                     int j = 0;
                     int chunk4 = chunk & ~3;
+
                     for (; j < chunk4; j += 4) {
                         scratch[j] ^= maskKey[0];
                         scratch[j + 1] ^= maskKey[1];
@@ -241,6 +308,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
                     for (; j < chunk; j++) {
                         scratch[j] ^= maskKey[j & 3];
                     }
+
                     out.writeBytes(scratch, 0, chunk);
                     srcOff += chunk;
                     remaining -= chunk;
@@ -273,6 +341,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
             // Calculate length encoding size
             int tmpLen = payloadLen;
             int lengthBytes = 1;
+
             while (tmpLen > 0x7F) {
                 lengthBytes++;
                 tmpLen >>= 7;
@@ -327,6 +396,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
         } else {
             senderIsClient = maskRule == MASK_RULE_REQUIRE;
         }
+
         if (maskRule == MASK_RULE_REQUIRE && !masked) {
             throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "client-to-server websocket frames must be masked.");
         }

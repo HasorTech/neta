@@ -8,7 +8,10 @@
 package net.hasor.neta.codec.http.cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Encodes one or more {@link Cookie} objects into an HTTP request-side {@code Cookie} header value.
  * <p>Request cookies contain only {@code name=value} pairs separated by {@code "; "}, as defined by
@@ -38,7 +41,7 @@ public final class CookieEncoder {
      * @throws IllegalArgumentException if {@code cookies} is {@code null} or empty
      */
     public static void encode(ByteBuf dst, Cookie... cookies) {
-        if (cookies == null || cookies.length == 0) {
+        if (ArrayUtils.isEmpty(cookies)) {
             throw new IllegalArgumentException("at least one cookie is required");
         }
         for (int i = 0; i < cookies.length; i++) {
@@ -58,9 +61,10 @@ public final class CookieEncoder {
      * @throws IllegalArgumentException if {@code cookies} is {@code null} or empty
      */
     public static void encode(ByteBuf dst, Collection<? extends Cookie> cookies) {
-        if (cookies == null || cookies.isEmpty()) {
+        if (CollectionUtils.isEmpty(cookies)) {
             throw new IllegalArgumentException("at least one cookie is required");
         }
+
         boolean first = true;
         for (Cookie cookie : cookies) {
             if (first) {
@@ -83,7 +87,7 @@ public final class CookieEncoder {
      * @throws IllegalArgumentException if {@code cookies} is {@code null} or empty
      */
     public static String encode(Cookie... cookies) {
-        if (cookies == null || cookies.length == 0) {
+        if (ArrayUtils.isEmpty(cookies)) {
             throw new IllegalArgumentException("at least one cookie is required");
         }
 
@@ -92,12 +96,14 @@ public final class CookieEncoder {
         for (int i = 0; i < cookies.length; i++) {
             Cookie c = cookies[i];
             totalLen += c.name().length() + 1 + c.value().length();
-            if (i > 0)
+            if (i > 0) {
                 totalLen += 2; // "; "
+            }
         }
 
         char[] buf = new char[totalLen];
         int pos = 0;
+
         for (int i = 0; i < cookies.length; i++) {
             if (i > 0) {
                 buf[pos++] = ';';
@@ -111,6 +117,7 @@ public final class CookieEncoder {
             value.getChars(0, value.length(), buf, pos);
             pos += value.length();
         }
+
         return new String(buf, 0, pos);
     }
 
@@ -123,11 +130,13 @@ public final class CookieEncoder {
      * @throws IllegalArgumentException if {@code cookies} is {@code null} or empty
      */
     public static String encode(Collection<? extends Cookie> cookies) {
-        if (cookies == null || cookies.isEmpty()) {
+        if (CollectionUtils.isEmpty(cookies)) {
             throw new IllegalArgumentException("at least one cookie is required");
         }
+
         StringBuilder sb = new StringBuilder(cookies.size() * 24);
         boolean first = true;
+
         for (Cookie cookie : cookies) {
             if (first) {
                 first = false;
@@ -136,6 +145,7 @@ public final class CookieEncoder {
             }
             sb.append(cookie.name()).append('=').append(cookie.value());
         }
+
         return sb.toString();
     }
 }

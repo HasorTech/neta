@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -15,8 +14,8 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpInitialLineScannerTest extends AbstractHttpTest {
     @Test
@@ -27,7 +26,7 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
             input.src.offerMessage(packet);
             long allocations = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
             assertSame(packet, input.read(64));
-            assertNull(input.state.initialLineBuffer);
+            assertFalse(input.state.hasPendingInitialBytes());
             assertEquals(allocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations());
             input.consume(packet);
             assertEquals("Host: stable\r\n\r\nbody", packet.getString(0, packet.readableBytes(), StandardCharsets.US_ASCII));
@@ -49,11 +48,12 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                 input.src.offerMessage(ByteBuf.EMPTY);
                 input.src.offerMessage(last);
                 ByteBuf line = input.read(64);
-                assertSame(input.state.initialLineBuffer, line);
+                assertNotSame(last, line);
                 assertEquals("POST /upload HTTP/1.1\r\n", line.getString(0, line.readableBytes(), StandardCharsets.US_ASCII));
                 input.consume(line);
+
                 assertTrue(line.isFree());
-                assertNull(input.state.initialLineBuffer);
+                assertFalse(input.state.hasPendingInitialBytes());
                 assertSame(last, input.src.peekMessage());
                 assertEquals("Host: stable\r\n\r\nbody", last.getString(0, last.readableBytes(), StandardCharsets.US_ASCII));
             } finally {
@@ -67,28 +67,28 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
         try (Input input = new Input()) {
             String text = "GET /" + "x".repeat(240) + " HTTP/1.1\r\n";
             byte[] wire = text.getBytes(StandardCharsets.US_ASCII);
+
             for (int i = 0; i < wire.length; i++) {
                 ByteBuffer packet = ByteBuffer.allocateDirect(3);
                 packet.put((byte) 'x').put(wire[i]).flip();
                 ByteBuf buffer = ByteBuf.wrap(packet.asReadOnlyBuffer());
                 buffer.skipReadableBytes(1);
                 input.src.offerMessage(buffer);
-                ByteBuf old = input.state.initialLineBuffer;
-                int oldCapacity = old == null ? 0 : old.capacity();
                 ByteBuf result = input.read(wire.length - 2);
-                assertTrue(input.state.initialLineBuffer.capacity() <= wire.length);
-                if (input.state.initialLineBuffer.capacity() > oldCapacity && old != null) {
-                    assertTrue(old.isFree());
-                }
                 if (i < wire.length - 1) {
                     assertNull(result);
                     assertEquals(0, input.src.queueSize());
+                    assertEquals(input.activeCount + 1, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations());
+                    assertTrue(ByteBufAllocator.DEFAULT.metric().totalActiveBytes() - input.activeBytes <= wire.length);
                 } else {
+                    assertTrue(result.capacity() <= wire.length);
                     assertEquals(text, result.getString(0, result.readableBytes(), StandardCharsets.US_ASCII));
                     input.consume(result);
+                    assertTrue(result.isFree());
                 }
             }
-            assertNull(input.state.initialLineBuffer);
+
+            assertFalse(input.state.hasPendingInitialBytes());
         }
     }
 
@@ -105,11 +105,12 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                         input.src.offerMessage(ascii(text.substring(split) + "tail"));
                         result = input.read(64);
                     }
+
                     assertNotNull(result);
-                    assertEquals(text.length() - 1, input.state.initialLineFeedIndex);
+                    assertEquals(text.length() - 1, input.state.scanner.lineFeedIndex());
                     assertEquals(text, result.getString(0, text.length(), StandardCharsets.US_ASCII));
                     input.consume(result);
-                    assertNull(input.state.initialLineBuffer);
+                    assertFalse(input.state.hasPendingInitialBytes());
                 }
             }
         }
@@ -121,11 +122,11 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
             for (String fragment : new String[] { "x", "\r" }) {
                 input.src.offerMessage(ascii(fragment));
                 assertNull(input.read(1));
-                assertEquals(3, input.state.initialLineBuffer.capacity());
+                assertEquals(input.activeBytes + 3, ByteBufAllocator.DEFAULT.metric().totalActiveBytes());
             }
             input.src.offerMessage(ascii("\nnext"));
             ByteBuf line = input.read(1);
-            assertEquals(2, input.state.initialLineFeedIndex);
+            assertEquals(2, input.state.scanner.lineFeedIndex());
             input.consume(line);
             assertEquals("next", input.src.peekMessage().getString(0, 4, StandardCharsets.US_ASCII));
         }
@@ -140,15 +141,19 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                     assertNull(input.read(32));
                 }
                 input.src.offerMessage(ascii("x".repeat(1000)));
+                long activeBeforeFailure = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
                 try {
                     input.read(32);
                     fail("Expected an initial line limit failure without waiting for LF");
-                } catch (HttpInitialLineTooLongException expected) {
+                } catch (HttpSizeLimitException expected) {
+                    assertEquals(HttpStatus.NOT_IMPLEMENTED, expected.status());
                     assertEquals(32, expected.limit());
                 }
-                assertTrue(input.state.initialLineBuffer == null || input.state.initialLineBuffer.capacity() <= 34);
+
+                assertEquals(activeBeforeFailure, ByteBufAllocator.DEFAULT.metric().totalActiveBytes());
+
                 input.state.releaseAndReset();
-                assertNull(input.state.initialLineBuffer);
+                assertFalse(input.state.hasPendingInitialBytes());
             }
         }
     }
@@ -170,20 +175,26 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
     }
 
     @Test
-    public void requestAndResponseKeepIndependentPartialLines() {
-        HttpContext context = new HttpContext();
-        try (Input request = new Input(context.req); Input response = new Input(context.resp)) {
-            request.src.offerMessage(ascii("GET /"));
-            response.src.offerMessage(ascii("HTTP/1.1 "));
-            assertNull(request.read(64));
-            assertNull(response.read(64));
-            context.req.releaseAndReset();
-            assertNotNull(context.resp.initialLineBuffer);
-            response.src.offerMessage(ascii("200 OK\r\n"));
-            ByteBuf line = response.read(64);
-            assertEquals("HTTP/1.1 200 OK\r\n", line.getString(0, line.readableBytes(), StandardCharsets.US_ASCII));
-            response.consume(line);
-        }
+    public void requestAndResponseKeepIndependentPartialLines() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = pipe(neta, true, 64);
+            HttpContextImpl context = pipe.channel().findProtoContext(HttpContextImpl.class);
+
+            try (Input request = new Input(context.req); Input response = new Input(context.resp)) {
+                request.src.offerMessage(ascii("GET /"));
+                response.src.offerMessage(ascii("HTTP/1.1 "));
+
+                assertNull(request.read(64));
+                assertNull(response.read(64));
+
+                context.req.releaseAndReset();
+                assertTrue(context.resp.hasPendingInitialBytes());
+                response.src.offerMessage(ascii("200 OK\r\n"));
+                ByteBuf line = response.read(64);
+                assertEquals("HTTP/1.1 200 OK\r\n", line.getString(0, line.readableBytes(), StandardCharsets.US_ASCII));
+                response.consume(line);
+            }
+        });
     }
 
     @Test
@@ -193,12 +204,15 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                 autoCloseNeta(neta -> {
                     VirtualPipe pipe = pipe(neta, request, 64);
                     List<HttpObject> out = new ArrayList<>();
+
                     try {
                         out.addAll(receiveAndIntBound(pipe, ascii(wire.substring(0, 2))));
-                        assertNotNull(state(pipe, request).initialLineBuffer);
+                        assertTrue(state(pipe, request).hasPendingInitialBytes());
+
                         out.addAll(receiveAndIntBound(pipe, ascii(wire.substring(2))));
+
                         assertFalse(pipe.channelInboundErrors().isEmpty());
-                        assertNull(state(pipe, request).initialLineBuffer);
+                        assertFalse(state(pipe, request).hasPendingInitialBytes());
                     } finally {
                         free(out);
                     }
@@ -216,16 +230,18 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                     autoCloseNeta(neta -> {
                         VirtualPipe pipe = pipe(neta, request, valid.length());
                         List<HttpObject> out = new ArrayList<>();
+
                         try {
                             if (fragmented) {
                                 out.addAll(receiveAndIntBound(pipe, ascii(valid)));
                                 assertTrue(out.isEmpty());
+
                                 out.addAll(receiveAndIntBound(pipe, ascii("x" + ending)));
                             } else {
                                 out.addAll(receiveAndIntBound(pipe, ascii(valid + "x" + ending)));
                             }
                             assertFalse(pipe.channelInboundErrors().isEmpty());
-                            assertNull(state(pipe, request).initialLineBuffer);
+                            assertFalse(state(pipe, request).hasPendingInitialBytes());
                         } finally {
                             free(out);
                         }
@@ -238,16 +254,17 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
     @Test
     public void closingEitherDecoderReleasesPartialLine() throws Throwable {
         for (boolean request : new boolean[] { true, false }) {
-            HttpContext.DecodeState<?>[] saved = new HttpContext.DecodeState<?>[1];
+            HttpContextImpl.DecodeState<?>[] saved = new HttpContextImpl.DecodeState<?>[1];
             long count = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
             long bytes = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
             autoCloseNeta(neta -> {
                 VirtualPipe pipe = pipe(neta, request, 512);
                 assertTrue(receiveAndIntBound(pipe, ascii(request ? "GET /partial" : "HTTP/1.1 200 part")).isEmpty());
                 saved[0] = state(pipe, request);
-                assertNotNull(saved[0].initialLineBuffer);
+                assertTrue(saved[0].hasPendingInitialBytes());
             });
-            assertNull(saved[0].initialLineBuffer);
+
+            assertFalse(saved[0].hasPendingInitialBytes());
             assertEquals(count, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations());
             assertEquals(bytes, ByteBufAllocator.DEFAULT.metric().totalActiveBytes());
         }
@@ -259,21 +276,24 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
             autoCloseNeta(neta -> {
                 VirtualPipe pipe = pipe(neta, request, 512);
                 assertTrue(receiveAndIntBound(pipe, ascii(request ? "GET /partial" : "HTTP/1.1 200 part")).isEmpty());
+
                 pipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
-                assertNull(state(pipe, request).initialLineBuffer);
+                assertFalse(state(pipe, request).hasPendingInitialBytes());
+
                 List<HttpObject> raw = receiveAndIntBound(pipe, ascii("opaque"));
                 try {
                     assertEquals(1, raw.size());
-                    assertTrue(raw.get(0) instanceof HttpByteBuf);
+                    assertInstanceOf(HttpByteBuf.class, raw.get(0));
                 } finally {
                     free(raw);
                 }
+
                 pipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-                List<HttpObject> out = receiveAndIntBound(pipe, ascii(request ? "GET /next HTTP/1.1\r\n\r\n" : "HTTP/1.1 204 No Content\r\n\r\n"));
+                List<HttpObject> out = receiveAndIntBound(pipe, ascii(request ? "GET /next HTTP/1.1\r\nHost: example.test\r\n\r\n" : "HTTP/1.1 204 No Content\r\n\r\n"));
                 try {
                     assertEquals(3, out.size());
                     assertTrue(pipe.channelInboundErrors().isEmpty());
-                    assertTrue(out.get(2) instanceof LastHttpContent);
+                    assertInstanceOf(LastHttpContent.class, out.get(2));
                 } finally {
                     free(out);
                 }
@@ -288,6 +308,7 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
             String reason = "custom".repeat(50);
             String wire = "\r\n\nHTTP/1.1 299 " + reason + "\nContent-Length: 0\n\n";
             List<HttpObject> out = new ArrayList<>();
+
             try {
                 for (int offset = 0; offset < wire.length(); offset += 7) {
                     out.addAll(receiveAndIntBound(pipe, ascii(wire.substring(offset, Math.min(offset + 7, wire.length())))));
@@ -297,7 +318,7 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
                 HttpResponse response = (HttpResponse) out.get(0);
                 assertEquals(299, response.status().code());
                 assertEquals(reason, response.status().reasonPhrase());
-                assertNull(state(pipe, false).initialLineBuffer);
+                assertFalse(state(pipe, false).hasPendingInitialBytes());
             } finally {
                 free(out);
             }
@@ -314,37 +335,38 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
         }, request ? VrtSoConfig.asServer() : VrtSoConfig.asClient());
     }
 
-    private static HttpContext.DecodeState<?> state(VirtualPipe pipe, boolean request) {
-        HttpContext context = pipe.channel().findProtoContext(HttpContext.class);
+    private static HttpContextImpl.DecodeState<?> state(VirtualPipe pipe, boolean request) {
+        HttpContextImpl context = pipe.channel().findProtoContext(HttpContextImpl.class);
         return request ? context.req : context.resp;
     }
 
     private static class Input implements AutoCloseable {
-        final ProtoQueue<ByteBuf> src = new ProtoQueue<>(8);
-        final HttpContext.DecodeState<?> state;
-        final long activeCount = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
-        final long activeBytes = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
+        final ProtoQueue<ByteBuf>        src         = new ProtoQueue<>(8);
+        final HttpContextImpl.DecodeState<?> state;
+        final long                       activeCount = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
+        final long                       activeBytes = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
 
-        Input() {
-            this(new HttpContext.RequestDecodeState());
+        private Input() {
+            this(new HttpContextImpl.RequestDecodeState());
         }
 
-        Input(HttpContext.DecodeState<?> state) {
+        private Input(HttpContextImpl.DecodeState<?> state) {
             this.state = state;
         }
 
-        ByteBuf read(int limit) {
-            return HttpInitialLineScanner.read(this.src, this.state, limit);
+        private ByteBuf read(int limit) {
+            return this.state instanceof HttpContextImpl.RequestDecodeState ? this.state.scanner.readRequestLine(this.src, limit) : this.state.scanner.readResponseLine(this.src, limit);
         }
 
-        void consume(ByteBuf line) {
-            HttpInitialLineScanner.consume(this.state, line, this.state.initialLineFeedIndex + 1);
+        private void consume(ByteBuf line) {
+            this.state.scanner.consumeFramingLine(line, this.state.scanner.lineFeedIndex() + 1);
         }
 
         @Override
         public void close() {
             this.src.clearAndRelease();
             this.state.releaseAndReset();
+
             assertEquals(this.activeCount, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations());
             assertEquals(this.activeBytes, ByteBufAllocator.DEFAULT.metric().totalActiveBytes());
         }

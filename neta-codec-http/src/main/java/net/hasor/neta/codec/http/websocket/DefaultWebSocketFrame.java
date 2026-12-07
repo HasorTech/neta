@@ -20,7 +20,7 @@ import net.hasor.neta.codec.http.AbstractHttpObject;
  */
 final class DefaultWebSocketFrame extends AbstractHttpObject<WebSocketFrame> implements WebSocketFrame {
     private static final RecycleObjectPool<DefaultWebSocketFrame> RECYCLER   = new RecycleObjectPool<>(//
-            DefaultWebSocketFrame::new, DefaultWebSocketFrame::resetState, DefaultWebSocketFrame::onRecycle);
+            DefaultWebSocketFrame::new, DefaultWebSocketFrame::resetState, DefaultWebSocketFrame::resetState);
     private              boolean                                  finalFragment;
     private              boolean                                  rsv1;
     private              boolean                                  rsv2;
@@ -37,11 +37,6 @@ final class DefaultWebSocketFrame extends AbstractHttpObject<WebSocketFrame> imp
     }
 
     private void resetState() {
-        this.opcode = null;
-        this.resetHttpObjectState();
-    }
-
-    private void onRecycle() {
         this.opcode = null;
         this.resetHttpObjectState();
     }
@@ -157,10 +152,6 @@ final class DefaultWebSocketFrame extends AbstractHttpObject<WebSocketFrame> imp
         this.masked = false;
         this.hasMaskingKey = false;
         this.payloadLength = 0;
-        this.recycle();
-    }
-
-    private void recycle() {
         RECYCLER.recycle(this);
     }
 
@@ -209,6 +200,7 @@ final class DefaultWebSocketFrame extends AbstractHttpObject<WebSocketFrame> imp
             frame.maskingKey[3] = maskingKey[3];
             frame.hasMaskingKey = true;
         }
+
         frame.content = content;
         frame.payloadLength = payloadLength;
         frame.opcode = opcode;

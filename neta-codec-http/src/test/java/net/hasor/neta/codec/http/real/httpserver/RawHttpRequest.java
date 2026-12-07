@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.real.httpserver;
-
 import java.nio.charset.StandardCharsets;
 
 public final class RawHttpRequest {

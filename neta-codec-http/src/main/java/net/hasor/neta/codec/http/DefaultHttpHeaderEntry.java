@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http;
 import java.nio.charset.StandardCharsets;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.ref.RecycleObjectPool;
 import net.hasor.neta.bytebuf.AbstractReferenceHolder;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -17,15 +18,16 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2026-03-10
  */
 public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
-    static final RecycleObjectPool<DefaultHttpHeaderEntry> RECYCLER = new RecycleObjectPool<>(//
+    private static final RecycleObjectPool<DefaultHttpHeaderEntry> RECYCLER = new RecycleObjectPool<>(//
             DefaultHttpHeaderEntry::new, DefaultHttpHeaderEntry::resetRefCnt, DefaultHttpHeaderEntry::onRecycle);
-    private      CharSequence                              name;
-    private      CharSequence                              value;
-    private      ByteBuf                                   source;
-    private      int                                       nameOffset;
-    private      int                                       nameLength;
-    private      int                                       valueOffset;
-    private      int                                       valueLength;
+    private              CharSequence                              name;
+    private              CharSequence                              value;
+    private              ByteBuf                                   source;
+    private              int                                       nameOffset;
+    private              int                                       nameLength;
+    private              int                                       valueOffset;
+    private              int                                       valueLength;
+    private              boolean                                   sensitive;
 
     private DefaultHttpHeaderEntry() {
     }
@@ -38,19 +40,22 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         this.nameLength = 0;
         this.valueOffset = 0;
         this.valueLength = 0;
+        this.sensitive = false;
     }
 
     private void onRecycle() {
-        if (this.name != null && !(this.name instanceof String)) {
-            HttpCharSequences.release(this.name);
-        }
-        if (this.value != null && !(this.value instanceof String)) {
-            HttpCharSequences.release(this.value);
-        }
-        if (this.source != null && !this.source.isFree()) {
-            this.source.release();
-        }
+        CharSequence name = this.name;
+        CharSequence value = this.value;
+        ByteBuf source = this.source;
+        // A release callback can inspect this entry. Detach its old fields first.
         this.resetState();
+
+        Throwable failure = HttpObjectCleanup.release(name, null);
+        failure = HttpObjectCleanup.release(value, failure);
+        if (source != null && !source.isFree()) {
+            failure = HttpObjectCleanup.release(source, failure);
+        }
+        HttpObjectCleanup.rethrow(failure);
     }
 
     /**
@@ -66,22 +71,22 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         this.initEntry(name, value);
     }
 
-    static DefaultHttpHeaderEntry newEntry(String name, String value) {
-        return newEntry((CharSequence) name, value);
-    }
-
-    static DefaultHttpHeaderEntry newEntry(CharSequence name, CharSequence value) {
+    static DefaultHttpHeaderEntry newEntry(CharSequence name, CharSequence value, boolean sensitive) {
         DefaultHttpHeaderEntry entry = RECYCLER.get();
         entry.initEntry(name, value);
+        entry.sensitive = sensitive;
         return entry;
     }
 
-    static DefaultHttpHeaderEntry newOwnedEntry(ByteBuf source, int nameOffset, int nameLength, int valueOffset, int valueLength) {
-        DefaultHttpHeaderEntry entry = RECYCLER.get();
-        entry.initEntry(source, nameOffset, nameLength, valueOffset, valueLength, false);
-        return entry;
+    boolean isSensitive() {
+        return this.sensitive;
     }
 
+    void sensitive(boolean sensitive) {
+        this.sensitive = sensitive;
+    }
+
+    // The store supplies its own retained reference when an unresolved field is exposed.
     static DefaultHttpHeaderEntry materializeDecodedEntry(ByteBuf source, int nameOffset, int nameLength, int valueOffset, int valueLength, String name, String value) {
         DefaultHttpHeaderEntry entry = RECYCLER.get();
         entry.name = name;
@@ -107,7 +112,7 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
     }
 
     private void initEntry(CharSequence name, CharSequence value) {
-        if (HttpCharSequences.isBlank(name)) {
+        if (StringUtils.isBlank(name)) {
             throw new IllegalArgumentException("name must not be empty");
         }
         if (value == null) {
@@ -123,43 +128,6 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         this.valueLength = 0;
     }
 
-    private void initEntry(CharSequence name, ByteBuf source, int valueOffset, int valueLength, boolean retainSource) {
-        if (HttpCharSequences.isBlank(name)) {
-            throw new IllegalArgumentException("name must not be empty");
-        }
-        if (source == null) {
-            throw new IllegalArgumentException("source must not be null");
-        }
-        if (valueOffset < 0 || valueLength < 0) {
-            throw new IllegalArgumentException("value range must not be negative");
-        }
-
-        this.name = name;
-        this.value = valueLength == 0 ? "" : null;
-        this.source = valueLength == 0 ? null : (retainSource ? source.retain() : source);
-        this.nameOffset = 0;
-        this.nameLength = 0;
-        this.valueOffset = valueOffset;
-        this.valueLength = valueLength;
-    }
-
-    private void initEntry(ByteBuf source, int nameOffset, int nameLength, int valueOffset, int valueLength, boolean retainSource) {
-        if (source == null) {
-            throw new IllegalArgumentException("source must not be null");
-        }
-        if (nameOffset < 0 || nameLength <= 0 || valueOffset < 0 || valueLength < 0) {
-            throw new IllegalArgumentException("name/value range must not be negative or empty");
-        }
-
-        this.name = null;
-        this.value = valueLength == 0 ? "" : null;
-        this.source = retainSource ? source.retain() : source;
-        this.nameOffset = nameOffset;
-        this.nameLength = nameLength;
-        this.valueOffset = valueOffset;
-        this.valueLength = valueLength;
-    }
-
     /**
      * Return the header name.
      * @return header name
@@ -169,11 +137,13 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         if (current instanceof String) {
             return (String) current;
         }
-        String resolved = current != null ? HttpCharSequences.materialize(current) : this.readSourceSlice(this.nameOffset, this.nameLength);
+
+        String resolved = current != null ? current.toString() : this.readSourceSlice(this.nameOffset, this.nameLength);
         this.name = resolved;
         if (this.value instanceof String) {
             this.releaseSourceIfResolved();
         }
+        HttpCharSequences.release(current);
         return resolved;
     }
 
@@ -186,11 +156,13 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         if (current instanceof String) {
             return (String) current;
         }
-        String resolved = current != null ? HttpCharSequences.materialize(current) : this.readSourceSlice(this.valueOffset, this.valueLength);
+
+        String resolved = current != null ? current.toString() : this.readSourceSlice(this.valueOffset, this.valueLength);
         this.value = resolved;
         if (this.name instanceof String) {
             this.releaseSourceIfResolved();
         }
+        HttpCharSequences.release(current);
         return resolved;
     }
 
@@ -208,34 +180,20 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
         return HttpCharSequences.parseLong(this.value);
     }
 
-    boolean hasNonBlankValue() {
+    boolean valueContainsTokenIgnoreCase(CharSequence expected) {
         if (this.value == null && this.source != null) {
-            return !HttpCharSequences.isBlank(this.source, this.valueOffset, this.valueLength);
+            return HttpCharSequences.containsTokenIgnoreCase(this.source, this.valueOffset, this.valueLength, expected);
         }
-        return !HttpCharSequences.isBlank(this.value);
-    }
-
-    boolean valueEqualsIgnoreCase(CharSequence expected) {
-        if (this.value == null && this.source != null) {
-            return HttpCharSequences.equalsIgnoreCase(this.source, this.valueOffset, this.valueLength, expected);
-        }
-        return HttpCharSequences.equalsIgnoreCase(this.value, expected);
-    }
-
-    boolean valueContainsIgnoreCase(CharSequence expected) {
-        if (this.value == null && this.source != null) {
-            return HttpCharSequences.containsIgnoreCase(this.source, this.valueOffset, this.valueLength, expected);
-        }
-        return HttpCharSequences.containsIgnoreCase(this.value, expected);
-    }
-
-    DefaultHttpHeaderEntry materializeCopy() {
-        return newEntry(this.getName(), this.getValue());
+        return HttpCharSequences.containsTokenIgnoreCase(this.value, expected);
     }
 
     @Override
     protected void deallocate() {
-        RECYCLER.recycle(this);
+        if (this.getClass() == DefaultHttpHeaderEntry.class) {
+            RECYCLER.recycle(this);
+        } else {
+            this.onRecycle();
+        }
     }
 
     private String readSourceSlice(int offset, int length) {
@@ -243,7 +201,7 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
             return "";
         }
         try {
-            return this.source.getString(offset, length, StandardCharsets.US_ASCII);
+            return this.source.getString(offset, length, StandardCharsets.ISO_8859_1);
         } catch (IllegalStateException e) {
             return "";
         }
@@ -254,12 +212,13 @@ public class DefaultHttpHeaderEntry extends AbstractReferenceHolder {
             return;
         }
         if (this.name instanceof String && this.value instanceof String) {
-            this.source.release();
+            ByteBuf source = this.source;
             this.source = null;
             this.nameOffset = 0;
             this.nameLength = 0;
             this.valueOffset = 0;
             this.valueLength = 0;
+            source.release();
         }
     }
 }

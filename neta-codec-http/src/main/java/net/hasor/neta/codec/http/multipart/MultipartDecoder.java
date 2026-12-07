@@ -9,17 +9,17 @@ package net.hasor.neta.codec.http.multipart;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BiConsumer;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
-import net.hasor.neta.codec.http.HttpHeaderNames;
-import net.hasor.neta.codec.http.HttpHeaderValues;
+import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.headers.HttpContentDisposition;
+
 /**
- * Decodes a {@code multipart/form-data} request body into a list of {@link FileUpload} parts.
- * <p>This decoder is a pure utility type. It works on a fully aggregated request-body {@link ByteBuf}
- * together with the {@code boundary} string extracted from the {@code Content-Type} header.
- * The current implementation returns only parts that can produce a valid {@code Content-Disposition}
- * header containing a {@code name} parameter.
+ * Decodes fully buffered multipart bodies using the boundary extracted from {@code Content-Type}.
+ * The form-data decoder produces {@link FileUpload} parts with a {@code Content-Disposition}
+ * field name. {@link #visitParts} exposes raw MIME headers and payload positions for other subtypes.
  * <h3>Usage Example</h3>
  * <pre>
  *   String boundary = MultipartDecoder.extractBoundary(request.headers().get(HttpHeaderNames.CONTENT_TYPE));
@@ -29,39 +29,35 @@ import net.hasor.neta.codec.http.HttpHeaderValues;
  * @version : 2026-02-18
  */
 public final class MultipartDecoder {
+    /** Receives the field values and readable-region coordinates of a MIME part. */
+    @FunctionalInterface
+    public interface PartVisitor {
+        /**
+         * @param headers unmodifiable map of lowercase names to unmodifiable lists of values.
+         *                Names appear in first occurrence order and each list keeps the wire order.
+         * @param offset payload start relative to the input's readable region
+         * @param length payload size in bytes
+         */
+        void visit(Map<String, List<String>> headers, int offset, int length);
+    }
+
     /**
      * Extracts the boundary from a {@code Content-Type} header value, for example:
      * {@code "multipart/form-data; boundary=----WebKitFormBoundary"}.
      * @param contentType the complete {@code Content-Type} header value
-     * @return the boundary string, or {@code null} if it cannot be found
+     * @return the decoded boundary, or {@code null} if absent, malformed or ambiguous
      */
     public static String extractBoundary(String contentType) {
-        if (StringUtils.isBlank(contentType)) {
-            return null;
-        }
-
-        for (String token : contentType.split(";")) {
-            token = token.trim();
-            String lower = token.toLowerCase();
-            if (StringUtils.startsWith(lower, "boundary=")) {
-                String boundary = token.substring("boundary=".length()).trim();
-                // Remove wrapping quotes when present.
-                if (boundary.length() >= 2 && boundary.charAt(0) == '"' && boundary.charAt(boundary.length() - 1) == '"') {
-                    boundary = boundary.substring(1, boundary.length() - 1);
-                }
-                return boundary;
-            }
-        }
-
-        return null;
+        return HttpHeaderUtils.extractMultipartBoundary(contentType);
     }
 
     /**
      * Decodes a {@code multipart/form-data} request body.
      * @param body the complete request-body bytes; returns an empty list when passed {@code null} or empty content
-     * @param boundary the boundary string, which must not be null or empty
+     * @param boundary the decoded RFC 2046 boundary, consisting of 1 to 70 permitted characters
      * @return an unmodifiable part list
-     * @throws IllegalArgumentException if the boundary is null or empty
+     * @throws IllegalArgumentException if the boundary violates the RFC 2046 character or length limits
+     * @throws HttpContentTooLargeException if {@link MultipartLimits#DEFAULT} is exceeded
      */
     public static List<FileUpload> decode(ByteBuf body, String boundary) {
         return decode(body, boundary, StandardCharsets.UTF_8);
@@ -70,84 +66,169 @@ public final class MultipartDecoder {
     /**
      * Parses headers with the specified charset and decodes the {@code multipart/form-data} request body.
      * The current implementation skips parts that have no empty-line separator, no {@code name}
-     * parameter, or an incomplete structure.
+     * parameter. Incomplete or malformed boundary framing is rejected.
      * @param body the complete request-body bytes
-     * @param boundary the boundary string
+     * @param boundary the decoded RFC 2046 boundary, consisting of 1 to 70 permitted characters
      * @param charset the charset used to parse headers
      * @return an unmodifiable part list
+     * @throws IllegalArgumentException if the boundary violates the RFC 2046 character or length limits
+     * @throws HttpContentTooLargeException if {@link MultipartLimits#DEFAULT} is exceeded
      */
     public static List<FileUpload> decode(ByteBuf body, String boundary, Charset charset) {
-        if (boundary == null || boundary.isEmpty()) {
-            throw new IllegalArgumentException("boundary must not be null or empty");
-        }
+        return decode(body, boundary, charset, MultipartLimits.DEFAULT);
+    }
+
+    /**
+     * Decodes with explicit multipart budgets. Limits include skipped parts and raw header line endings.
+     * The caller retains ownership of {@code body}; failure releases all parts created by this call.
+     * @throws HttpContentTooLargeException if either multipart budget is exceeded (HTTP 413)
+     */
+    public static List<FileUpload> decode(ByteBuf body, String boundary, Charset charset, MultipartLimits limits) {
+        validateBoundary(boundary, limits);
         if (body == null || body.readableBytes() == 0) {
             return Collections.emptyList();
         }
 
-        byte[] delimiterBytes = ("--" + boundary).getBytes(StandardCharsets.US_ASCII);
-        int bodyStartOffset = body.readerIndex();
-        int bodyLen = body.readableBytes();
-        byte[] bodyBytes = new byte[bodyLen];
-        body.getBytes(bodyStartOffset, bodyBytes, 0, bodyLen);
-
         List<FileUpload> parts = new ArrayList<>(4);
-
-        // Find and iterate over all boundary positions.
-        int pos = findBoundary(bodyBytes, delimiterBytes, 0, true);
-        while (pos < bodyLen) {
-            // Skip the delimiter line, including the delimiter itself and the optional \r\n or --.
-            int afterDelim = pos + delimiterBytes.length;
-            if (afterDelim + 2 <= bodyLen) {
-                // Check whether this is the closing boundary "--".
-                if (bodyBytes[afterDelim] == '-' && bodyBytes[afterDelim + 1] == '-') {
-                    break; // End of the multipart body.
+        boolean complete = false;
+        try {
+            scanParts(body, boundary, limits, false, (headerStart, headerEnd, offset, length) -> {
+                Map<String, String> headers = new LinkedHashMap<>(4, 1.0f);
+                parseHeaders(body, headerStart, headerEnd, charset, false, headers::put);
+                FileUpload part = decodeFormPart(body, headers, offset, length);
+                if (part != null) {
+                    parts.add(part);
                 }
-                // Skip the CRLF following the delimiter.
-                if (bodyBytes[afterDelim] == '\r' && bodyBytes[afterDelim + 1] == '\n') {
-                    afterDelim += 2;
-                } else if (bodyBytes[afterDelim] == '\n') {
-                    afterDelim += 1;
+            });
+            List<FileUpload> result = Collections.unmodifiableList(parts);
+            complete = true;
+            return result;
+        } finally {
+            if (!complete) {
+                for (FileUpload part : parts) {
+                    part.release();
                 }
-            } else {
-                break;
             }
-
-            // Find the next boundary to determine the end position of the current part.
-            int nextDelimPos = findBoundary(bodyBytes, delimiterBytes, afterDelim, false);
-            if (nextDelimPos < 0) {
-                break;
-            }
-
-            // The current part content ends at the CRLF right before the next boundary.
-            int partEnd = nextDelimPos;
-            if (partEnd >= 2 && bodyBytes[partEnd - 2] == '\r' && bodyBytes[partEnd - 1] == '\n') {
-                partEnd -= 2;
-            } else if (partEnd >= 1 && bodyBytes[partEnd - 1] == '\n') {
-                partEnd -= 1;
-            }
-
-            // Parse headers and body content between afterDelim and partEnd.
-            FileUpload part = parsePart(body, bodyStartOffset + afterDelim, bodyStartOffset + partEnd, charset);
-            if (part != null) {
-                parts.add(part);
-            }
-
-            pos = nextDelimPos;
         }
-
-        return Collections.unmodifiableList(parts);
     }
 
-    // -------------------------------------------------------------------------
-    // Internal helper methods
-    // -------------------------------------------------------------------------
+    /**
+     * Visits the MIME parts of a buffered multipart body, decoding field values as ISO-8859-1.
+     * The input and its indices remain owned by the caller. The visitor receives positions into
+     * the existing body without retaining or copying the payload, and must leave its indices unchanged.
+     * If a later part is malformed, earlier visitor calls may already have completed.
+     * @param body the complete multipart body
+     * @param boundary the decoded RFC 2046 boundary
+     * @param limits multipart header and part count budgets
+     * @param visitor callback invoked in body order
+     * @throws HttpBadRequestException for malformed boundary framing or part headers
+     * @throws HttpContentTooLargeException if either multipart budget is exceeded
+     */
+    public static void visitParts(ByteBuf body, String boundary, MultipartLimits limits, PartVisitor visitor) {
+        Objects.requireNonNull(body, "body");
+        Objects.requireNonNull(visitor, "visitor");
+        validateBoundary(boundary, limits);
+        scanParts(body, boundary, limits, true, (headerStart, headerEnd, offset, length) -> {
+            Map<String, List<String>> headers = new LinkedHashMap<>(4, 1.0f);
+            visitPartHeaders(body, headerStart, headerEnd, (name, value) -> headers.computeIfAbsent(name, key -> new ArrayList<>(1)).add(value));
+            headers.replaceAll((name, values) -> Collections.unmodifiableList(values));
+            visitor.visit(Collections.unmodifiableMap(headers), offset, length);
+        });
+    }
 
-    private static FileUpload parsePart(ByteBuf data, int start, int end, Charset charset) {
-        // Find the empty line separating headers from the body (\r\n\r\n or \n\n).
+    /**
+     * Visits fields in a complete MIME part header block, using offsets relative to the reader index.
+     * The end offset is exclusive and excludes the empty line separating headers from the part data.
+     */
+    public static void visitPartHeaders(ByteBuf body, int start, int end, BiConsumer<String, String> visitor) {
+        Objects.checkFromToIndex(start, end, body.readableBytes());
+        Objects.requireNonNull(visitor, "visitor");
+        parseHeaders(body, start, end, StandardCharsets.ISO_8859_1, true, visitor);
+    }
+
+    private static void validateBoundary(String boundary, MultipartLimits limits) {
+        Objects.requireNonNull(limits, "limits");
+        if (!HttpHeaderUtils.isValidMultipartBoundary(boundary)) {
+            throw new IllegalArgumentException("invalid multipart boundary");
+        }
+    }
+
+    @FunctionalInterface
+    private interface PartLayoutVisitor {
+        void visit(int headerStart, int headerEnd, int bodyOffset, int bodyLength);
+    }
+
+    private static void scanParts(ByteBuf body, String boundary, MultipartLimits limits, boolean strictHeaders, PartLayoutVisitor visitor) {
+        byte[] delimiter = ("--" + boundary).getBytes(StandardCharsets.US_ASCII);
+        int bodyLen = body.readableBytes();
+        int pos = findBoundary(body, delimiter, 0, bodyLen);
+        if (pos < 0) {
+            throw new HttpBadRequestException("Missing multipart opening boundary");
+        }
+
+        int partCount = 0;
+        while (true) {
+            int afterDelim = pos + delimiter.length;
+            boolean closing = bodyLen - afterDelim >= 2 && body.getByte(afterDelim) == '-' && body.getByte(afterDelim + 1) == '-';
+            afterDelim = boundaryLineEnd(body, closing ? afterDelim + 2 : afterDelim, bodyLen, closing);
+            if (closing) {
+                return;
+            }
+
+            if (partCount == limits.maxParts()) {
+                throw new HttpContentTooLargeException("Too many multipart parts", limits.maxParts(), (long) partCount + 1);
+            }
+            partCount++;
+
+            int nextDelimPos = findBoundary(body, delimiter, afterDelim, bodyLen);
+            if (nextDelimPos < 0) {
+                throw new HttpBadRequestException("Missing multipart closing boundary");
+            }
+
+            // The last line break before the boundary belongs to the delimiter.
+            int partEnd = nextDelimPos - 1;
+            if (partEnd > 0 && body.getByte(partEnd - 1) == '\r') {
+                partEnd--;
+            }
+            visitPartLayout(body, afterDelim, partEnd, limits.maxHeaderBytes(), strictHeaders, visitor);
+            pos = nextDelimPos;
+        }
+    }
+
+    private static int boundaryLineEnd(ByteBuf body, int pos, int bodyLen, boolean closing) {
+        while (pos < bodyLen && (body.getByte(pos) == ' ' || body.getByte(pos) == '\t')) {
+            pos++;
+        }
+        if (closing && pos == bodyLen) {
+            return pos;
+        }
+        if (pos < bodyLen && body.getByte(pos) == '\n') {
+            return pos + 1;
+        }
+        if (bodyLen - pos >= 2 && body.getByte(pos) == '\r' && body.getByte(pos + 1) == '\n') {
+            return pos + 2;
+        }
+
+        throw new HttpBadRequestException("Invalid multipart boundary line");
+    }
+
+    private static void visitPartLayout(ByteBuf data, int start, int end, int maxHeaderBytes, boolean strictHeaders, PartLayoutVisitor visitor) {
         int headerEnd = -1;
         int bodyStart = -1;
-        for (int i = start; i < end - 1; i++) {
-            if (data.getByte(i) == '\r' && i + 3 < end && data.getByte(i + 1) == '\n' && data.getByte(i + 2) == '\r' && data.getByte(i + 3) == '\n') {
+
+        // An empty header section has no preceding field CRLF. Its first line ending starts the body.
+        if (start < end && data.getByte(start) == '\n') {
+            headerEnd = start;
+            bodyStart = start + 1;
+        } else if (end - start >= 2 && data.getByte(start) == '\r' && data.getByte(start + 1) == '\n') {
+            headerEnd = start;
+            bodyStart = start + 2;
+        }
+        for (int i = start; bodyStart < 0 && i < end - 1 && i - start < maxHeaderBytes; i++) {
+            boolean roomForHeaderTerminator = end - i >= 4;
+            boolean startsWithCrLf = roomForHeaderTerminator && data.getByte(i) == '\r' && data.getByte(i + 1) == '\n';
+            boolean headerTerminator = startsWithCrLf && data.getByte(i + 2) == '\r' && data.getByte(i + 3) == '\n';
+            if (headerTerminator) {
                 headerEnd = i;
                 bodyStart = i + 4;
                 break;
@@ -157,20 +238,32 @@ public final class MultipartDecoder {
                 break;
             }
         }
-        if (headerEnd < 0 || bodyStart < 0) {
-            return null;
+
+        // MIME permits a part with only headers. Their last CRLF still precedes the delimiter's CRLF.
+        boolean checkForEmptyHeaders = strictHeaders && bodyStart < 0 && end - start >= 2;
+        if (checkForEmptyHeaders && data.getByte(end - 2) == '\r' && data.getByte(end - 1) == '\n') {
+            headerEnd = end - 2;
+            bodyStart = end;
         }
+        if ((bodyStart >= 0 ? bodyStart : end) - start > maxHeaderBytes) {
+            throw new HttpContentTooLargeException("Multipart headers too large", maxHeaderBytes, (long) maxHeaderBytes + 1);
+        }
+        if (headerEnd < 0 || bodyStart < 0) {
+            if (strictHeaders) {
+                throw new HttpBadRequestException("Missing multipart part header separator");
+            }
+            return;
+        }
+        visitor.visit(start, headerEnd, bodyStart, end - bodyStart);
+    }
 
-        // Parse headers directly from the ByteBuf to avoid copying them into a byte array.
-        Map<String, String> headers = parseHeaders(data, start, headerEnd, charset);
-
-        // Parse Content-Disposition.
+    private static FileUpload decodeFormPart(ByteBuf data, Map<String, String> headers, int bodyStart, int bodyLen) {
         String disposition = headers.get(HttpHeaderNames.CONTENT_DISPOSITION);
         String fieldName = null;
         String filename = null;
         if (disposition != null) {
-            fieldName = extractParam(disposition, HttpHeaderValues.NAME);
-            filename = extractParam(disposition, HttpHeaderValues.FILENAME);
+            fieldName = HttpContentDisposition.parameter(disposition, HttpHeaderValues.NAME);
+            filename = HttpContentDisposition.parameter(disposition, HttpHeaderValues.FILENAME);
         }
         if (fieldName == null) {
             return null; // Missing name, so skip the malformed part.
@@ -178,35 +271,51 @@ public final class MultipartDecoder {
 
         String contentType = headers.get(HttpHeaderNames.CONTENT_TYPE);
 
-        // Extract body bytes and copy them into a new ByteBuf through getBuffer.
-        int bodyLen = end - bodyStart;
-        ByteBuf content;
-        if (bodyLen > 0) {
-            content = ByteBufAllocator.DEFAULT.buffer(bodyLen);
-            data.getBuffer(bodyStart, content, bodyLen);
-            content.markWriter();
-        } else {
-            content = ByteBuf.EMPTY;
+        // Each returned upload owns its payload independently of the caller's input buffer.
+        ByteBuf content = bodyLen > 0 ? ByteBufAllocator.DEFAULT.buffer(bodyLen) : ByteBuf.EMPTY;
+        try {
+            if (bodyLen > 0) {
+                data.getBuffer(bodyStart, content, bodyLen);
+                content.markWriter();
+            }
+            return new DefaultFileUpload(fieldName, filename, contentType, content, headers);
+        } catch (RuntimeException | Error failure) {
+            content.release();
+            throw failure;
         }
-
-        return new DefaultFileUpload(fieldName, filename, contentType, content, headers);
     }
 
-    private static Map<String, String> parseHeaders(ByteBuf data, int start, int end, Charset charset) {
-        Map<String, String> headers = new LinkedHashMap<>(4, 1.0f);
+    private static void parseHeaders(ByteBuf data, int start, int end, Charset charset, boolean strict, BiConsumer<String, String> field) {
         int pos = start;
+
         while (pos < end) {
-            // Find the line ending (\r\n or \n).
+            if (data.getByte(pos) == ' ' || data.getByte(pos) == '\t') {
+                throw new HttpBadRequestException("Multipart header continuation without a field");
+            }
+
+            // A MIME field ends only when the next physical line is not a continuation.
             int lineEnd = -1;
             int nextStart = -1;
+
             for (int i = pos; i < end; i++) {
                 if (data.getByte(i) == '\r' && i + 1 < end && data.getByte(i + 1) == '\n') {
                     lineEnd = i;
                     nextStart = i + 2;
+                    if (nextStart < end && (data.getByte(nextStart) == ' ' || data.getByte(nextStart) == '\t')) {
+                        i++;
+                        lineEnd = -1;
+                        continue;
+                    }
+
                     break;
                 } else if (data.getByte(i) == '\n') {
                     lineEnd = i;
                     nextStart = i + 1;
+                    if (nextStart < end && (data.getByte(nextStart) == ' ' || data.getByte(nextStart) == '\t')) {
+                        lineEnd = -1;
+                        continue;
+                    }
+
                     break;
                 }
             }
@@ -215,14 +324,23 @@ public final class MultipartDecoder {
                 nextStart = end;
             }
 
-            // Parse the header line inside the pos..lineEnd range.
             if (lineEnd > pos) {
                 int colon = -1;
                 for (int i = pos; i < lineEnd; i++) {
-                    if (data.getByte(i) == ':') {
+                    byte ch = data.getByte(i);
+                    if (ch == '\r' || ch == '\n') {
+                        throw new HttpBadRequestException("Multipart header continuation without a field");
+                    }
+                    if (ch == ':') {
                         colon = i;
                         break;
                     }
+                    if (strict && (ch <= ' ' || ch == 127)) {
+                        throw new HttpBadRequestException("Invalid multipart header name");
+                    }
+                }
+                if (strict && colon <= pos) {
+                    throw new HttpBadRequestException("Invalid multipart header field");
                 }
                 if (colon > pos) {
                     // Trim whitespace around the key boundaries.
@@ -243,131 +361,79 @@ public final class MultipartDecoder {
                     } else if (keyLen == 12 && regionMatchesBuf(data, keyStart, HttpHeaderNames.CONTENT_TYPE)) {
                         key = HttpHeaderNames.CONTENT_TYPE;
                     } else {
-                        key = data.getString(keyStart, keyLen, StandardCharsets.US_ASCII).toLowerCase();
+                        key = StringUtils.lowerCase(data.getString(keyStart, keyLen, StandardCharsets.US_ASCII), Locale.ROOT);
                     }
 
                     // Trim the value and extract the string directly from the ByteBuf.
                     int valStart = colon + 1;
-                    while (valStart < lineEnd && data.getByte(valStart) <= ' ') {
+                    while (valStart < lineEnd && headerWhitespace(data.getByte(valStart), strict)) {
                         valStart++;
                     }
                     int valEnd = lineEnd;
-                    while (valEnd > valStart && data.getByte(valEnd - 1) <= ' ') {
+                    while (valEnd > valStart && headerWhitespace(data.getByte(valEnd - 1), strict)) {
                         valEnd--;
                     }
-                    String value = (valEnd > valStart) ? data.getString(valStart, valEnd - valStart, charset) : "";
-
-                    headers.put(key, value);
+                    String value = valEnd > valStart ? unfold(data.getString(valStart, valEnd - valStart, charset)) : "";
+                    if (strict) {
+                        for (int i = 0; i < value.length(); i++) {
+                            char ch = value.charAt(i);
+                            if ((ch < ' ' && ch != '\t') || ch == 127) {
+                                throw new HttpBadRequestException("Invalid multipart header value");
+                            }
+                        }
+                    }
+                    field.accept(key, value);
                 }
             }
             pos = nextStart;
         }
-        return headers;
+    }
+
+    private static boolean headerWhitespace(byte value, boolean strict) {
+        return strict ? value == ' ' || value == '\t' : value <= ' ';
+    }
+
+    private static String unfold(String value) {
+        int newline = value.indexOf('\n');
+        if (newline < 0) {
+            return value;
+        }
+
+        StringBuilder unfolded = new StringBuilder(value.length());
+        int start = 0;
+
+        while (newline >= 0) {
+            int end = newline > start && value.charAt(newline - 1) == '\r' ? newline - 1 : newline;
+            unfolded.append(value, start, end);
+            start = newline + 1;
+            newline = value.indexOf('\n', start);
+        }
+
+        return unfolded.append(value, start, value.length()).toString();
     }
 
     /** Extracts the specified parameter from a header value, for example {@code name="field"} -> {@code "field"}. */
-    private static String extractParam(String header, String param) {
-        String searchKey = param + "=";
-        int idx = indexOfIgnoreCase(header, searchKey, 0);
-        if (idx < 0) {
-            return null;
-        }
-        int start = idx + searchKey.length();
-        if (start >= header.length()) {
-            return null;
-        }
-        if (header.charAt(start) == '"') {
-            int end = header.indexOf('"', start + 1);
-            if (end < 0) {
-                end = header.length();
-            }
-            return header.substring(start + 1, end);
-        } else {
-            int end = start;
-            while (end < header.length() && header.charAt(end) != ';' && header.charAt(end) != ' ') {
-                end++;
-            }
-            return header.substring(start, end);
-        }
-    }
-
-    /** Performs a case-insensitive indexOf without creating temporary lowercase strings. */
-    private static int indexOfIgnoreCase(String str, String search, int fromIndex) {
-        int searchLen = search.length();
-        int maxIdx = str.length() - searchLen;
-        for (int i = fromIndex; i <= maxIdx; i++) {
-            if (str.regionMatches(true, i, search, 0, searchLen)) {
+    private static int findBoundary(ByteBuf body, byte[] delimiter, int fromIndex, int bodyLen) {
+        int max = bodyLen - delimiter.length;
+        // A delimiter starts the body or follows a line feed (CRLF also ends in LF).
+        boolean lineStart = fromIndex == 0 || body.getByte(fromIndex - 1) == '\n';
+        for (int i = fromIndex; i <= max; i++) {
+            byte current = body.getByte(i);
+            if (lineStart && current == '-' && matchesBoundary(body, delimiter, i)) {
                 return i;
             }
+            lineStart = current == '\n';
         }
         return -1;
     }
 
-    /** Performs an optimized naive match on a ByteBuf byte sequence, first fast-skipping on the leading byte. */
-    private static int indexOfInBuf(ByteBuf buf, byte[] needle, int fromIndex) {
-        if (needle.length == 0) {
-            return fromIndex;
-        }
-
-        byte first = needle[0];
-        int bufLen = buf.readableBytes();
-        int maxI = bufLen - needle.length;
-        for (int i = fromIndex; i <= maxI; i++) {
-            // Fast-skip until the first byte matches.
-            if (buf.getByte(i) != first) {
-                while (++i <= maxI && buf.getByte(i) != first) {
-                }
-            }
-            if (i <= maxI) {
-                // Verify the remaining bytes.
-                boolean match = true;
-                for (int j = 1; j < needle.length; j++) {
-                    if (buf.getByte(i + j) != needle[j]) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) {
-                    return i;
-                }
+    private static boolean matchesBoundary(ByteBuf body, byte[] delimiter, int start) {
+        for (int i = 1; i < delimiter.length; i++) {
+            if (body.getByte(start + i) != delimiter[i]) {
+                return false;
             }
         }
-
-        return -1;
-    }
-
-    private static int findBoundary(byte[] body, byte[] delimiter, int fromIndex, boolean allowStart) {
-        int max = body.length - delimiter.length;
-        for (int i = Math.max(0, fromIndex); i <= max; i++) {
-            if (!allowStart && !isLineStart(body, i)) {
-                continue;
-            }
-            if (allowStart && i != 0 && !isLineStart(body, i)) {
-                continue;
-            }
-
-            boolean match = true;
-            for (int j = 0; j < delimiter.length; j++) {
-                if (body[i + j] != delimiter[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static boolean isLineStart(byte[] body, int index) {
-        if (index == 0) {
-            return true;
-        }
-        if (body[index - 1] == '\n') {
-            return true;
-        }
-        return index >= 2 && body[index - 2] == '\r' && body[index - 1] == '\n';
+        return true;
     }
 
     /** Performs a case-insensitive match between a ByteBuf region and a lowercase ASCII string constant. */

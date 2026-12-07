@@ -6,42 +6,40 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
-
-import static org.junit.Assert.*;
-
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Base64;
+import java.util.Arrays;
 import java.util.List;
-
-import org.junit.Test;
-
 import com.jcraft.jzlib.Deflater;
 import com.jcraft.jzlib.GZIPException;
 import com.jcraft.jzlib.JZlib;
-
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.websocket.extensions.DeflateFrameSupport;
 import net.hasor.neta.codec.http.websocket.extensions.PerMessageDeflateSupport;
 import net.hasor.neta.codec.http.websocket.extensions.XWebkitDeflateFrameSupport;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
-    private static final String WS_URI = "ws://example.com/chat";
+    private long activeAllocations;
 
-    private static String computeAcceptKey(String key) {
-        try {
-            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-            byte[] digest = sha1.digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+    @BeforeEach
+    public void captureAllocations() {
+        this.activeAllocations = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
     }
+
+    @AfterEach
+    public void verifyReleasedAllocations() {
+        assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned WebSocket outputs must be released");
+    }
+
+    private static final String WS_URI = "ws://example.com/chat";
 
     private static DefaultFullHttpResponse newUpgradeResponse(String key) {
         DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.SWITCHING_PROTOCOLS);
@@ -59,23 +57,23 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
 
     private static WebSocketContextImpl negotiatedPerMessageDeflateContext(boolean server, String extHeader) {
         WebSocketSettings settings = WebSocketSettings.of(WebSocketVersion.V13).usePerMessageDeflateDefaults();
-        List<WebSocketExtensionResult> extResults = InternalUtils.parseExtensions(extHeader);
-        List<WebSocketExtensionRuntime> runtimeExtensions = InternalUtils.resolveRuntimeExtensions(extResults, settings);
-        return new WebSocketContextImpl(server, null, WebSocketVersion.V13.code(), "/chat", "example.com", "http://example.com", extResults, runtimeExtensions);
+        return negotiatedContext(server, extHeader, settings);
     }
 
     private static WebSocketContextImpl negotiatedDeflateFrameContext(boolean server) {
         WebSocketSettings settings = WebSocketSettings.of(WebSocketVersion.V13).useDeflateFrameDefaults();
-        List<WebSocketExtensionResult> extResults = InternalUtils.parseExtensions(DeflateFrameSupport.EXTENSION_NAME);
-        List<WebSocketExtensionRuntime> runtimeExtensions = InternalUtils.resolveRuntimeExtensions(extResults, settings);
-        return new WebSocketContextImpl(server, null, WebSocketVersion.V13.code(), "/chat", "example.com", "http://example.com", extResults, runtimeExtensions);
+        return negotiatedContext(server, DeflateFrameSupport.EXTENSION_NAME, settings);
     }
 
     private static WebSocketContextImpl negotiatedXWebkitDeflateFrameContext(boolean server) {
         WebSocketSettings settings = WebSocketSettings.of(WebSocketVersion.V13).useXWebkitDeflateFrameDefaults();
-        List<WebSocketExtensionResult> extResults = InternalUtils.parseExtensions(XWebkitDeflateFrameSupport.EXTENSION_NAME);
+        return negotiatedContext(server, XWebkitDeflateFrameSupport.EXTENSION_NAME, settings);
+    }
+
+    private static WebSocketContextImpl negotiatedContext(boolean server, String header, WebSocketSettings settings) {
+        List<WebSocketExtensionResult> extResults = InternalUtils.parseExtensions(header);
         List<WebSocketExtensionRuntime> runtimeExtensions = InternalUtils.resolveRuntimeExtensions(extResults, settings);
-        return new WebSocketContextImpl(server, null, WebSocketVersion.V13.code(), "/chat", "example.com", "http://example.com", extResults, runtimeExtensions);
+        return new WebSocketContextImpl(server, null, WebSocketVersion.V13.code(), "/chat", "example.com", "http://example.com", extResults, runtimeExtensions, null, null, null);
     }
 
     private void performServerPerMessageDeflateHandshake(VirtualPipe pipe) throws Throwable {
@@ -102,20 +100,17 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             deflater.finish();
             byte[] buffer = new byte[256];
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+
             while (!deflater.finished()) {
                 int count = deflater.deflate(buffer);
                 if (count <= 0) {
                     break;
                 }
+
                 output.write(buffer, 0, count);
             }
-            byte[] compressed = output.toByteArray();
-            if (compressed.length >= 4 && compressed[compressed.length - 4] == 0x00 && compressed[compressed.length - 3] == 0x00 && compressed[compressed.length - 2] == (byte) 0xFF && compressed[compressed.length - 1] == (byte) 0xFF) {
-                byte[] trimmed = new byte[compressed.length - 4];
-                System.arraycopy(compressed, 0, trimmed, 0, trimmed.length);
-                return trimmed;
-            }
-            return compressed;
+
+            return stripSyncFlushMarker(output.toByteArray());
         } finally {
             deflater.end();
         }
@@ -127,6 +122,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             deflater.setInput(input);
             byte[] buffer = new byte[256];
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+
             while (true) {
                 deflater.setOutput(buffer);
                 int status = deflater.deflate(JZlib.Z_SYNC_FLUSH);
@@ -141,16 +137,20 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
                     break;
                 }
             }
-            byte[] compressed = output.toByteArray();
-            if (compressed.length >= 4 && compressed[compressed.length - 4] == 0x00 && compressed[compressed.length - 3] == 0x00 && compressed[compressed.length - 2] == (byte) 0xFF && compressed[compressed.length - 1] == (byte) 0xFF) {
-                byte[] trimmed = new byte[compressed.length - 4];
-                System.arraycopy(compressed, 0, trimmed, 0, trimmed.length);
-                return trimmed;
-            }
-            return compressed;
+
+            return stripSyncFlushMarker(output.toByteArray());
         } finally {
             deflater.end();
         }
+    }
+
+    private static byte[] stripSyncFlushMarker(byte[] compressed) {
+        int end = compressed.length;
+        if (end >= 4 && compressed[end - 4] == 0 && compressed[end - 3] == 0 && compressed[end - 2] == (byte) 0xFF && compressed[end - 1] == (byte) 0xFF) {
+            return Arrays.copyOf(compressed, end - 4);
+        }
+
+        return compressed;
     }
 
     private static Deflater newPerMessageDeflater(int windowBits) {
@@ -164,7 +164,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
     private VirtualPipe extensionPipe(NetManager neta, boolean server, WebSocketContext context) throws Throwable {
         return openVirtualPipe(neta, ctx -> {
             ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
-            WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+            new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
         }, server ? VrtSoConfig.asServer() : VrtSoConfig.asClient());
     }
 
@@ -187,12 +187,16 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             byte[] rfc6455Frame = buildRfc6455Frame(0x01, true, false, null, "Hello".getBytes(StandardCharsets.UTF_8));
             rfc6455Frame[0] = (byte) (rfc6455Frame[0] | 0x40 | 0x10);
             List<HttpObject> result = receiveAndIntBound(pipe, httpByteBuf(rfc6455Frame));
-            WebSocketFrame frame = (WebSocketFrame) result.get(0);
+            try {
+                WebSocketFrame frame = (WebSocketFrame) result.get(0);
 
-            assertEquals(1, result.size());
-            assertTrue(frame.isRsv1());
-            assertFalse(frame.isRsv2());
-            assertTrue(frame.isRsv3());
+                assertEquals(1, result.size());
+                assertTrue(frame.isRsv1());
+                assertFalse(frame.isRsv2());
+                assertTrue(frame.isRsv3());
+            } finally {
+                free(result);
+            }
         });
     }
 
@@ -208,18 +212,22 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             rfc6455Frame[0] = (byte) (rfc6455Frame[0] | 0x40 | 0x20);
             List<HttpObject> result = receiveAndIntBound(pipe, httpByteBuf(rfc6455Frame));
 
-            WebSocketFrame first = (WebSocketFrame) result.get(0);
-            WebSocketFrame second = (WebSocketFrame) result.get(1);
-            WebSocketFrame third = (WebSocketFrame) result.get(2);
-            assertTrue(first.isRsv1());
-            assertTrue(first.isRsv2());
-            assertFalse(first.isRsv3());
-            assertFalse(second.isRsv1());
-            assertFalse(second.isRsv2());
-            assertFalse(second.isRsv3());
-            assertFalse(third.isRsv1());
-            assertFalse(third.isRsv2());
-            assertFalse(third.isRsv3());
+            try {
+                WebSocketFrame first = (WebSocketFrame) result.get(0);
+                WebSocketFrame second = (WebSocketFrame) result.get(1);
+                WebSocketFrame third = (WebSocketFrame) result.get(2);
+                assertTrue(first.isRsv1());
+                assertTrue(first.isRsv2());
+                assertFalse(first.isRsv3());
+                assertFalse(second.isRsv1());
+                assertFalse(second.isRsv2());
+                assertFalse(second.isRsv3());
+                assertFalse(third.isRsv1());
+                assertFalse(third.isRsv2());
+                assertFalse(third.isRsv3());
+            } finally {
+                free(result);
+            }
         });
     }
 
@@ -227,7 +235,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
     public void testFrameDecoderRejectsRsvBitsWithoutNegotiatedExtension() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.server(WebSocketVersion.V13, "/chat"));
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.server(WebSocketVersion.V13, "/chat"));
                 ctx.addLastDecoder("ws-frame", new WebSocketFrameDecoder());
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
             }, VrtSoConfig.asServer());
@@ -248,7 +256,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 WebSocketContext context = negotiatedPerMessageDeflateContext(true);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
                 ctx.addLastDecoder("ws-frame", new WebSocketFrameDecoder());
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
             }, VrtSoConfig.asServer());
@@ -270,7 +278,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 WebSocketContext context = negotiatedPerMessageDeflateContext(true);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
                 ctx.addLastDecoder("ws-frame", new WebSocketFrameDecoder());
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
             }, VrtSoConfig.asServer());
@@ -304,7 +312,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
                 WebSocketContext context = negotiatedPerMessageDeflateContext(false);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
             }, VrtSoConfig.asClient());
 
             WebSocketFrame original = WebSocketFrame.create(WebSocketOpcode.TEXT, true, false, null, ByteBuf.wrap("zip me".getBytes(StandardCharsets.UTF_8)));
@@ -324,7 +332,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 WebSocketContext context = negotiatedPerMessageDeflateContext(true);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
                 ctx.addLastDecoder("ws-frame", new WebSocketFrameDecoder());
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
             }, VrtSoConfig.asServer());
@@ -360,7 +368,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
                 WebSocketContext context = negotiatedPerMessageDeflateContext(false);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
             }, VrtSoConfig.asClient());
 
             pipe.channel().sendData(WebSocketFrame.create(WebSocketOpcode.TEXT, false, true, new byte[] { 0x01, 0x02, 0x03, 0x04 }, ByteBuf.wrap("frag-".getBytes(StandardCharsets.UTF_8))), "ws-ext").get();
@@ -368,14 +376,19 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             pipe.channel().sendData(WebSocketFrame.create(WebSocketOpcode.CONTINUATION, true, true, new byte[] { 0x05, 0x06, 0x07, 0x08 }, ByteBuf.wrap("encode".getBytes(StandardCharsets.UTF_8))), "ws-ext").get();
             List<HttpObject> secondResult = drainQueue(pipe.channelOutbound());
 
-            WebSocketFrame firstFrame = (WebSocketFrame) firstResult.get(0);
-            WebSocketFrame secondFrame = (WebSocketFrame) secondResult.get(0);
-            assertEquals(WebSocketOpcode.TEXT, firstFrame.opcode());
-            assertTrue(firstFrame.isRsv1());
-            assertFalse(firstFrame.isFinalFragment());
-            assertEquals(WebSocketOpcode.CONTINUATION, secondFrame.opcode());
-            assertFalse(secondFrame.isRsv1());
-            assertTrue(secondFrame.isFinalFragment());
+            try {
+                WebSocketFrame firstFrame = (WebSocketFrame) firstResult.get(0);
+                WebSocketFrame secondFrame = (WebSocketFrame) secondResult.get(0);
+                assertEquals(WebSocketOpcode.TEXT, firstFrame.opcode());
+                assertTrue(firstFrame.isRsv1());
+                assertFalse(firstFrame.isFinalFragment());
+                assertEquals(WebSocketOpcode.CONTINUATION, secondFrame.opcode());
+                assertFalse(secondFrame.isRsv1());
+                assertTrue(secondFrame.isFinalFragment());
+            } finally {
+                free(firstResult);
+                free(secondResult);
+            }
         });
     }
 
@@ -470,7 +483,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 WebSocketContext context = negotiatedDeflateFrameContext(true);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
                 ctx.addLastDecoder("ws-frame", new WebSocketFrameDecoder());
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
             }, VrtSoConfig.asServer());
@@ -493,7 +506,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
                 WebSocketContext context = negotiatedDeflateFrameContext(false);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
             }, VrtSoConfig.asClient());
 
             WebSocketFrame original = WebSocketFrame.create(WebSocketOpcode.TEXT, true, false, null, ByteBuf.wrap("zip frame".getBytes(StandardCharsets.UTF_8)));
@@ -514,7 +527,7 @@ public class WebSocketFrameExtensionTest extends AbstractWebSocketTest {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLast("ws-ext", new WebSocketExtensionDuplex());
                 WebSocketContext context = negotiatedXWebkitDeflateFrameContext(false);
-                WebSocketRegistry.bind(ctx, WebSocketRegistryKey.connectionScope(), context);
+                new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), context);
             }, VrtSoConfig.asClient());
 
             WebSocketFrame original = WebSocketFrame.create(WebSocketOpcode.TEXT, true, false, null, ByteBuf.wrap("webkit frame".getBytes(StandardCharsets.UTF_8)));

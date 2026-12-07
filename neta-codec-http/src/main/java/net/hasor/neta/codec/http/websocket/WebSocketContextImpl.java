@@ -8,7 +8,11 @@
 package net.hasor.neta.codec.http.websocket;
 import java.util.Collections;
 import java.util.List;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
+import net.hasor.neta.codec.http.HttpMethod;
+import net.hasor.neta.codec.http.HttpVersion;
+
 /**
  * Default implementation of {@link WebSocketContext}.
  * <p>
@@ -18,12 +22,16 @@ import net.hasor.cobble.StringUtils;
  * @version : 2026-02-20
  */
 class WebSocketContextImpl implements WebSocketContext {
-    private final boolean                         server;
-    private final String                          subProtocol;
-    private final int                             version;
-    private final String                          requestPath;
-    private final String                          requestHost;
-    private final String                          requestOrigin;
+    private final boolean     server;
+    private final String      subProtocol;
+    private final int         version;
+    private final String      requestPath;
+    private final String      requestHost;
+    private final String      requestOrigin;
+    private final HttpMethod  requestMethod;
+    private final HttpVersion requestProtocolVersion;
+    private final String      requestScheme;
+
     private final List<WebSocketExtensionResult>  extResults;
     private final List<WebSocketExtensionRuntime> runExtensions;
 
@@ -36,7 +44,7 @@ class WebSocketContextImpl implements WebSocketContext {
      * @param extensions negotiated extensions, may be an empty list
      */
     WebSocketContextImpl(boolean server, String subProtocol, int version, String requestPath, String requestHost, String requestOrigin, List<String> extensions) {
-        this(server, subProtocol, version, requestPath, requestHost, requestOrigin, InternalUtils.parseExtensions(extensions), Collections.emptyList());
+        this(server, subProtocol, version, requestPath, requestHost, requestOrigin, InternalUtils.parseExtensions(extensions), Collections.emptyList(), null, null, null);
     }
 
     /**
@@ -48,16 +56,20 @@ class WebSocketContextImpl implements WebSocketContext {
      * @param extResults structured extension results
      * @param runExtensions runtime extension list
      */
-    WebSocketContextImpl(boolean server, String subProtocol, int version, String requestPath, String requestHost, String requestOrigin,//
-            List<WebSocketExtensionResult> extResults, List<WebSocketExtensionRuntime> runExtensions) {
+    WebSocketContextImpl(boolean server, String subProtocol, int version, String requestPath, String requestHost, String requestOrigin, List<WebSocketExtensionResult> extResults, List<WebSocketExtensionRuntime> runExtensions, HttpMethod requestMethod, HttpVersion requestProtocolVersion, String requestScheme) {
         this.server = server;
         this.subProtocol = subProtocol;
         this.version = version;
+
         this.requestPath = requestPath;
         this.requestHost = requestHost;
         this.requestOrigin = requestOrigin;
-        this.extResults = extResults == null || extResults.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(extResults);
-        this.runExtensions = runExtensions == null || runExtensions.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(runExtensions);
+        this.requestMethod = requestMethod;
+        this.requestProtocolVersion = requestProtocolVersion;
+        this.requestScheme = requestScheme;
+
+        this.extResults = CollectionUtils.isEmpty(extResults) ? Collections.emptyList() : Collections.unmodifiableList(extResults);
+        this.runExtensions = CollectionUtils.isEmpty(runExtensions) ? Collections.emptyList() : Collections.unmodifiableList(runExtensions);
     }
 
     /**
@@ -72,7 +84,7 @@ class WebSocketContextImpl implements WebSocketContext {
      * Return whether the current endpoint is the server side.
      */
     @Override
-    public boolean isServer() {
+    public boolean server() {
         return this.server;
     }
 
@@ -98,6 +110,21 @@ class WebSocketContextImpl implements WebSocketContext {
     @Override
     public int version() {
         return this.version;
+    }
+
+    @Override
+    public HttpMethod requestMethod() {
+        return this.requestMethod;
+    }
+
+    @Override
+    public HttpVersion requestProtocolVersion() {
+        return this.requestProtocolVersion;
+    }
+
+    @Override
+    public String requestScheme() {
+        return this.requestScheme;
     }
 
     /**
@@ -155,7 +182,7 @@ class WebSocketContextImpl implements WebSocketContext {
     /**
      * Return the runtime extensions installed on the current connection.
      */
-    public List<WebSocketExtensionRuntime> runtimeList() {
+    List<WebSocketExtensionRuntime> runtimeList() {
         return this.runExtensions;
     }
 
@@ -173,6 +200,7 @@ class WebSocketContextImpl implements WebSocketContext {
                 return true;
             }
         }
+
         return false;
     }
 }

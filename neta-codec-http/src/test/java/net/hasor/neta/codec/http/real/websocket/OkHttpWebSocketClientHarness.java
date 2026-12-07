@@ -6,48 +6,37 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.real.websocket;
-
-import static org.junit.Assert.*;
-
 import java.io.Closeable;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-
 import okhttp3.*;
 import okio.ByteString;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class OkHttpWebSocketClientHarness implements Closeable {
     private final OkHttpClient               client;
     private final WebSocket                  webSocket;
-    private final CountDownLatch             openLatch;
-    private final AtomicReference<Throwable> failure;
-    private final BlockingQueue<String>      textQueue;
-    private final BlockingQueue<ByteString>  binaryQueue;
-
-    private OkHttpWebSocketClientHarness(OkHttpClient client, WebSocket webSocket, CountDownLatch openLatch, AtomicReference<Throwable> failure, BlockingQueue<String> textQueue, BlockingQueue<ByteString> binaryQueue) {
-        this.client = client;
-        this.webSocket = webSocket;
-        this.openLatch = openLatch;
-        this.failure = failure;
-        this.textQueue = textQueue;
-        this.binaryQueue = binaryQueue;
-    }
+    private final CountDownLatch             openLatch   = new CountDownLatch(1);
+    private final AtomicReference<Throwable> failure     = new AtomicReference<>();
+    private final BlockingQueue<String>      textQueue   = new LinkedBlockingQueue<>();
+    private final BlockingQueue<ByteString>  binaryQueue = new LinkedBlockingQueue<>();
 
     public static OkHttpWebSocketClientHarness connect(int port, String path) {
-        OkHttpClient client = new OkHttpClient.Builder()//
+        return new OkHttpWebSocketClientHarness(port, path);
+    }
+
+    private OkHttpWebSocketClientHarness(int port, String path) {
+        this.client = new OkHttpClient.Builder()//
                 .connectTimeout(5, TimeUnit.SECONDS)//
                 .readTimeout(5, TimeUnit.SECONDS)   //
                 .writeTimeout(5, TimeUnit.SECONDS)  //
                 .build();
-        CountDownLatch openLatch = new CountDownLatch(1);
-        AtomicReference<Throwable> failure = new AtomicReference<>();
-        BlockingQueue<String> textQueue = new LinkedBlockingQueue<>();
-        BlockingQueue<ByteString> binaryQueue = new LinkedBlockingQueue<>();
+
         Request request = new Request.Builder().url("ws://127.0.0.1:" + port + path).build();
-        WebSocket webSocket = client.newWebSocket(request, new WebSocketListener() {
+        this.webSocket = this.client.newWebSocket(request, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket webSocket, Response response) {
                 openLatch.countDown();
@@ -69,7 +58,6 @@ public class OkHttpWebSocketClientHarness implements Closeable {
                 openLatch.countDown();
             }
         });
-        return new OkHttpWebSocketClientHarness(client, webSocket, openLatch, failure, textQueue, binaryQueue);
     }
 
     public void awaitOpen() throws Exception {

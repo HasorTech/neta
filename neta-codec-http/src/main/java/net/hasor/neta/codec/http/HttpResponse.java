@@ -40,11 +40,17 @@ public interface HttpResponse extends HttpObject {
     HttpStatus status();
 
     /**
-     * Sets the response status in the status line.
+     * Sets the response status in the status line, preserving its sensitivity.
      * @param status response status
      * @return this response object
      */
     HttpResponse status(HttpStatus status);
+
+    /** Returns whether the status must be excluded from shared compression indexing. */
+    boolean isStatusSensitive();
+
+    /** Sets the status and its confidentiality attribute; this does not encrypt or redact it. */
+    HttpResponse status(HttpStatus status, boolean sensitive);
 
     /**
      * Returns the textual form of the status code.
@@ -60,7 +66,7 @@ public interface HttpResponse extends HttpObject {
 
     /**
      * Sets the reason phrase.
-     * @param reason reason phrase
+     * @param reason reason phrase, or null for an absent phrase
      * @return this response object
      */
     HttpResponse reasonText(String reason);

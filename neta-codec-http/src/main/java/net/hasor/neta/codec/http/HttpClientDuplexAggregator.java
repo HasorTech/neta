@@ -9,6 +9,7 @@ package net.hasor.neta.codec.http;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Bidirectional aggregator for client-side {@link HttpObject} streams.
  * <p>
@@ -54,7 +55,7 @@ public class HttpClientDuplexAggregator implements ProtoDuplex<HttpObject, HttpO
      */
     public HttpClientDuplexAggregator(int maxContentLength) {
         this.responseAggregator = new HttpResponseAggregator(maxContentLength);
-        this.requestAggregator = new HttpRequestAggregator(maxContentLength);
+        this.requestAggregator = new HttpRequestAggregator(maxContentLength, false);
     }
 
     /**
@@ -90,9 +91,7 @@ public class HttpClientDuplexAggregator implements ProtoDuplex<HttpObject, HttpO
         }
     }
 
-    /**
-     * Processes exceptions according to direction.
-     */
+    /** Processes exceptions according to direction. */
     @Override
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         if (isRcv) {

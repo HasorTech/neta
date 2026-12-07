@@ -16,7 +16,7 @@ public interface HttpRouteKey {
     String BRANCH_H1     = "http/1.1";
     /** HTTP/2 branch key reused by cleartext entries, TLS ALPN entries, and TLS aggregate entries. */
     String BRANCH_H2     = "h2";
-    /** h2c upgrade branch key reused by cleartext entries and TLS aggregate entries. */
+    /** Legacy h2c upgrade branch key for cleartext entries only. */
     String BRANCH_H2C    = "h2c-upgrade";
     /** HTTP/3 branch key, which usually corresponds to the ALPN identifier {@code h3} in QUIC handshakes. */
     String BRANCH_H3     = "h3";

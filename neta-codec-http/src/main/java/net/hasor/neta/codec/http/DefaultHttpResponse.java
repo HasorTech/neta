@@ -7,7 +7,9 @@
  */
 package net.hasor.neta.codec.http;
 import java.nio.charset.StandardCharsets;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Default implementation of {@link HttpResponse}.
  * <p>
@@ -18,11 +20,20 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2026-02-18
  */
 public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implements HttpResponse {
-    private HttpVersion  version;
-    private HttpStatus   status;
-    private CharSequence reasonText;
-    private CharSequence versionText;
-    private CharSequence statusText;
+    private       HttpVersion  version;
+    private       HttpStatus   status;
+    private       CharSequence reasonText;
+    private       CharSequence versionText;
+    private       CharSequence statusText;
+    private       boolean      statusSensitive;
+    private final Boolean      decodedBodyForbidden;
+
+    /** Copies status-line values, sensitivity and message state without retaining the source. */
+    public DefaultHttpResponse(HttpResponse source) {
+        this(source.protocolVersion().text(), source.statusText(), source.reasonText());
+        this.statusSensitive = source.isStatusSensitive();
+        this.inheritHttpObjectState(source);
+    }
 
     /**
      * Create a response status-line object.
@@ -30,6 +41,16 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
      * @param status HTTP response status
      */
     public DefaultHttpResponse(HttpVersion version, HttpStatus status) {
+        this(version, status, null);
+    }
+
+    /**
+     * Creates a response line with the body rule determined during decoding.
+     * @param version HTTP version
+     * @param status HTTP response status
+     * @param decodedBodyForbidden decoded body rule, or null to infer it from the status
+     */
+    protected DefaultHttpResponse(HttpVersion version, HttpStatus status, Boolean decodedBodyForbidden) {
         if (version == null) {
             throw new IllegalArgumentException("version must not be null");
         }
@@ -42,6 +63,7 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
         this.versionText = version.text();
         this.statusText = status.codeAsString();
         this.reasonText = status.reasonPhrase();
+        this.decodedBodyForbidden = decodedBodyForbidden;
     }
 
     /**
@@ -54,20 +76,26 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
         this(version, status, (CharSequence) reason);
     }
 
+    /**
+     * Create response metadata, taking ownership of releasable text views on success.
+     * Version text must be nonempty and status text must be three decimal digits in 100..999.
+     * Wire-version, status-range and reason-phrase restrictions belong to the selected codec.
+     */
     public DefaultHttpResponse(CharSequence version, CharSequence status, CharSequence reason) {
-        if (version == null) {
+        if (StringUtils.isEmpty(version)) {
             throw new IllegalArgumentException("version must not be empty");
         }
-        if (status == null) {
-            throw new IllegalArgumentException("status must not be empty");
-        }
+
+        HttpStatus.parseCode(status);
         this.versionText = version;
         this.statusText = status;
         this.reasonText = reason == null ? "" : reason;
+        this.decodedBodyForbidden = null;
     }
 
     /**
      * Create a response status object from a complete status line without the trailing CRLF.
+     * The readable bytes are copied without retaining the buffer or changing its indices.
      * @param statusLine status line bytes
      */
     public DefaultHttpResponse(ByteBuf statusLine) {
@@ -75,14 +103,28 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
             throw new IllegalArgumentException("statusLine must not be null");
         }
         parseStatusLine(statusLine);
+        this.decodedBodyForbidden = null;
+    }
+
+    final boolean isBodyForbidden() {
+        if (this.decodedBodyForbidden != null) {
+            return this.decodedBodyForbidden;
+        }
+
+        return this.status().forbidsResponseBody(null);
+    }
+
+    /** Whether the decoded framing allows the response to carry content subject to coding. */
+    protected boolean permitsContentCoding() {
+        return !Boolean.TRUE.equals(this.decodedBodyForbidden);
     }
 
     private void parseStatusLine(ByteBuf line) {
-        int start = line.readerIndex();
-        int end = start + line.readableBytes();
+        int end = line.readableBytes();
         int firstSpace = -1;
         int secondSpace = -1;
-        for (int i = start; i < end; i++) {
+
+        for (int i = 0; i < end; i++) {
             if (line.getByte(i) == ' ') {
                 if (firstSpace < 0) {
                     firstSpace = i;
@@ -92,16 +134,14 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
                 }
             }
         }
-        if (firstSpace < 0) {
-            throw new IllegalStateException("invalid status line");
-        }
-        if (secondSpace < 0) {
-            secondSpace = end;
+        if (firstSpace <= 0 || secondSpace < 0) {
+            throw new IllegalArgumentException("invalid status line separators");
         }
 
-        this.versionText = line.getString(start, firstSpace - start, StandardCharsets.US_ASCII);
+        this.versionText = line.getString(0, firstSpace, StandardCharsets.US_ASCII);
         this.statusText = line.getString(firstSpace + 1, secondSpace - firstSpace - 1, StandardCharsets.US_ASCII);
-        this.reasonText = secondSpace >= end ? "" : line.getString(secondSpace + 1, end - secondSpace - 1, StandardCharsets.US_ASCII);
+        HttpStatus.parseCode(this.statusText);
+        this.reasonText = line.getString(secondSpace + 1, end - secondSpace - 1, StandardCharsets.ISO_8859_1);
     }
 
     @Override
@@ -133,6 +173,7 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
         if (version == null) {
             throw new IllegalArgumentException("version must not be null");
         }
+
         HttpCharSequences.release(this.versionText);
         this.version = version;
         this.versionText = version.text();
@@ -148,6 +189,7 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
             this.versionText = this.version.text();
             return (String) this.versionText;
         }
+
         String resolved = HttpCharSequences.materialize(this.versionText);
         this.versionText = resolved;
         return resolved;
@@ -180,11 +222,24 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
         if (status == null) {
             throw new IllegalArgumentException("status must not be null");
         }
+
         HttpCharSequences.release(this.statusText);
         HttpCharSequences.release(this.reasonText);
         this.status = status;
         this.statusText = status.codeAsString();
         this.reasonText = status.reasonPhrase();
+        return this;
+    }
+
+    @Override
+    public boolean isStatusSensitive() {
+        return this.statusSensitive;
+    }
+
+    @Override
+    public HttpResponse status(HttpStatus status, boolean sensitive) {
+        this.status(status);
+        this.statusSensitive = sensitive;
         return this;
     }
 
@@ -197,6 +252,7 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
             this.statusText = this.status.codeAsString();
             return (String) this.statusText;
         }
+
         String resolved = HttpCharSequences.materialize(this.statusText);
         this.statusText = resolved;
         return resolved;
@@ -204,13 +260,14 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
 
     /**
      * Set the reason phrase.
-     * @param reason reason phrase
+     * @param reason reason phrase, or null for an absent phrase
      * @return current response instance
      */
     @Override
     public HttpResponse reasonText(String reason) {
         HttpCharSequences.release(this.reasonText);
-        this.reasonText = reason;
+        this.reasonText = StringUtils.defaultString(reason);
+        this.status = null;
         return this;
     }
 
@@ -223,6 +280,7 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
             this.reasonText = this.status.reasonPhrase();
             return (String) this.reasonText;
         }
+
         String resolved = HttpCharSequences.materialize(this.reasonText);
         this.reasonText = resolved;
         return resolved;
@@ -247,5 +305,6 @@ public class DefaultHttpResponse extends AbstractHttpObject<HttpResponse> implem
         this.versionText = null;
         this.statusText = null;
         this.reasonText = null;
+        this.statusSensitive = false;
     }
 }

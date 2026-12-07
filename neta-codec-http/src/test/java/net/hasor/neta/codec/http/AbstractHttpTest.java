@@ -14,7 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.function.EConsumer;
 import net.hasor.cobble.function.Release;
 import net.hasor.cobble.io.IOUtils;
@@ -25,6 +27,8 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.*;
+import net.hasor.neta.codec.http.h2.Http2Context;
+import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.websocket.WebSocketFrame;
 
 public class AbstractHttpTest {
@@ -47,23 +51,7 @@ public class AbstractHttpTest {
     }
 
     protected static String text(ByteBuf... buffer) {
-        ByteBuf buf = ByteBufAllocator.DEFAULT.buffer();
-        try {
-            for (ByteBuf b : buffer) {
-                if (b == null) {
-                    continue;
-                }
-                buf.writeBuffer(b);
-                b.free();
-            }
-            buf.markWriter();
-
-            byte[] bytes = new byte[buf.readableBytes()];
-            buf.getBytes(0, bytes, 0, bytes.length);
-            return new String(bytes, StandardCharsets.US_ASCII);
-        } finally {
-            buf.free();
-        }
+        return new String(bytes(buffer), StandardCharsets.US_ASCII);
     }
 
     protected static String utf8(ByteBuf buffer) {
@@ -77,6 +65,7 @@ public class AbstractHttpTest {
                 if (b == null) {
                     continue;
                 }
+
                 buf.writeBuffer(b);
                 b.free();
             }
@@ -97,10 +86,12 @@ public class AbstractHttpTest {
         }
         byte[] result = new byte[total];
         int offset = 0;
+
         for (byte[] part : parts) {
             System.arraycopy(part, 0, result, offset, part.length);
             offset += part.length;
         }
+
         return result;
     }
 
@@ -113,6 +104,8 @@ public class AbstractHttpTest {
                 IOUtils.closeQuietly((Closeable) message);
             } else if (message instanceof ByteBuf) {
                 ((ByteBuf) message).release();
+            } else if (message instanceof HttpEvent) {
+                ((HttpEvent) message).release();
             } else if (message instanceof Release) {
                 ((Release) message).release();
             }
@@ -128,8 +121,6 @@ public class AbstractHttpTest {
         return false;
     }
 
-    //
-
     protected static FullHttpRequest emptyFullRequestGet(HttpMethod method, String uri) {
         return new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, method, uri);
     }
@@ -137,6 +128,7 @@ public class AbstractHttpTest {
     protected static FullHttpRequest postRequest(String uri, String bodyText) {
         byte[] data = bodyText.getBytes(StandardCharsets.UTF_8);
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, uri, ByteBuf.wrap(data));
+        request.scheme("https");
         request.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(data.length));
         request.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
         return request;
@@ -166,6 +158,7 @@ public class AbstractHttpTest {
         for (Tuple part : header) {
             headers.addHeader(part.getArg0(), part.getArg1());
         }
+
         return headers;
     }
 
@@ -174,6 +167,7 @@ public class AbstractHttpTest {
         for (int i = 0; i < pairs.length; i += 2) {
             headers.addHeader(pairs[i], pairs[i + 1]);
         }
+
         return headers;
     }
 
@@ -182,6 +176,7 @@ public class AbstractHttpTest {
         for (Object item : messages) {
             result.add((HttpObject) item);
         }
+
         return result;
     }
 
@@ -189,34 +184,25 @@ public class AbstractHttpTest {
         return new DefaultHttpByteBuf(ByteBuf.wrap(data));
     }
 
-    //
-
     protected <T> List<T> receiveAndOutBound(VirtualPipe pipe, Object... messages) {
-        if (messages != null && messages.length > 0) {
+        if (ArrayUtils.isNotEmpty(messages)) {
             pipe.channel().receiveData(messages);
         }
         return drainQueue(pipe.channelOutbound());
     }
 
     protected <T> List<T> receiveAndIntBound(VirtualPipe pipe, Object... messages) {
-        if (messages != null && messages.length > 0) {
+        if (ArrayUtils.isNotEmpty(messages)) {
             pipe.channel().receiveData(messages);
         }
         return drainQueue(pipe.channelInbound());
     }
 
     protected <T extends Throwable> List<T> receiveAndIntError(VirtualPipe pipe, Object... messages) {
-        if (messages != null && messages.length > 0) {
+        if (ArrayUtils.isNotEmpty(messages)) {
             pipe.channel().receiveData(messages);
         }
         return drainQueue(pipe.channelInboundErrors());
-    }
-
-    protected <T extends Throwable> List<T> receiveAndOutError(VirtualPipe pipe, Object... messages) {
-        if (messages != null && messages.length > 0) {
-            pipe.channel().receiveData(messages);
-        }
-        return drainQueue(pipe.channelOutboundErrors());
     }
 
     protected <T> List<T> sendAndOutBound(VirtualPipe pipe, Object... messages) throws Throwable {
@@ -228,72 +214,6 @@ public class AbstractHttpTest {
         return drainQueue(pipe.channelOutbound());
     }
 
-    protected <T> List<T> sendAndInBound(VirtualPipe pipe, Object... messages) throws Throwable {
-        if (messages != null) {
-            for (Object message : messages) {
-                pipe.channel().sendData(message).get();
-            }
-        }
-        return drainQueue(pipe.clientInbound());
-    }
-
-    protected <T extends Throwable> List<T> sendAndOutError(VirtualPipe pipe, Object... messages) throws Throwable {
-        if (messages != null) {
-            for (Object message : messages) {
-                pipe.channel().sendData(message).get();
-            }
-        }
-        return drainQueue(pipe.channelOutboundErrors());
-    }
-
-    protected <T extends Throwable> List<T> sendAndInError(VirtualPipe pipe, Object... messages) throws Throwable {
-        if (messages != null) {
-            for (Object message : messages) {
-                pipe.channel().sendData(message).get();
-            }
-        }
-        return drainQueue(pipe.clientInboundErrors());
-    }
-
-    //
-
-    protected List<HttpObject> sendAndReceiveRequest(VirtualPipe pipe, String... fragments) throws Throwable {
-        for (String fragment : fragments) {
-            pipe.client().sendData(ascii(fragment)).get();
-        }
-        List<HttpObject> result = new ArrayList<>();
-        for (Object item : drainQueue(pipe.serverInbound())) {
-            result.add((HttpObject) item);
-        }
-        return result;
-    }
-
-    protected List<HttpObject> sendAndReceiveRequest(VirtualPipe pipe, ByteBuf... fragments) throws Throwable {
-        for (ByteBuf fragment : fragments) {
-            pipe.client().sendData(fragment).get();
-        }
-        List<HttpObject> result = new ArrayList<>();
-        for (Object item : drainQueue(pipe.serverInbound())) {
-            result.add((HttpObject) item);
-        }
-        return result;
-    }
-
-    //
-
-    // client send and return server rcv.
-    protected List<ByteBuf> sendAndReceiveRequest(VirtualPipe pipe, HttpObject... messages) throws Throwable {
-        for (HttpObject message : messages) {
-            pipe.client().sendData(message).get();
-        }
-        List<ByteBuf> result = new ArrayList<>();
-        for (Object item : drainQueue(pipe.serverInbound())) {
-            result.add((ByteBuf) item);
-        }
-        return result;
-    }
-
-    // client send object and return server rcv object.
     protected List<HttpObject> clientSendRequestObjects(VirtualPipe pipe, HttpObject... messages) throws Throwable {
         for (HttpObject message : messages) {
             pipe.client().sendData(message).get();
@@ -303,30 +223,10 @@ public class AbstractHttpTest {
         for (Object item : drainQueue(pipe.serverInbound())) {
             result.add((HttpObject) item);
         }
+
         return result;
     }
 
-    // server send.
-    protected List<HttpObject> serverSendResponse(VirtualPipe pipe, String... fragments) throws Throwable {
-        for (String fragment : fragments) {
-            pipe.server().sendData(ascii(fragment)).get();
-        }
-        return drainQueue(pipe.clientInbound());
-    }
-
-    // server send.
-    protected List<ByteBuf> serverSendResponse(VirtualPipe pipe, HttpObject... messages) throws Throwable {
-        for (HttpObject message : messages) {
-            pipe.server().sendData(message).get();
-        }
-        List<ByteBuf> result = new ArrayList<>();
-        for (Object item : drainQueue(pipe.clientInbound())) {
-            result.add((ByteBuf) item);
-        }
-        return result;
-    }
-
-    // server send object and return client rcv object.
     protected List<HttpObject> serverSendResponseObjects(VirtualPipe pipe, HttpObject... messages) throws Throwable {
         for (HttpObject message : messages) {
             pipe.server().sendData(message).get();
@@ -336,10 +236,22 @@ public class AbstractHttpTest {
         for (Object item : drainQueue(pipe.clientInbound())) {
             result.add((HttpObject) item);
         }
+
         return result;
     }
 
-    //
+    /** Advances a response-decoder fixture through its normal outbound request path. */
+    protected void prepareHttp2ResponseDecoder(VirtualPipe pipe, long stream, HttpMethod method, String uri) throws Throwable {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, method, uri);
+        request.scheme("https");
+        request.streamId(stream);
+        request.addHeader("host", "example.com");
+        free(sendAndOutBound(pipe, request));
+    }
+
+    protected void acceptH2cUpgrade(VirtualPipe pipe) {
+        ((Http2ContextImpl) pipe.channel().findProtoContext(Http2Context.class)).openH2cUpgradeStream(1);
+    }
 
     protected void autoCloseNeta(EConsumer<NetManager, Throwable> consumer) throws Throwable {
         NetManager neta = new NetManager();
@@ -355,58 +267,41 @@ public class AbstractHttpTest {
     }
 
     protected VirtualPipe openVirtualPipe(NetManager neta, ProtoInitializer clientInit, ProtoInitializer serverInit, VrtTransferHandler transferHandler) throws Throwable {
-        Queue<SoEvent> clientEvents = new ConcurrentLinkedQueue<>();
-        Queue<SoEvent> serverEvents = new ConcurrentLinkedQueue<>();
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), attachEventCollector(clientInit, clientEvents), VrtSoConfig.asClient());
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), attachEventCollector(serverInit, serverEvents), VrtSoConfig.asServer());
+        PipeEndpoint client = new PipeEndpoint(neta, 1, clientInit, VrtSoConfig.asClient());
+        PipeEndpoint server = new PipeEndpoint(neta, 2, serverInit, VrtSoConfig.asServer());
 
         VrtTransfer transfer = new VrtTransfer(neta);
         VrtTransferHandler handler = transferHandler == null ? VrtTransfer.duplicate() : transferHandler;
-        transfer.linkTo(client, server, handler);
-        transfer.linkTo(server, client, handler);
+        transfer.linkTo(client.channel, server.channel, handler);
+        transfer.linkTo(server.channel, client.channel, handler);
 
-        Queue<Object> clientInbound = new ConcurrentLinkedQueue<>();
-        Queue<Object> serverInbound = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> clientInboundErrors = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> clientOutboundErrors = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> serverInboundErrors = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> serverOutboundErrors = new ConcurrentLinkedQueue<>();
-        client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> clientInbound.offer(d.getData()));
-        server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> serverInbound.offer(d.getData()));
-        client.subscribe(d -> d.isInbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> clientInboundErrors.offer(d.getError()));
-        client.subscribe(d -> d.isOutbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> clientOutboundErrors.offer(d.getError()));
-        server.subscribe(d -> d.isInbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> serverInboundErrors.offer(d.getError()));
-        server.subscribe(d -> d.isOutbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> serverOutboundErrors.offer(d.getError()));
-        return new VirtualPipe(client, server, clientInbound, clientInboundErrors, clientOutboundErrors, clientEvents, serverInbound, serverInboundErrors, serverOutboundErrors, serverEvents);
+        client.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> client.inbound.offer(d.getData()));
+        server.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> server.inbound.offer(d.getData()));
+        client.observeErrors();
+        server.observeErrors();
+        return new VirtualPipe(client, server);
     }
 
     protected VirtualPipe openVirtualPipe(NetManager neta, ProtoInitializer initializer, VrtSoConfig config) throws Throwable {
-        Queue<SoEvent> channelEvents = new ConcurrentLinkedQueue<>();
-        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), attachEventCollector(initializer, channelEvents), config);
-        Queue<Object> channelInbound = new ConcurrentLinkedQueue<>();
-        Queue<Object> channelOutbound = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> channelInboundErrors = new ConcurrentLinkedQueue<>();
-        Queue<Throwable> channelOutboundErrors = new ConcurrentLinkedQueue<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
-            if (d.getData() == null) {
-                return;
-            }
-            channelInbound.offer(d.getData());
-        });
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, d -> {
-            Object outbound = d.getData();
-            if (d.getData() == null) {
-                return;
-            }
-            if (outbound instanceof ByteBuf) {
-                channelOutbound.offer(((ByteBuf) outbound).retain());
-            } else {
-                channelOutbound.offer(snapshotOutbound(outbound));
+        PipeEndpoint local = new PipeEndpoint(neta, 1, initializer, config);
+        Queue<Object> outbound = new ConcurrentLinkedQueue<>();
+        local.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+            if (d.getData() != null) {
+                local.inbound.offer(d.getData());
             }
         });
-        channel.subscribe(d -> d.isInbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> channelInboundErrors.offer(d.getError()));
-        channel.subscribe(d -> d.isOutbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> channelOutboundErrors.offer(d.getError()));
-        return new VirtualPipe(channel, channelInbound, channelOutbound, channelInboundErrors, channelOutboundErrors, channelEvents);
+
+        // A standalone pipe owns its output snapshots until the test drains them.
+        local.channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, d -> {
+            Object message = d.getData();
+            if (message instanceof ByteBuf) {
+                outbound.offer(((ByteBuf) message).retain());
+            } else if (message != null) {
+                outbound.offer(snapshotOutbound(message));
+            }
+        });
+        local.observeErrors();
+        return new VirtualPipe(local, outbound);
     }
 
     private Object snapshotOutbound(Object outbound) {
@@ -440,6 +335,7 @@ public class AbstractHttpTest {
         if (outbound instanceof HttpByteBuf) {
             return snapshotHttpByteBuf((HttpByteBuf) outbound);
         }
+
         return outbound;
     }
 
@@ -483,7 +379,7 @@ public class AbstractHttpTest {
         ByteBuf content = frame.content();
         byte[] maskKey = frame.maskingKey();
         byte[] maskCopy = null;
-        if (maskKey != null && maskKey.length > 0) {
+        if (ArrayUtils.isNotEmpty(maskKey)) {
             maskCopy = new byte[maskKey.length];
             System.arraycopy(maskKey, 0, maskCopy, 0, maskKey.length);
         }
@@ -495,12 +391,18 @@ public class AbstractHttpTest {
     private DefaultFullHttpRequest snapshotFullHttpRequest(FullHttpRequest request) {
         DefaultFullHttpRequest copy = new DefaultFullHttpRequest(request.protocolVersion(), request.method(), request.uri(), retainContent(request.content()));
         copy.appendHeaders(request);
+        if (request.hasTrailingHeaders()) {
+            copy.trailingHeaders().appendHeaders(request.trailingHeaders());
+        }
         return inheritHttpObjectState(copy, request);
     }
 
     private DefaultFullHttpResponse snapshotFullHttpResponse(FullHttpResponse response) {
         DefaultFullHttpResponse copy = new DefaultFullHttpResponse(response.protocolVersion(), response.status(), retainContent(response.content()));
         copy.appendHeaders(response);
+        if (response.hasTrailingHeaders()) {
+            copy.trailingHeaders().appendHeaders(response.trailingHeaders());
+        }
         return inheritHttpObjectState(copy, response);
     }
 
@@ -516,152 +418,136 @@ public class AbstractHttpTest {
         return target;
     }
 
-    //
-
     protected static boolean waitUntil(BooleanSupplier condition, long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + Math.max(1L, timeoutMs);
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(1L, timeoutMs));
+        long pauseMs = 1L;
+
+        while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {
                 return true;
             }
-            Thread.sleep(10L);
+
+            // Observe short async completions promptly without busy-polling long waits.
+            Thread.sleep(pauseMs);
+            pauseMs = Math.min(10L, pauseMs * 2L);
         }
+
         return condition.getAsBoolean();
     }
 
+    @SuppressWarnings("unchecked")
     protected <T> List<T> drainQueue(Queue<?> queue) {
         List<T> result = new ArrayList<>(queue.size());
         while (!queue.isEmpty()) {
             result.add((T) queue.poll());
         }
+
         return result;
     }
 
-    protected static final class VirtualPipe {
+    private static final class PipeEndpoint {
         private final VrtChannel       channel;
-        private final Queue<Object>    channelInbound;
-        private final Queue<Object>    channelOutbound;
-        private final Queue<Throwable> channelInboundErrors;
-        private final Queue<Throwable> channelOutboundErrors;
-        private final Queue<SoEvent>   channelEvents;
-        //
-        private final VrtChannel       client;
-        private final Queue<Object>    clientInbound;
-        private final Queue<Throwable> clientInboundErrors;
-        private final Queue<Throwable> clientOutboundErrors;
-        private final Queue<SoEvent>   clientEvents;
-        private final VrtChannel       server;
-        private final Queue<Object>    serverInbound;
-        private final Queue<Throwable> serverInboundErrors;
-        private final Queue<Throwable> serverOutboundErrors;
-        private final Queue<SoEvent>   serverEvents;
+        private final Queue<Object>    inbound        = new ConcurrentLinkedQueue<>();
+        private final Queue<Throwable> inboundErrors  = new ConcurrentLinkedQueue<>();
+        private final Queue<Throwable> outboundErrors = new ConcurrentLinkedQueue<>();
+        private final Queue<SoEvent>   events         = new ConcurrentLinkedQueue<>();
 
-        private VirtualPipe(VrtChannel channel, Queue<Object> channelInbound, Queue<Object> channelOutbound, Queue<Throwable> channelInboundErrors, Queue<Throwable> channelOutboundErrors, Queue<SoEvent> channelEvents) {
-            this.channel = channel;
-            this.channelInbound = channelInbound;
-            this.channelOutbound = channelOutbound;
-            this.channelInboundErrors = channelInboundErrors;
-            this.channelOutboundErrors = channelOutboundErrors;
-            this.channelEvents = channelEvents;
-            this.client = null;
-            this.server = null;
-            this.clientInbound = null;
-            this.serverInbound = null;
-            this.clientInboundErrors = null;
-            this.clientOutboundErrors = null;
-            this.serverInboundErrors = null;
-            this.serverOutboundErrors = null;
-            this.clientEvents = null;
-            this.serverEvents = null;
+        private PipeEndpoint(NetManager neta, int port, ProtoInitializer initializer, VrtSoConfig config) throws Throwable {
+            this.channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(port), attachEventCollector(initializer, this.events), config);
         }
 
-        private VirtualPipe(VrtChannel client, VrtChannel server, Queue<Object> clientInbound, Queue<Throwable> clientInboundErrors, Queue<Throwable> clientOutboundErrors, Queue<SoEvent> clientEvents, Queue<Object> serverInbound, Queue<Throwable> serverInboundErrors, Queue<Throwable> serverOutboundErrors, Queue<SoEvent> serverEvents) {
-            this.channel = null;
-            this.channelInbound = null;
-            this.channelOutbound = null;
-            this.channelInboundErrors = null;
-            this.channelOutboundErrors = null;
-            this.channelEvents = null;
-            this.client = client;
-            this.server = server;
-            this.clientInbound = clientInbound;
-            this.clientInboundErrors = clientInboundErrors;
-            this.clientOutboundErrors = clientOutboundErrors;
-            this.clientEvents = clientEvents;
-            this.serverInbound = serverInbound;
-            this.serverInboundErrors = serverInboundErrors;
-            this.serverOutboundErrors = serverOutboundErrors;
-            this.serverEvents = serverEvents;
-        }
-
-        public VrtChannel client() {
-            return this.client;
-        }
-
-        public VrtChannel server() {
-            return this.server;
-        }
-
-        public Queue<Object> clientInbound() {
-            return this.clientInbound;
-        }
-
-        public Queue<Throwable> clientInboundErrors() {
-            return this.clientInboundErrors;
-        }
-
-        public Queue<Throwable> clientOutboundErrors() {
-            return this.clientOutboundErrors;
-        }
-
-        public Queue<SoEvent> clientEvents() {
-            return this.clientEvents;
-        }
-
-        public Queue<Object> serverInbound() {
-            return this.serverInbound;
-        }
-
-        public Queue<Throwable> serverInboundErrors() {
-            return this.serverInboundErrors;
-        }
-
-        public Queue<Throwable> serverOutboundErrors() {
-            return this.serverOutboundErrors;
-        }
-
-        public Queue<SoEvent> serverEvents() {
-            return this.serverEvents;
-        }
-
-        //
-
-        public VrtChannel channel() {
-            return this.channel;
-        }
-
-        public Queue<Object> channelInbound() {
-            return this.channelInbound;
-        }
-
-        public Queue<Object> channelOutbound() {
-            return this.channelOutbound;
-        }
-
-        public Queue<Throwable> channelInboundErrors() {
-            return this.channelInboundErrors;
-        }
-
-        public Queue<Throwable> channelOutboundErrors() {
-            return this.channelOutboundErrors;
-        }
-
-        public Queue<SoEvent> channelEvents() {
-            return this.channelEvents;
+        private void observeErrors() {
+            this.channel.subscribe(d -> d.isInbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> this.inboundErrors.offer(d.getError()));
+            this.channel.subscribe(d -> d.isOutbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> this.outboundErrors.offer(d.getError()));
         }
     }
 
-    protected static final class EventCollectDuplex implements ProtoDuplex<Object, Object, Object, Object> {
+    protected static final class VirtualPipe {
+        private final PipeEndpoint  local;
+        private final Queue<Object> outbound;
+        private final PipeEndpoint  client;
+        private final PipeEndpoint  server;
+
+        private VirtualPipe(PipeEndpoint local, Queue<Object> outbound) {
+            this.local = local;
+            this.outbound = outbound;
+            this.client = null;
+            this.server = null;
+        }
+
+        private VirtualPipe(PipeEndpoint client, PipeEndpoint server) {
+            this.local = null;
+            this.outbound = null;
+            this.client = client;
+            this.server = server;
+        }
+
+        public VrtChannel client() {
+            return this.client == null ? null : this.client.channel;
+        }
+
+        public Queue<Object> clientInbound() {
+            return this.client == null ? null : this.client.inbound;
+        }
+
+        public Queue<Throwable> clientInboundErrors() {
+            return this.client == null ? null : this.client.inboundErrors;
+        }
+
+        public Queue<Throwable> clientOutboundErrors() {
+            return this.client == null ? null : this.client.outboundErrors;
+        }
+
+        public Queue<SoEvent> clientEvents() {
+            return this.client == null ? null : this.client.events;
+        }
+
+        public VrtChannel server() {
+            return this.server == null ? null : this.server.channel;
+        }
+
+        public Queue<Object> serverInbound() {
+            return this.server == null ? null : this.server.inbound;
+        }
+
+        public Queue<Throwable> serverInboundErrors() {
+            return this.server == null ? null : this.server.inboundErrors;
+        }
+
+        public Queue<Throwable> serverOutboundErrors() {
+            return this.server == null ? null : this.server.outboundErrors;
+        }
+
+        public Queue<SoEvent> serverEvents() {
+            return this.server == null ? null : this.server.events;
+        }
+
+        public VrtChannel channel() {
+            return this.local == null ? null : this.local.channel;
+        }
+
+        public Queue<Object> channelInbound() {
+            return this.local == null ? null : this.local.inbound;
+        }
+
+        public Queue<Object> channelOutbound() {
+            return this.outbound;
+        }
+
+        public Queue<Throwable> channelInboundErrors() {
+            return this.local == null ? null : this.local.inboundErrors;
+        }
+
+        public Queue<Throwable> channelOutboundErrors() {
+            return this.local == null ? null : this.local.outboundErrors;
+        }
+
+        public Queue<SoEvent> channelEvents() {
+            return this.local == null ? null : this.local.events;
+        }
+    }
+
+    private static final class EventCollectDuplex implements ProtoDuplex<Object, Object, Object, Object> {
         private final Queue<SoEvent> events;
 
         private EventCollectDuplex(Queue<SoEvent> events) {
@@ -686,6 +572,26 @@ public class AbstractHttpTest {
                 }
             }
             return ProtoStatus.Next;
+        }
+
+        public Queue<SoEvent> getEvents() {
+            return this.events;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof EventCollectDuplex other
+                && java.util.Objects.equals(this.events, other.events);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hashCode(this.events);
+        }
+
+        @Override
+        public String toString() {
+            return "EventCollectDuplex[events=" + this.events + "]";
         }
     }
 

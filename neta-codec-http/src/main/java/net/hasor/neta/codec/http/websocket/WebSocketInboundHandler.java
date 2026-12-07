@@ -15,6 +15,9 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpEvent;
+import net.hasor.neta.codec.http.HttpScope;
+import net.hasor.neta.codec.http.h2.Http2StreamCloseEvent;
+
 /**
  * Decode inbound websocket frames into message chunks and control events.
  * <p>
@@ -25,24 +28,27 @@ import net.hasor.neta.codec.http.HttpEvent;
  * @version : 2026-03-22
  */
 public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, WebSocketMessage> {
-    private static final Logger               logger                      = Logger.getLogger(WebSocketInboundHandler.class);
-    private static final byte[]               EMPTY_BYTES                 = new byte[0];
-    private static final int                  UTF8_SCRATCH_SIZE           = 4096;
-    private static final ThreadLocal<byte[]>  UTF8_SCRATCH                = ThreadLocal.withInitial(() -> new byte[UTF8_SCRATCH_SIZE]);
-    private final boolean                     aggregateFragments;
-    private final int                         maxMessagePayloadLength;
-    private WebSocketOpcode                   fragmentType;
-    private int                               fragmentSequence;
-    private boolean                           closeReceived;
-    private CompositeByteBuf                  aggregatedContent;
-    private long                              aggregatedStreamId;
-    private int                               aggregatedReadableBytes;
-    private int                               utf8PendingBytes;
-    private int                               utf8CodePoint;
-    private int                               utf8MinCodePoint;
+    private boolean inputClosing;
+
+    private static final Logger              logger            = Logger.getLogger(WebSocketInboundHandler.class);
+    private static final byte[]              EMPTY_BYTES       = new byte[0];
+    private static final int                 UTF8_SCRATCH_SIZE = 4096;
+    private static final ThreadLocal<byte[]> UTF8_SCRATCH      = ThreadLocal.withInitial(() -> new byte[UTF8_SCRATCH_SIZE]);
+    private final        boolean             aggregateFragments;
+    private final        int                 maxMessagePayloadLength;
+    private              WebSocketOpcode     fragmentType;
+    private              int                 fragmentSequence;
+    private              boolean             closeReceived;
+    private              CompositeByteBuf    aggregatedContent;
+    private              long                aggregatedStreamId;
+    private              int                 fragmentPayloadLength;
+    private              int                 utf8PendingBytes;
+    private              int                 utf8CodePoint;
+    private              int                 utf8MinCodePoint;
+    private              WebSocketMessage    pendingMessage;
 
     /**
-     * Create an inbound handler with fragment passthrough and no size limit.
+     * Create an inbound handler with fragment passthrough and an {@link Integer#MAX_VALUE} message limit.
      */
     public WebSocketInboundHandler() {
         this(false, Integer.MAX_VALUE);
@@ -75,17 +81,23 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
+        if (event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            this.inputClosing = true;
+            return false;
+        }
+
         Object eventData = event.getData();
-        if (eventData instanceof WebSocketCloseEvent) {
+        if (eventData instanceof Http2StreamCloseEvent) {
+            InternalUtils.finishHttp2Close(context, (Http2StreamCloseEvent) eventData);
+        } else if (eventData instanceof WebSocketCloseEvent) {
             this.closeReceived = true;
             InternalUtils.markCloseReceived(context);
-            resetFragmentState();
-        } else if (eventData instanceof PingWebSocketEvent) {
-            PingWebSocketEvent pingEvent = (PingWebSocketEvent) eventData;
+            resetState();
+        } else if (eventData instanceof PingWebSocketEvent pingEvent) {
             sendControlEventFrame(context, pingEvent, pingEvent.content(), true);
             return false;
-        } else if (eventData instanceof PongWebSocketEvent) {
-            PongWebSocketEvent pongEvent = (PongWebSocketEvent) eventData;
+        } else if (eventData instanceof PongWebSocketEvent pongEvent) {
             sendControlEventFrame(context, pongEvent, pongEvent.content(), false);
             return false;
         }
@@ -96,9 +108,18 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
     /**
      * Decode inbound websocket frames into messages and emitted control events.
      */
-    @Override
-    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketMessage> dst) throws Throwable {
+    private ProtoStatus processMessage(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketMessage> dst) throws Throwable {
+        if (!flushPendingMessage(dst)) {
+            return ProtoStatus.Next;
+        }
+
         while (true) {
+            WebSocketFrame next = src.peekMessage();
+            boolean awaitingCloseFrame = next != null && !this.closeReceived && !InternalUtils.hasCloseReceived(context);
+            if (awaitingCloseFrame && !isControlOpcode(next.opcode()) && !dst.hasSlot()) {
+                break;
+            }
+
             WebSocketFrame frame = src.takeMessage();
             if (frame == null) {
                 break;
@@ -110,27 +131,94 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
                 }
                 handleFrame(context, frame, dst);
             } catch (WebSocketProtocolViolationException e) {
-                handleProtocolViolation(context, frame, e);
+                handleProtocolViolation(context, frame.streamId(), e);
             } finally {
-                if (frame != null) {
-                    frame.release();
-                }
+                frame.release();
+            }
+
+            if (this.pendingMessage != null) {
+                break;
             }
         }
+
         return ProtoStatus.Next;
     }
 
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<WebSocketMessage> dst) throws Throwable {
+        if (!this.inputClosing) {
+            return this.processMessage(context, src, dst);
+        }
+
+        this.processMessage(context, src, dst);
+        if (src.hasMore() || this.pendingMessage != null) {
+            return ProtoStatus.Next;
+        }
+
+        if (this.fragmentType != null) {
+            resetState();
+            throw new SoInputCloseException("Unfinished WebSocket message at end of stream");
+        }
+        if (isHttp2Stream(context) && !this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+            throw new SoInputCloseException("HTTP/2 WebSocket stream ended without a CLOSE frame.");
+        }
+
+        context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+        return ProtoStatus.Next;
+    }
+
+    private boolean flushPendingMessage(ProtoSndQueue<WebSocketMessage> dst) {
+        if (this.pendingMessage == null) {
+            return true;
+        }
+        if (!dst.hasSlot() || !dst.offerMessage(this.pendingMessage)) {
+            return false;
+        }
+
+        this.pendingMessage = null;
+        return true;
+    }
+
+    private void offerMessage(ProtoSndQueue<WebSocketMessage> dst, WebSocketMessage message) {
+        boolean owned = true;
+        try {
+            if (!dst.offerMessage(message)) {
+                // A shared queue can lose its last slot after hasSlot; retain at most one result.
+                this.pendingMessage = message;
+            }
+            owned = false;
+        } finally {
+            if (owned) {
+                message.release();
+            }
+        }
+    }
+
     /**
-     * Reset decoder state after an inbound failure and swallow protocol violations.
+     * Reset state after a failure and finish the close action for protocol violations.
      */
     @Override
     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) throws Throwable {
-        resetState();
         if (e instanceof WebSocketProtocolViolationException) {
+            if (!this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+                handleProtocolViolation(context, InternalUtils.resolveStreamId(context), (WebSocketProtocolViolationException) e);
+            }
             eh.clear();
+        } else if (e instanceof SoInputCloseException && isHttp2Stream(context)) {
+            if (!this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+                resetState();
+                InternalUtils.executeCloseAction(context, WebSocketCloseType.TERMINATE);
+            }
+            eh.clear();
+        } else {
+            resetState();
         }
 
         return ProtoStatus.Next;
+    }
+
+    private static boolean isHttp2Stream(ProtoContext context) {
+        return context != null && InternalUtils.resolveHttpVersion(context).majorVersion() == 2 && InternalUtils.resolveHttpScope(context) == HttpScope.STREAM;
     }
 
     private void handleFrame(ProtoContext context, WebSocketFrame frame, ProtoSndQueue<WebSocketMessage> dst) throws Throwable {
@@ -162,7 +250,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
                 handleClose(context, frame);
                 return;
             default:
-                return;
         }
     }
 
@@ -172,7 +259,9 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "received a new data frame before fragmented message completion.");
         }
 
-        ensureMessagePayloadLength(frame.content().readableBytes());
+        int payloadLength = frame.content().readableBytes();
+        ensureMessagePayloadLength(payloadLength);
+        this.fragmentPayloadLength = frame.isFinalFragment() ? 0 : payloadLength;
 
         WebSocketOpcode opcode = frame.opcode();
         if (opcode == WebSocketOpcode.TEXT) {
@@ -186,7 +275,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         }
 
         int sequence = frame.isFinalFragment() ? WebSocketMessage.FINAL_SEQUENCE : WebSocketMessage.START_SEQUENCE;
-        dst.offerMessage(createMessage(opcode, sequence, frame));
+        offerMessage(dst, createMessage(opcode, sequence, frame));
         if (!frame.isFinalFragment()) {
             this.fragmentType = opcode;
             this.fragmentSequence = 1;
@@ -197,6 +286,11 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         if (this.fragmentType == null) {
             throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "received continuation frame outside fragmented message.");
         }
+
+        // Count the logical message even when fragments are delivered without aggregation.
+        long payloadLength = (long) this.fragmentPayloadLength + frame.content().readableBytes();
+        ensureMessagePayloadLength(payloadLength);
+        this.fragmentPayloadLength = (int) payloadLength;
 
         if (this.fragmentType == WebSocketOpcode.TEXT) {
             validateTextChunk(frame.content(), frame.isFinalFragment());
@@ -209,15 +303,14 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             }
 
             if (frame.isFinalFragment()) {
-                ensureMessagePayloadLength(this.aggregatedReadableBytes + frame.content().readableBytes());
-                dst.offerMessage(finishAggregation(frame));
+                offerMessage(dst, finishAggregation(frame));
             }
             return;
         }
 
         int sequence = frame.isFinalFragment() ? WebSocketMessage.FINAL_SEQUENCE : this.fragmentSequence++;
         WebSocketOpcode opcode = this.fragmentType;
-        dst.offerMessage(createMessage(opcode, sequence, frame));
+        offerMessage(dst, createMessage(opcode, sequence, frame));
         if (frame.isFinalFragment()) {
             resetFragmentState();
         }
@@ -241,13 +334,10 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         this.fragmentType = frame.opcode();
         this.fragmentSequence = 1;
         this.aggregatedStreamId = frame.streamId();
-        this.aggregatedReadableBytes = 0;
         this.addAggregatedComponent(transferContent(frame));
     }
 
     private void appendAggregation(WebSocketFrame frame) {
-        ByteBuf content = frame.content();
-        ensureMessagePayloadLength(this.aggregatedReadableBytes + content.readableBytes());
         this.addAggregatedComponent(transferContent(frame));
     }
 
@@ -263,8 +353,8 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
     }
 
     private void handlePing(ProtoContext context, WebSocketFrame frame) {
-        WebSocketMessage pong = InternalWebSocketMessage.of(frame.streamId(), WebSocketOpcode.PONG, transferContent(frame));
-        context.sendData(pong);
+        InternalWebSocketMessage pong = InternalWebSocketMessage.of(frame.streamId(), WebSocketOpcode.PONG, transferContent(frame));
+        pong.send(context);
     }
 
     private void handlePong(ProtoContext context, WebSocketFrame frame) {
@@ -273,7 +363,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         fireEvent(context, PongWebSocketEvent.class, event);
     }
 
-    private void handleProtocolViolation(ProtoContext context, WebSocketFrame frame, WebSocketProtocolViolationException e) {
+    private void handleProtocolViolation(ProtoContext context, long streamId, WebSocketProtocolViolationException e) {
         this.closeReceived = true;
         InternalUtils.markCloseReceived(context);
         resetState();
@@ -283,9 +373,9 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             return;
         }
 
-        WebSocketMessage closeReply = InternalWebSocketMessage.of(frame.streamId(), WebSocketOpcode.CLOSE, closePayload(e.closeStatusCode()));
+        InternalWebSocketMessage closeReply = InternalWebSocketMessage.of(streamId, WebSocketOpcode.CLOSE, closePayload(e.closeStatusCode()));
         InternalUtils.markCloseSent(context);
-        InternalUtils.executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, context.sendData(closeReply));
+        InternalUtils.sendCloseReply(context, closeReply, true);
     }
 
     private static ByteBuf retainContent(ByteBuf content) {
@@ -322,32 +412,32 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
         this.closeReceived = true;
         InternalUtils.markCloseReceived(context);
-        resetFragmentState();
+        resetState();
 
         WebSocketCloseEvent event = new WebSocketCloseEvent(statusCode, reason);
         event.streamId(frame.streamId());
         fireEvent(context, WebSocketCloseEvent.class, event);
 
         if (InternalUtils.hasCloseSent(context)) {
-            InternalUtils.executeCloseAction(context, WebSocketCloseType.TERMINATE);
+            InternalUtils.completeCloseHandshake(context);
             return;
         }
 
         ByteBuf replyContent = buildCloseReplyContent(context, frame, content);
-        WebSocketMessage closeReply = InternalWebSocketMessage.of(frame.streamId(), WebSocketOpcode.CLOSE, replyContent);
+        InternalWebSocketMessage closeReply = InternalWebSocketMessage.of(frame.streamId(), WebSocketOpcode.CLOSE, replyContent);
         InternalUtils.markCloseSent(context);
-        InternalUtils.executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, context.sendData(closeReply));
+        InternalUtils.sendCloseReply(context, closeReply, false);
     }
 
     private void sendControlEventFrame(ProtoContext context, HttpEvent event, ByteBuf content, boolean ping) {
         try {
-            WebSocketMessage controlMessage;
+            InternalWebSocketMessage controlMessage;
             if (ping) {
                 controlMessage = InternalWebSocketMessage.of(event.streamId(), WebSocketOpcode.PING, retainContent(content));
             } else {
                 controlMessage = InternalWebSocketMessage.of(event.streamId(), WebSocketOpcode.PONG, retainContent(content));
             }
-            context.sendData(controlMessage);
+            controlMessage.send(context);
         } finally {
             event.release();
         }
@@ -365,13 +455,17 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         }
     }
 
-    private void ensureMessagePayloadLength(int payloadLength) {
+    private void ensureMessagePayloadLength(long payloadLength) {
         if (payloadLength > this.maxMessagePayloadLength) {
             throw new WebSocketProtocolViolationException(WebSocketCode.MESSAGE_TOO_BIG, "websocket message payload exceeds configured max length: " + payloadLength + " > " + this.maxMessagePayloadLength);
         }
     }
 
     private void resetState() {
+        if (this.pendingMessage != null) {
+            this.pendingMessage.release();
+            this.pendingMessage = null;
+        }
         releaseAggregatedContent();
         resetFragmentState();
         resetTextValidation();
@@ -383,7 +477,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             this.aggregatedContent = null;
         }
         this.aggregatedStreamId = 0;
-        this.aggregatedReadableBytes = 0;
     }
 
     private ByteBuf takeAggregatedContent(WebSocketFrame finalFrame) {
@@ -399,7 +492,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         }
         CompositeByteBuf composite = this.aggregatedContent;
         this.aggregatedContent = null;
-        this.aggregatedReadableBytes = 0;
         if (composite.readableBytes() <= 0) {
             composite.release();
             return ByteBuf.EMPTY;
@@ -423,12 +515,12 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             this.aggregatedContent = ByteBufUtils.compositeBuffer();
         }
         this.aggregatedContent.addComponent(content);
-        this.aggregatedReadableBytes += readable;
     }
 
     private void resetFragmentState() {
         this.fragmentType = null;
         this.fragmentSequence = 0;
+        this.fragmentPayloadLength = 0;
     }
 
     private void startTextValidation() {
@@ -453,6 +545,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             if (readable > 0) {
                 byte[] scratch = UTF8_SCRATCH.get();
                 int offset = 0;
+
                 while (offset < readable) {
                     int chunk = Math.min(readable - offset, UTF8_SCRATCH_SIZE);
                     content.getBytes(offset, scratch, 0, chunk);
@@ -462,6 +555,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
                     offset += chunk;
                 }
             }
+
             if (finalFragment) {
                 if (this.utf8PendingBytes != 0) {
                     throw new WebSocketProtocolViolationException(WebSocketCode.INVALID_DATA, "text frame payload must be valid UTF-8.");
@@ -479,6 +573,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             if (currentByte <= 0x7F) {
                 return;
             }
+
             if (currentByte >= 0xC2 && currentByte <= 0xDF) {
                 this.utf8PendingBytes = 1;
                 this.utf8CodePoint = currentByte & 0x1F;
@@ -497,6 +592,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
                 this.utf8MinCodePoint = 0x10000;
                 return;
             }
+
             throw new WebSocketProtocolViolationException(WebSocketCode.INVALID_DATA, "text frame payload must be valid UTF-8.");
         }
 
@@ -511,9 +607,11 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         }
 
         int codePoint = this.utf8CodePoint;
-        if (codePoint < this.utf8MinCodePoint || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+        boolean outOfRange = codePoint < this.utf8MinCodePoint || codePoint > 0x10FFFF;
+        if (outOfRange || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
             throw new WebSocketProtocolViolationException(WebSocketCode.INVALID_DATA, "text frame payload must be valid UTF-8.");
         }
+
         this.utf8CodePoint = 0;
         this.utf8MinCodePoint = 0;
     }
@@ -534,7 +632,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
     private boolean resolveRemoteClientMode(ProtoContext context) {
         WebSocketContext webSocketContext = WebSocketRegistry.resolve(context);
-        return webSocketContext != null && webSocketContext.isServer();
+        return webSocketContext != null && webSocketContext.server();
     }
 
     private boolean resolveLocalClientMode(ProtoContext context) {

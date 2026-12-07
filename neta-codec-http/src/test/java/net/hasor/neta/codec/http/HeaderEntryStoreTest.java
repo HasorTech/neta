@@ -7,24 +7,24 @@
  */
 package net.hasor.neta.codec.http;
 import java.nio.ByteBuffer;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import net.hasor.neta.bytebuf.ByteBuf;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HeaderEntryStoreTest {
     @Test
     public void releaseCoversEveryMaterializedEntryInsertionPath() {
         for (int operation = 0; operation < 6; operation++) {
             ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
-            DefaultHttpHeaders headers = new DefaultHttpHeaders();
+            HeaderEntryStore store = new HeaderEntryStore(8);
+            DefaultHttpHeaders headers = new DefaultHttpHeaders(store);
             DefaultHttpHeaderEntry entry = new DefaultHttpHeaderEntry("Owned", "value");
+
             try {
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
-                HeaderEntryStore store = (HeaderEntryStore) headers.headerEntries();
                 switch (operation) {
                     case 0 -> headers.addHeaderEntry(entry);
                     case 1 -> store.add(1, entry);
@@ -32,18 +32,21 @@ public class HeaderEntryStoreTest {
                     case 3 -> store.addAll(Arrays.asList(null, entry));
                     case 4 -> store.addAll(1, List.of(entry));
                     case 5 -> {
-                        HeaderEntryStore other = new HeaderEntryStore(List.of(entry));
+                        HeaderEntryStore other = new HeaderEntryStore();
+                        other.add(entry);
                         store.addAll(other);
                         other.clear();
                     }
                 }
                 headers.release();
+
                 assertEquals(0, entry.refCnt());
                 assertEquals(1, source.refCnt());
             } finally {
                 headers.release();
-                if (entry.refCnt() > 0)
+                if (entry.refCnt() > 0) {
                     entry.release();
+                }
                 source.release();
             }
         }
@@ -53,19 +56,24 @@ public class HeaderEntryStoreTest {
     public void transferredExposedEntriesKeepTheirIndependentLifetime() {
         for (boolean nonemptyTarget : new boolean[] { false, true }) {
             ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
-            DefaultHttpHeaders original = new DefaultHttpHeaders();
+            HeaderEntryStore originalStore = new HeaderEntryStore(8);
+            DefaultHttpHeaders original = new DefaultHttpHeaders(originalStore);
             DefaultHttpHeaders target = new DefaultHttpHeaders();
             DefaultHttpHeaderEntry entry = null;
+
             try {
                 original.addDecodedHeader(source, 0, 4, 5, 2);
                 original.addDecodedHeader(source, 0, 4, 5, 2);
-                entry = original.headerEntries().get(0).retain();
-                if (nonemptyTarget)
+                entry = originalStore.get(0).retain();
+                if (nonemptyTarget) {
                     target.addDecodedHeader(source, 0, 4, 5, 2);
-                target.transferHeaders(original);
+                }
+                target.appendOrTransferHeaders(original);
                 original.release();
                 assertEquals(2, entry.refCnt());
+
                 target.release();
+
                 assertEquals(1, entry.refCnt());
                 assertEquals(2, source.refCnt());
                 assertEquals("Name", entry.getName());
@@ -74,8 +82,9 @@ public class HeaderEntryStoreTest {
             } finally {
                 original.release();
                 target.release();
-                if (entry != null)
+                if (entry != null) {
                     entry.release();
+                }
                 source.release();
             }
         }
@@ -88,25 +97,31 @@ public class HeaderEntryStoreTest {
             ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
             DefaultHttpHeaders raw = new DefaultHttpHeaders();
             DefaultHttpHeaderEntry entry = new DefaultHttpHeaderEntry("Owned", "value");
+
             try {
                 headers.addHeaderEntry(entry);
                 raw.addDecodedHeader(source, 0, 4, 5, 2);
-                headers.transferHeaders(raw);
+                headers.appendOrTransferHeaders(raw);
                 raw.release();
                 assertEquals("42", headers.getString("Name"));
+
                 headers.release();
+
                 assertEquals(0, entry.refCnt());
                 assertEquals(1, source.refCnt());
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
+
                 assertEquals("42", headers.getString("Name"));
                 assertEquals(2, source.refCnt());
+
                 headers.release();
                 assertEquals(1, source.refCnt());
             } finally {
                 headers.release();
                 raw.release();
-                if (entry.refCnt() > 0)
+                if (entry.refCnt() > 0) {
                     entry.release();
+                }
                 source.release();
             }
         }
@@ -119,13 +134,16 @@ public class HeaderEntryStoreTest {
             ByteBuffer buffer = kind == 2 ? ByteBuffer.allocateDirect(bytes.length) : ByteBuffer.allocate(bytes.length);
             buffer.put(bytes).flip();
             ByteBuf source = kind == 0 ? ByteBuf.wrap(bytes) : ByteBuf.wrap(buffer.asReadOnlyBuffer());
-            DefaultHttpHeaders headers = new DefaultHttpHeaders();
+            HeaderEntryStore headersStore = new HeaderEntryStore(8);
+            DefaultHttpHeaders headers = new DefaultHttpHeaders(headersStore);
+
             try {
                 assertNull(headers.getString("Name"));
                 headers.addHeader("Other", "before");
                 headers.addDecodedHeader(source, 0, 4, 5, 3);
                 headers.addDecodedHeader(source, 9, 4, 14, 3);
                 headers.addDecodedHeader(source, 18, 5, 24, 0);
+
                 assertNull(headers.getString(null));
                 assertNull(headers.getString("missing"));
                 assertEquals("before", headers.getString("other"));
@@ -136,13 +154,15 @@ public class HeaderEntryStoreTest {
                 assertEquals(List.of("one", "two"), headers.getValues("name"));
                 assertEquals(2, source.refCnt());
                 headers.headerNames();
+
                 assertEquals(1, source.refCnt());
                 assertSame(first, headers.getString("name"));
-                headers.headerEntries().get(1);
+                headersStore.get(1);
                 assertSame(first, headers.getString("name"));
             } finally {
                 headers.release();
                 assertEquals(1, source.refCnt());
+
                 source.release();
             }
         }
@@ -153,17 +173,20 @@ public class HeaderEntryStoreTest {
         byte[] bytes = "Name:one|NAME:two".getBytes(StandardCharsets.US_ASCII);
         ByteBuf source = ByteBuf.wrap(bytes);
         DefaultHttpHeaders headers = new DefaultHttpHeaders();
+
         try {
             headers.addDecodedHeader(source, 0, 4, 5, 3);
             headers.addDecodedHeader(source, 9, 4, 14, 3);
             String first = headers.getString("name");
             bytes[0] = 'G';
             bytes[5] = 'x';
+
             assertEquals("two", headers.getString("name"));
             assertSame(first, headers.getString("game"));
             headers.headerNames();
             assertEquals(1, source.refCnt());
             bytes[0] = 'F';
+
             assertSame(first, headers.getString("GAME"));
             assertNull(headers.getString("fame"));
         } finally {
@@ -176,13 +199,14 @@ public class HeaderEntryStoreTest {
     public void rawLookupKeepsFirstLiveNameWhenAnotherRowMaterializes() {
         byte[] bytes = "Small:0|Name:one|NAME:two|Empty:".getBytes(StandardCharsets.US_ASCII);
         ByteBuf source = ByteBuf.wrap(bytes);
-        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+        HeaderEntryStore store = new HeaderEntryStore(8);
+        DefaultHttpHeaders headers = new DefaultHttpHeaders(store);
+
         try {
             headers.addDecodedHeader(source, 0, 5, 6, 1);
             headers.addDecodedHeader(source, 8, 4, 13, 3);
             headers.addDecodedHeader(source, 17, 4, 22, 3);
             headers.addDecodedHeader(source, 26, 5, 32, 0);
-            HeaderEntryStore store = (HeaderEntryStore) headers.headerEntries();
             assertEquals(1, store.findFirstIndex("NAME"));
             String first = headers.getString("name");
             assertEquals("one", first);
@@ -190,8 +214,9 @@ public class HeaderEntryStoreTest {
             bytes[8] = 'G';
             bytes[13] = 'x';
             for (boolean materialize : new boolean[] { false, true }) {
-                if (materialize)
+                if (materialize) {
                     store.get(0);
+                }
                 assertEquals(2, store.findFirstIndex("name"));
                 assertEquals(1, store.findFirstIndex("game"));
                 assertEquals("two", headers.getString("name"));
@@ -200,6 +225,7 @@ public class HeaderEntryStoreTest {
             }
             headers.headerNames();
             bytes[8] = 'F';
+
             assertTrue(headers.containsHeader("Game"));
             assertFalse(headers.containsHeader("Fame"));
             assertSame(first, headers.getString("game"));
@@ -208,6 +234,7 @@ public class HeaderEntryStoreTest {
         } finally {
             headers.release();
             assertEquals(1, source.refCnt());
+
             source.release();
         }
     }
@@ -219,37 +246,46 @@ public class HeaderEntryStoreTest {
                 byte[] bytes = "Name:one|NAME:two".getBytes(StandardCharsets.US_ASCII);
                 ByteBuf source = ByteBuf.wrap(bytes);
                 ByteBuf prefix = ByteBuf.wrap("Other:0".getBytes(StandardCharsets.US_ASCII));
-                DefaultHttpHeaders original = new DefaultHttpHeaders();
-                DefaultHttpHeaders target = new DefaultHttpHeaders();
+                HeaderEntryStore originalStore = new HeaderEntryStore(8);
+                DefaultHttpHeaders original = new DefaultHttpHeaders(originalStore);
+                HeaderEntryStore store = new HeaderEntryStore(8);
+                DefaultHttpHeaders target = new DefaultHttpHeaders(store);
+
                 try {
                     original.addDecodedHeader(source, 0, 4, 5, 3);
                     original.addDecodedHeader(source, 9, 4, 14, 3);
-                    if (materialize)
-                        original.headerEntries().get(1);
-                    if (targetKind == 1)
+                    if (materialize) {
+                        originalStore.get(1);
+                    }
+                    if (targetKind == 1) {
                         target.addDecodedHeader(prefix, 0, 5, 6, 1);
-                    else if (targetKind == 2)
+                    } else if (targetKind == 2) {
                         target.addHeader("Other", "0");
-                    target.transferHeaders(original);
+                    }
+                    target.appendOrTransferHeaders(original);
                     assertEquals(0, original.headerSize());
+
                     original.release();
-                    HeaderEntryStore store = (HeaderEntryStore) target.headerEntries();
                     int first = targetKind == 0 ? 0 : 1;
                     assertEquals(first, store.findFirstIndex("name"));
                     String value = target.getString("name");
                     assertEquals("one", value);
                     bytes[0] = 'G';
+
                     assertEquals(first + 1, store.findFirstIndex("name"));
                     assertEquals(first, store.findFirstIndex("game"));
                     assertEquals("two", target.getString("NAME"));
                     assertSame(value, target.getString("game"));
-                    if (targetKind != 0)
+                    if (targetKind != 0) {
                         assertEquals("0", target.getString("other"));
+                    }
                 } finally {
                     original.release();
                     target.release();
+
                     assertEquals(1, source.refCnt());
                     assertEquals(1, prefix.refCnt());
+
                     source.release();
                     prefix.release();
                 }
@@ -260,19 +296,24 @@ public class HeaderEntryStoreTest {
     @Test
     public void lookupSurvivesEntryRemovalAndRawStorageReuse() {
         ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
-        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+        HeaderEntryStore store = new HeaderEntryStore(8);
+        DefaultHttpHeaders headers = new DefaultHttpHeaders(store);
+
         try {
             for (int cycle = 0; cycle < 3; cycle++) {
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
                 headers.addDecodedHeader(source, 0, 4, 5, 2);
-                HeaderEntryStore store = (HeaderEntryStore) headers.headerEntries();
                 assertEquals(0, store.findFirstIndex("NAME"));
                 assertEquals("42", headers.getString("name"));
+
                 store.remove(0).release();
+
                 assertEquals(0, store.findFirstIndex("NAME"));
                 assertEquals("42", headers.getString("name"));
                 assertEquals(2, source.refCnt());
+
                 headers.release();
+
                 assertEquals(-1, store.findFirstIndex("name"));
                 assertNull(store.findFirstValue("name"));
                 assertEquals(1, source.refCnt());
@@ -287,6 +328,7 @@ public class HeaderEntryStoreTest {
     public void lookupPreservesNullAndDeferredRangeFailureSemantics() {
         HeaderEntryStore store = new HeaderEntryStore();
         ByteBuf source = ByteBuf.wrap(new byte[] { 'a' });
+
         try {
             store.addDecoded(source, 0, 3, 0, 0);
             assertEquals(-1, store.findFirstIndex(null));
@@ -297,6 +339,7 @@ public class HeaderEntryStoreTest {
             assertThrows(IndexOutOfBoundsException.class, () -> store.findFirstValue("abc"));
             store.clear();
             store.add(null);
+
             assertEquals(-1, store.findFirstIndex(null));
             assertNull(store.findFirstValue(null));
             assertThrows(NullPointerException.class, () -> store.findFirstIndex("name"));
@@ -304,24 +347,27 @@ public class HeaderEntryStoreTest {
         } finally {
             store.clear();
             assertEquals(1, source.refCnt());
+
             source.release();
         }
     }
 
     @Test
-    public void cachedNameLookupUsesDecodedCharacterLength() {
+    public void cachedNameLookupPreservesRawOctets() {
         byte[] bytes = { (byte) 0xc3, (byte) 0xa9, ':', '7' };
         ByteBuf source = ByteBuf.wrap(bytes);
         DefaultHttpHeaders headers = new DefaultHttpHeaders();
+
         try {
             headers.addDecodedHeader(source, 0, 2, 3, 1);
-            String name = new String(bytes, 0, 2, Charset.defaultCharset());
+            String name = new String(bytes, 0, 2, StandardCharsets.ISO_8859_1);
             assertEquals(Collections.singleton(name), headers.headerNames());
             assertTrue(headers.containsHeader(name));
             assertEquals(7, headers.getLong(name, -1));
             assertEquals("7", headers.getString(name));
             assertEquals(1, source.refCnt());
             headers.addHeader("Other", "0");
+
             assertTrue(headers.containsHeader(name));
             assertEquals("7", headers.getString(name));
         } finally {
@@ -331,38 +377,43 @@ public class HeaderEntryStoreTest {
     }
 
     @Test
-    public void transferredResolvedNamesKeepCharacterLengthAndReleasedSources() {
+    public void transferredResolvedNamesKeepRawOctetsAndReleasedSources() {
         for (int targetKind = 0; targetKind < 3; targetKind++) {
             byte[] bytes = { (byte) 0xc3, (byte) 0xa9, ':', '7' };
             ByteBuf source = ByteBuf.wrap(bytes);
             ByteBuf prefix = ByteBuf.wrap("Other:0".getBytes(StandardCharsets.US_ASCII));
             DefaultHttpHeaders original = new DefaultHttpHeaders();
-            DefaultHttpHeaders target = new DefaultHttpHeaders();
+            HeaderEntryStore store = new HeaderEntryStore(8);
+            DefaultHttpHeaders target = new DefaultHttpHeaders(store);
+
             try {
                 original.addDecodedHeader(source, 0, 2, 3, 1);
-                String name = new String(bytes, 0, 2, Charset.defaultCharset());
+                String name = new String(bytes, 0, 2, StandardCharsets.ISO_8859_1);
                 assertEquals(Collections.singleton(name), original.headerNames());
                 assertEquals("7", original.getString(name));
                 assertEquals(1, source.refCnt());
-                if (targetKind == 1)
+                if (targetKind == 1) {
                     target.addDecodedHeader(prefix, 0, 5, 6, 1);
-                else if (targetKind == 2)
+                } else if (targetKind == 2) {
                     target.addHeader("Other", "0");
-                target.transferHeaders(original);
+                }
+                target.appendOrTransferHeaders(original);
                 original.release();
                 source.release();
-                HeaderEntryStore store = (HeaderEntryStore) target.headerEntries();
                 assertEquals(targetKind == 0 ? 0 : 1, store.findFirstIndex(name));
                 assertEquals("7", target.getString(name));
                 assertEquals(7, target.getLong(name, -1));
-                if (targetKind != 0)
+                if (targetKind != 0) {
                     assertEquals("0", target.getString("other"));
+                }
             } finally {
                 original.release();
                 target.release();
-                if (!source.isFree())
+                if (!source.isFree()) {
                     source.release();
+                }
                 assertEquals(1, prefix.refCnt());
+
                 prefix.release();
             }
         }
@@ -374,13 +425,16 @@ public class HeaderEntryStoreTest {
         for (int cycle = 0; cycle < 4; cycle++) {
             byte[] bytes = "Name:one|Other:two".getBytes(StandardCharsets.US_ASCII);
             ByteBuf source = ByteBuf.wrap(bytes);
+
             try {
                 store.addDecoded(source, 0, 4, 5, 3);
                 store.addDecoded(source, 9, 5, 15, 3);
+
                 assertEquals("Name", store.getName(0));
                 assertEquals("one", store.getValue(0));
                 bytes[0] = 'G';
                 bytes[9] = 'A';
+
                 assertEquals(0, store.findFirstIndex("name"));
                 assertEquals(-1, store.findFirstIndex("game"));
                 assertEquals(-1, store.findFirstIndex("other"));
@@ -391,6 +445,7 @@ public class HeaderEntryStoreTest {
             } finally {
                 store.clear();
                 assertEquals(1, source.refCnt());
+
                 source.release();
             }
         }
@@ -407,6 +462,7 @@ public class HeaderEntryStoreTest {
                 HeaderEntryStore actual = new HeaderEntryStore(capacity);
                 List<DefaultHttpHeaderEntry> expected = new ArrayList<>(capacity);
                 Random random = new Random(83 + capacity);
+
                 for (int step = 0; step < 4000; step++) {
                     DefaultHttpHeaderEntry entry = pool[random.nextInt(pool.length)];
                     int index = random.nextInt(actual.size() + 1);
@@ -432,7 +488,8 @@ public class HeaderEntryStoreTest {
                             assertEquals(expected.addAll(index, values), actual.addAll(index, values));
                         }
                         case 6 -> {
-                            HeaderEntryStore source = new HeaderEntryStore(Arrays.asList(entry, pool[2]));
+                            HeaderEntryStore source = new HeaderEntryStore();
+                            source.addAll(Arrays.asList(entry, pool[2]));
                             assertEquals(expected.addAll(source), actual.addAll(source));
                         }
                         case 7 -> assertEquals(expected.addAll(expected), actual.addAll(actual));
@@ -443,6 +500,7 @@ public class HeaderEntryStoreTest {
                         }
                         case 9 -> actual.ensureAppendCapacity(random.nextInt(40));
                     }
+
                     assertEquals(expected, actual);
                     assertEquals(expected.hashCode(), actual.hashCode());
                     assertArrayEquals(expected.toArray(), actual.toArray());
@@ -466,16 +524,20 @@ public class HeaderEntryStoreTest {
     public void iteratorAndSubListMutationsPreserveListSemantics() {
         DefaultHttpHeaderEntry entry = new DefaultHttpHeaderEntry("Name", "value");
         try {
-            HeaderEntryStore store = new HeaderEntryStore(Collections.nCopies(9, entry));
+            HeaderEntryStore store = new HeaderEntryStore();
+            store.addAll(Collections.nCopies(9, entry));
             ListIterator<DefaultHttpHeaderEntry> iterator = store.listIterator(3);
             assertSame(entry, iterator.next());
+
             iterator.set(null);
             iterator.add(entry);
             assertSame(entry, iterator.previous());
             iterator.remove();
+
             assertNull(store.get(3));
             assertEquals(9, store.size());
             store.addAll(2, store.subList(3, 7));
+
             assertEquals(13, store.size());
             assertNull(store.get(2));
             assertSame(entry, store.get(3));
@@ -487,6 +549,7 @@ public class HeaderEntryStoreTest {
             store.replaceAll(ignored -> entry);
             assertEquals(Collections.nCopies(12, entry), store);
             store.retainAll(Collections.emptyList());
+
             assertTrue(store.isEmpty());
             assertEquals(1, entry.refCnt());
         } finally {
@@ -506,7 +569,6 @@ public class HeaderEntryStoreTest {
         assertFalse(store.addAll(Collections.emptyList()));
         assertFalse(store.addAll(new HeaderEntryStore()));
         assertFalse(store.addAll(0, store));
-        assertTrue(new HeaderEntryStore((List<DefaultHttpHeaderEntry>) null).isEmpty());
         store.add(null);
         assertNull(store.remove(0));
         store.clear();
@@ -519,23 +581,29 @@ public class HeaderEntryStoreTest {
             byte[] bytes = "Name:42".getBytes(StandardCharsets.US_ASCII);
             ByteBuf source = ByteBuf.wrap(bytes);
             DefaultHttpHeaders headers = new DefaultHttpHeaders();
+
             try {
                 for (int i = 0; i < position; i++) {
                     headers.addHeader("Other-" + i, "0");
                 }
-                headers.addHeaderEntry(DefaultHttpHeaderEntry.newOwnedEntry(source, 0, 4, 5, 2));
+                headers.addHeaderEntry(DefaultHttpHeaderEntry.materializeDecodedEntry(source, 0, 4, 5, 2, null, null));
                 StringBuilder mutable = new StringBuilder("Name");
                 headers.addHeader(mutable, "7");
+
                 assertTrue(headers.containsHeader("NAME"));
                 assertEquals(42, headers.getLong("name", -1));
                 bytes[0] = 'G';
+
                 assertEquals("7", headers.getString("name"));
                 assertEquals("42", headers.getString("game"));
                 assertEquals(1, source.refCnt());
                 mutable.append("-Changed");
+
                 assertFalse(headers.containsHeader("name"));
                 assertEquals("7", headers.getString("NAME-CHANGED"));
+
                 headers.setHeader("game", "99");
+
                 assertEquals(0, source.refCnt());
                 assertEquals(99, headers.getLong("GAME", -1));
                 headers.removeHeader("name-changed");
@@ -549,13 +617,16 @@ public class HeaderEntryStoreTest {
     @Test
     public void sharingEntriesDoesNotGiveTheStoreOwnership() {
         ByteBuf source = ByteBuf.wrap("Name:42".getBytes(StandardCharsets.US_ASCII));
-        DefaultHttpHeaderEntry entry = DefaultHttpHeaderEntry.newOwnedEntry(source, 0, 4, 5, 2);
-        HeaderEntryStore store = new HeaderEntryStore(Arrays.asList(entry, entry));
+        DefaultHttpHeaderEntry entry = DefaultHttpHeaderEntry.materializeDecodedEntry(source, 0, 4, 5, 2, null, null);
+        HeaderEntryStore store = new HeaderEntryStore();
+        store.addAll(Arrays.asList(entry, entry));
         store.addAll(store);
         store.remove(0);
         store.clear();
+
         assertEquals(1, entry.refCnt());
         assertEquals(1, source.refCnt());
+
         DefaultHttpHeaders first = new DefaultHttpHeaders();
         DefaultHttpHeaders second = new DefaultHttpHeaders();
         first.addHeaderEntry(entry);
@@ -570,6 +641,7 @@ public class HeaderEntryStoreTest {
             first.release();
             second.release();
         }
+
         assertEquals(0, source.refCnt());
     }
 
@@ -582,11 +654,12 @@ public class HeaderEntryStoreTest {
                     headers.addHeader("Other", "99");
                     if (decoded) {
                         byte[] bytes = ("Count:" + value).getBytes(StandardCharsets.US_ASCII);
-                        headers.addHeaderEntry(DefaultHttpHeaderEntry.newOwnedEntry(ByteBuf.wrap(bytes), 0, 5, 6, value.length()));
+                        headers.addHeaderEntry(DefaultHttpHeaderEntry.materializeDecodedEntry(ByteBuf.wrap(bytes), 0, 5, 6, value.length(), null, null));
                     } else {
                         headers.addHeader("Count", value);
                     }
                     headers.addHeader("count", "100");
+
                     assertEquals(value.contains("42") ? 42L : -7L, headers.getLong("COUNT", -7));
                     assertEquals(-7L, headers.getLong(null, -7));
                     assertEquals(-7L, headers.getLong("missing", -7));
@@ -602,18 +675,21 @@ public class HeaderEntryStoreTest {
         DefaultHttpHeaders source = new DefaultHttpHeaders();
         DefaultHttpHeaders transferred = new DefaultHttpHeaders();
         DefaultHttpHeaders copied = new DefaultHttpHeaders();
+
         try {
             for (int i = 0; i < 257; i++) {
                 source.addHeader("X-" + i, "value-" + i);
             }
             source.addHeader("X-128", "duplicate");
-            transferred.transferHeaders(source);
+            transferred.appendOrTransferHeaders(source);
+
             assertEquals(0, source.headerSize());
             assertEquals(258, transferred.headerSize());
             copied.appendHeaders(transferred);
             transferred.setHeader("X-128", "replacement");
             transferred.removeHeader("X-0");
             transferred.removeHeader("X-256");
+
             assertEquals(255, transferred.headerSize());
             assertEquals("replacement", transferred.getString("X-128"));
             assertEquals(2, copied.getValues("X-128").size());

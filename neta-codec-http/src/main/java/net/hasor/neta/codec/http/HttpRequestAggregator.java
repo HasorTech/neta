@@ -6,22 +6,122 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-import java.util.concurrent.Future;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Incrementally aggregates HTTP request objects into a {@link FullHttpRequest}.
- * Request validation also handles expectations and automatic 413/417 responses.
+ * Inbound request validation also handles expectations and automatic 413/417 responses.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-04-11
  */
 public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
+    private final boolean      respondToRequests;
+    private       HttpStatus   pendingStatus;
+    private       HttpVersion  pendingVersion;
+    private       boolean      pendingKeepAlive;
+    private       long         pendingStreamId;
+    private       long         pendingSequence;
+    private       ProtoContext pendingContext;
+
     public HttpRequestAggregator() {
-        super();
+        this(DEFAULT_MAX_CONTENT_LENGTH);
     }
 
     public HttpRequestAggregator(int maxContentLength) {
+        this(maxContentLength, true);
+    }
+
+    HttpRequestAggregator(int maxContentLength, boolean respondToRequests) {
         super(maxContentLength);
+        this.respondToRequests = respondToRequests;
+    }
+
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
+        if (this.pendingStatus != null) {
+            if (!this.responseReady(context.context(HttpContextImpl.class).publishedResponses())) {
+                return ProtoStatus.Next;
+            }
+
+            HttpStatus status = this.pendingStatus;
+            HttpVersion version = this.pendingVersion;
+            long streamId = this.pendingStreamId;
+            boolean keepAlive = this.pendingKeepAlive;
+            this.clearPendingResponse(context);
+            this.sendAutoResponse(context, version, streamId, status, keepAlive);
+        }
+        return super.onMessage(context, src, dst);
+    }
+
+    @Override
+    public boolean onEvent(ProtoContext context, SoEvent event) {
+        boolean propagate = super.onEvent(context, event);
+        if (event.getEventType() == HttpThroughEvent.class) {
+            this.clearPendingResponse(context);
+        }
+        return propagate;
+    }
+
+    @Override
+    public void onClose(ProtoContext context) {
+        this.clearPendingResponse(context);
+        super.onClose(context);
+    }
+
+    @Override
+    public ProtoStatus onError(ProtoContext context, Throwable error, ProtoExceptionHolder holder) throws Throwable {
+        if (!(error instanceof SoReadTimeoutException) && !HttpContextImpl.isModeSwitchRejected(error)) {
+            this.clearPendingResponse(context);
+        }
+        return super.onError(context, error, holder);
+    }
+
+    private boolean responseReady(long publishedSequence) {
+        return this.pendingStatus != null && this.pendingSequence <= publishedSequence;
+    }
+
+    void resumeIfResponseReady(long publishedSequence) throws Throwable {
+        // Keep the pending response until onMessage consumes it, waking the reader at most once.
+        if (this.pendingContext != null && this.responseReady(publishedSequence)) {
+            ProtoContext context = this.pendingContext;
+            this.pendingContext = null;
+            context.fireEventRcv(HttpContextImpl.ResponsePublished.class, HttpContextImpl.ResponsePublished.INSTANCE);
+        }
+    }
+
+    private void clearPendingResponse(ProtoContext context) {
+        if (this.pendingStatus != null) {
+            context.context(HttpContextImpl.class).cancelResponseWait(this);
+            this.pendingStatus = null;
+            this.pendingVersion = null;
+            this.pendingContext = null;
+            this.resumeAggregation();
+        }
+    }
+
+    private void respondInOrder(ProtoContext context, HttpVersion version, long streamId, long sequence, HttpStatus status, boolean keepAlive) {
+        HttpContextImpl httpContext = context.context(HttpContextImpl.class);
+        if (version.majorVersion() == 1 && httpContext.encodeResponses && sequence > httpContext.publishedResponses()) {
+            this.pendingStatus = status;
+            this.pendingVersion = version;
+            this.pendingStreamId = streamId;
+            this.pendingSequence = sequence;
+            this.pendingKeepAlive = keepAlive;
+            this.pendingContext = context;
+            this.suspendAggregation();
+            httpContext.awaitResponse(this);
+            return;
+        }
+
+        this.sendAutoResponse(context, version, streamId, status, keepAlive);
+    }
+
+    private long requestSequence(HttpRequest request) {
+        return request instanceof HttpRequestDecoder.DecodedRequest ? ((HttpRequestDecoder.DecodedRequest) request).sequence : -1;
     }
 
     @Override
@@ -30,11 +130,17 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
     }
 
     @Override
-    protected HttpObject newFullMessage(ProtoContext context, HttpRequest message, DefaultHttpHeaders headers, ByteBuf content) {
+    protected HttpObject newFullMessage(ProtoContext context, HttpRequest message, DefaultHttpHeaders headers, DefaultTrailerHttpHeaders trailers, ByteBuf content) {
         if (context.getConfig().isPrintLog()) {
-            logger.info(this.logPrefix() + " channel=" + context.getChannel().getChannelId() +  " " + message.method() + " " + message.uri() + " streamId=" + message.streamId() + " contentLength=" + content.readableBytes());
+            logger.info(this.logPrefix() + " channel=" + context.getChannel().getChannelId() + " " + message.method() + " " + message.uri() + " streamId=" + message.streamId() + " contentLength=" + content.readableBytes());
         }
-        return new DefaultFullHttpRequest(message, headers, content);
+        return new DefaultFullHttpRequest(message, headers, trailers, content);
+    }
+
+    @Override
+    boolean shouldNormalizeAggregatedHeaders(HttpRequest request) {
+        // The HTTP/2 encoder delimits content by END_STREAM and validates any declared length.
+        return this.respondToRequests || !HttpVersion.HTTP_2_0.equals(request.protocolVersion());
     }
 
     @Override
@@ -47,11 +153,15 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
      */
     @Override
     protected void onHeadersClosed(ProtoContext context, HttpRequest message, HttpHeaders headers, long contentLength) {
-        if (contentLength > this.maxContentLength()) {
-            this.sendAutoResponse(context, message.protocolVersion(), message.streamId(), HttpStatus.REQUEST_ENTITY_TOO_LARGE, this.isKeepAlive(message, headers));
-            this.enterDiscardMode();
+        if (!this.respondToRequests) {
+            super.onHeadersClosed(context, message, headers, contentLength);
             return;
         }
+        if (contentLength > this.maxContentLength()) {
+            this.rejectRequest(context, message, HttpStatus.REQUEST_ENTITY_TOO_LARGE, headers);
+            return;
+        }
+
         this.handleExpectation(context, message, headers);
     }
 
@@ -60,8 +170,11 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
      */
     @Override
     protected boolean onContentTooLarge(ProtoContext context, HttpRequest message, HttpHeaders headers, int newLength) {
-        this.sendAutoResponse(context, message, HttpStatus.REQUEST_ENTITY_TOO_LARGE, headers);
-        this.enterDiscardMode();
+        if (!this.respondToRequests) {
+            return false;
+        }
+
+        this.rejectRequest(context, message, HttpStatus.REQUEST_ENTITY_TOO_LARGE, headers);
         return true;
     }
 
@@ -70,17 +183,25 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
      */
     @Override
     protected boolean handleProtocolError(ProtoContext context, HttpProtocolException e, boolean fromPipelineError, HttpRequest request, HttpHeaders headers) {
+        if (!this.respondToRequests) {
+            return super.handleProtocolError(context, e, fromPipelineError, request, headers);
+        }
         if (request != null) {
-            this.sendAutoResponse(context, request, e.status(), headers);
-            this.enterDiscardMode();
+            this.rejectRequest(context, request, e.status(), headers);
             return true;
         }
 
-        HttpContext httpContext = HttpContext.getOrCreate(context);
-        HttpContext.InboundMessageType inboundType = fromPipelineError ? httpContext.consumeInboundErrorType() : null;
-        if (inboundType == HttpContext.InboundMessageType.REQUEST) {
-            this.sendAutoResponse(context, HttpVersion.HTTP_1_1, 0, e.status(), false);
+        HttpContextImpl httpContext = context.context(HttpContextImpl.class);
+        HttpContextImpl.InboundMessageType inboundType = fromPipelineError ? httpContext.consumeInboundErrorType() : null;
+        if (inboundType == HttpContextImpl.InboundMessageType.REQUEST) {
+            this.clearPendingResponse(context);
             this.resetAggregation();
+            long sequence = httpContext.inboundRequestSequence;
+            if (httpContext.responseCompleted(sequence)) {
+                context.getChannel().close();
+            } else {
+                this.respondInOrder(context, HttpVersion.HTTP_1_1, 0, sequence, e.status(), false);
+            }
             return true;
         }
 
@@ -92,75 +213,57 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
      * Processes the {@code Expect} header after the request head has been fully assembled.
      */
     private void handleExpectation(ProtoContext context, HttpRequest request, HttpHeaders headers) {
-        boolean expectsContinue;
-        if (headers instanceof DefaultHttpHeaders) {
-            DefaultHttpHeaderEntry entry = ((DefaultHttpHeaders) headers).findFirstEntry(HttpHeaderNames.EXPECT);
-            if (entry == null || !entry.hasNonBlankValue()) {
-                return;
-            }
-            expectsContinue = entry.valueEqualsIgnoreCase(HttpHeaderValues.CONTINUE);
-        } else {
-            String value = headers != null ? headers.getString(HttpHeaderNames.EXPECT) : null;
-            if (HttpCharSequences.isBlank(value)) {
-                return;
-            }
-            expectsContinue = HttpCharSequences.equalsIgnoreCase(value.trim(), HttpHeaderValues.CONTINUE);
-        }
-        if (!expectsContinue) {
-            this.sendAutoResponse(context, request.protocolVersion(), request.streamId(), HttpStatus.EXPECTATION_FAILED, this.isKeepAlive(request, headers));
-            this.enterDiscardMode();
+        if (HttpVersion.HTTP_1_0.equals(request.protocolVersion())) {
             return;
         }
 
-        this.sendAutoResponse(context, request.protocolVersion(), request.streamId(), HttpStatus.CONTINUE, true);
+        HttpStatus expectation = HttpHeaderUtils.evaluateRequestExpectation(headers);
+        if (expectation == null) {
+            return;
+        }
+        if (expectation != HttpStatus.CONTINUE) {
+            this.rejectRequest(context, request, expectation, headers);
+            return;
+        }
+
+        this.respondInOrder(context, request.protocolVersion(), request.streamId(), this.requestSequence(request), HttpStatus.CONTINUE, true);
     }
 
     /**
-     * Sends an automatic response that reuses the current request version and keep-alive policy.
+     * Commits discard state before sending can re-enter the receive pipeline.
      */
-    private void sendAutoResponse(ProtoContext context, HttpRequest request, HttpStatus status, HttpHeaders headers) {
-        this.sendAutoResponse(context, request.protocolVersion(), request.streamId(), status, this.isKeepAlive(request, headers));
-    }
+    private void rejectRequest(ProtoContext context, HttpRequest request, HttpStatus status, HttpHeaders headers) {
+        HttpVersion version = request.protocolVersion();
+        long streamId = request.streamId();
+        long sequence = this.requestSequence(request);
+        boolean keepAlive = HttpHeaderUtils.isKeepAlive(version, headers);
 
-    private boolean isKeepAlive(HttpRequest request, HttpHeaders headers) {
-        if (headers instanceof DefaultHttpHeaders) {
-            DefaultHttpHeaderEntry entry = ((DefaultHttpHeaders) headers).findFirstEntry(HttpHeaderNames.CONNECTION);
-            if (entry != null) {
-                if (entry.valueContainsIgnoreCase(HttpHeaderValues.CLOSE)) {
-                    return false;
-                }
-                if (entry.valueContainsIgnoreCase(HttpHeaderValues.KEEP_ALIVE)) {
-                    return true;
-                }
-            }
-        } else {
-            String value = headers != null ? headers.getString(HttpHeaderNames.CONNECTION) : null;
-            if (HttpCharSequences.containsIgnoreCase(value, HttpHeaderValues.CLOSE)) {
-                return false;
-            }
-            if (HttpCharSequences.containsIgnoreCase(value, HttpHeaderValues.KEEP_ALIVE)) {
-                return true;
-            }
-        }
-        return request.protocolVersion().isKeepAliveDefault();
+        this.enterDiscardMode();
+        this.respondInOrder(context, version, streamId, sequence, status, keepAlive);
     }
 
     private void sendAutoResponse(ProtoContext context, HttpVersion protocolVersion, long streamId, HttpStatus status, boolean keepAlive) {
-        DefaultFullHttpResponse response = new DefaultFullHttpResponse(protocolVersion, status, ByteBuf.wrap(new byte[0]));
+        DefaultFullHttpResponse response = HttpObjectUtils.automaticResponse(protocolVersion, status);
         response.streamId(streamId);
-        response.setHeader(HttpHeaderNames.CONTENT_LENGTH, HttpHeaderValues.ZERO);
 
         if (!keepAlive) {
             response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
+        } else if (HttpVersion.HTTP_1_0.equals(protocolVersion)) {
+            response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
         }
 
         Future<?> sendFuture = context.sendData(response);
-        try {
-            if (sendFuture != null) {
-                sendFuture.get();
-            }
-        } catch (Exception e) {
-            throw new RuntimeException("failed to send auto response", e);
+        boolean closeAfterResponse = !keepAlive && protocolVersion.majorVersion() == 1;
+        if (sendFuture != null) {
+            sendFuture.onFinal(sent -> {
+                if (sent.getCause() != null) {
+                    context.getChannel().closeNow();
+                } else if (closeAfterResponse) {
+                    context.getChannel().close();
+                }
+            });
+        } else if (closeAfterResponse) {
+            context.getChannel().close();
         }
         if (context.getConfig().isPrintLog()) {
             long channelID = context.getChannel().getChannelId();

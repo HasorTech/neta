@@ -48,6 +48,7 @@ public abstract class AbstractHttpEvent implements HttpEvent {
         if (this.released) {
             return;
         }
+
         this.released = true;
         this.streamId = 0L;
         this.doRelease();

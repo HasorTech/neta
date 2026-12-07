@@ -7,9 +7,11 @@
  */
 package net.hasor.neta.codec.http.multipart;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Default implementation of {@link FileUpload}, storing part metadata and the content-buffer reference.
  * @author 赵永春 (zyc@hasor.net)
@@ -31,15 +33,15 @@ public class DefaultFileUpload implements FileUpload {
 
     /**
      * Creates a file-upload part.
-     * @param name the form field name
+     * @param name the present form field name, which may be empty or contain whitespace
      * @param filename the original filename, which may be {@code null} for regular fields
      * @param contentType the MIME type of the part body, which may be {@code null}
      * @param content the raw content bytes
      * @param headers the additional part-header map; the current implementation stores this reference directly
      */
     public DefaultFileUpload(String name, String filename, String contentType, ByteBuf content, Map<String, String> headers) {
-        if (StringUtils.isBlank(name)) {
-            throw new IllegalArgumentException("part name must not be null or empty");
+        if (name == null) {
+            throw new IllegalArgumentException("part name must not be null");
         }
         if (content == null) {
             throw new IllegalArgumentException("content must not be null");
@@ -86,22 +88,33 @@ public class DefaultFileUpload implements FileUpload {
 
     /**
      * Returns a part-header value by name.
-     * The lookup parameter is converted to lowercase before accessing the internal map.
+     * Lookup ignores case and the default locale, including caller-provided mixed-case keys.
      */
     @Override
     public String header(String name) {
-        if (name != null) {
-            return headers.get(name.toLowerCase());
-        } else {
+        if (name == null || this.headers == null) {
             return null;
         }
+
+        String key = StringUtils.lowerCase(name, Locale.ROOT);
+        String value = this.headers.get(key);
+        if (value != null || this.headers.containsKey(key)) {
+            return value;
+        }
+
+        // Callers may retain and mutate the original map using mixed-case keys.
+        for (Map.Entry<String, String> entry : this.headers.entrySet()) {
+            if (StringUtils.equalsIgnoreCase(name, entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+
+        return null;
     }
 
     @Override
     public void release() {
-        if (this.content != null) {
-            this.content.release();
-        }
+        this.content.release();
     }
 
     /**

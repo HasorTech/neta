@@ -10,6 +10,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Server-side HTTP/1.x duplex codec that combines request decoding and response encoding.
  * <p>
@@ -82,7 +83,6 @@ public class HttpServerDuplex implements ProtoDuplex<ByteBuf, HttpObject, HttpOb
      */
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
-        HttpContext.getOrCreate(context);
         this.decoder.onInit(name, rcvSize, context);
         this.encoder.onInit(name, sndSize, context);
     }

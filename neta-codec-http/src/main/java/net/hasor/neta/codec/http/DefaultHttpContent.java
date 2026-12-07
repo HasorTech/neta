@@ -7,6 +7,9 @@
  */
 package net.hasor.neta.codec.http;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufUtils;
+import net.hasor.neta.bytebuf.CompositeByteBuf;
+
 /**
  * Default implementation of {@link HttpContent}.
  * <p>
@@ -24,6 +27,39 @@ public class DefaultHttpContent extends AbstractHttpObject<HttpContent> implemen
      */
     public DefaultHttpContent(ByteBuf content) {
         this.content = content == null ? ByteBuf.EMPTY : content;
+    }
+
+    // A nonempty chunk joins the accumulated body. Empty owned chunks can be released immediately.
+    static ByteBuf appendOwned(ByteBuf current, ByteBuf incoming) {
+        if (incoming == null) {
+            return current == null ? ByteBuf.EMPTY : current;
+        }
+
+        if (incoming.readableBytes() == 0) {
+            if (incoming != ByteBuf.EMPTY) {
+                incoming.release();
+            }
+            return current == null ? ByteBuf.EMPTY : current;
+        }
+
+        if (current == null || current == ByteBuf.EMPTY) {
+            return incoming;
+        }
+
+        if (current.readableBytes() == 0) {
+            current.release();
+            return incoming;
+        }
+
+        if (current instanceof CompositeByteBuf) {
+            ((CompositeByteBuf) current).addComponent(incoming);
+            return current;
+        }
+
+        CompositeByteBuf composite = ByteBufUtils.compositeBuffer(current.alloc() != null ? current.alloc() : incoming.alloc());
+        composite.addComponent(current);
+        composite.addComponent(incoming);
+        return composite;
     }
 
     @Override

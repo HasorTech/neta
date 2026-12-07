@@ -6,17 +6,28 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-
-import static org.junit.Assert.*;
-
 import java.util.List;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpResponseAggregationTest extends AbstractHttpTest {
+    private long activeAllocations;
+
+    @BeforeEach
+    public void captureAllocations() {
+        this.activeAllocations = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
+    }
+
+    @AfterEach
+    public void verifyReleasedAllocations() {
+        assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned HTTP objects must be released");
+    }
+
     @Test
     public void testResponseAggregatorBuildsFullHttpResponse() throws Throwable {
         autoCloseNeta(neta -> {
@@ -32,10 +43,15 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
                     ascii("\r\n"),//
                     ascii("hello world"));
 
-            FullHttpResponse fullResponse = (FullHttpResponse) res.get(0);
-            assertEquals(HttpStatus.OK, fullResponse.status());
-            assertEquals("hello world", text(fullResponse.content()));
-            assertEquals("text/plain", fullResponse.getString(HttpHeaderNames.CONTENT_TYPE));
+            try {
+                assertEquals(1, res.size());
+                FullHttpResponse fullResponse = (FullHttpResponse) res.get(0);
+                assertEquals(HttpStatus.OK, fullResponse.status());
+                assertEquals("hello world", utf8(fullResponse.content()));
+                assertEquals("text/plain", fullResponse.getString(HttpHeaderNames.CONTENT_TYPE));
+            } finally {
+                free(res);
+            }
         });
     }
 
@@ -48,14 +64,18 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
             }, VrtSoConfig.asClient());
 
             pipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
-            HttpContext httpContext = pipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl httpContext = pipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(httpContext);
             assertTrue(httpContext.isTransparentMode());
 
             List<HttpObject> res = receiveAndIntBound(pipe, ascii("raw-response-agg-frame"));
-            assertEquals(1, res.size());
-            assertTrue(res.get(0) instanceof HttpByteBuf);
-            assertEquals("raw-response-agg-frame", text(((HttpByteBuf) res.get(0)).content()));
+            try {
+                assertEquals(1, res.size());
+                assertInstanceOf(HttpByteBuf.class, res.get(0));
+                assertEquals("raw-response-agg-frame", utf8(((HttpByteBuf) res.get(0)).content()));
+            } finally {
+                free(res);
+            }
         });
     }
 
@@ -69,20 +89,24 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
 
             pipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(true));
             pipe.channel().fireEvent(HttpThroughEvent.class, new HttpThroughEvent(false));
-            HttpContext httpContext = pipe.channel().findProtoContext(HttpContext.class);
+            HttpContextImpl httpContext = pipe.channel().findProtoContext(HttpContextImpl.class);
             assertNotNull(httpContext);
             assertFalse(httpContext.isTransparentMode());
 
             List<HttpObject> res = receiveAndIntBound(pipe, ascii("HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"));
-            assertEquals(1, res.size());
-            assertTrue(res.get(0) instanceof FullHttpResponse);
+            try {
+                assertEquals(1, res.size());
+                assertInstanceOf(FullHttpResponse.class, res.get(0));
 
-            FullHttpResponse response = (FullHttpResponse) res.get(0);
-            assertEquals(HttpStatus.ACCEPTED, response.status());
-            assertEquals(HttpVersion.HTTP_1_1, response.protocolVersion());
-            assertEquals("application/json", response.getString(HttpHeaderNames.CONTENT_TYPE));
-            assertEquals("2", response.getString(HttpHeaderNames.CONTENT_LENGTH));
-            assertEquals("{}", text(response.content()));
+                FullHttpResponse response = (FullHttpResponse) res.get(0);
+                assertEquals(HttpStatus.ACCEPTED, response.status());
+                assertEquals(HttpVersion.HTTP_1_1, response.protocolVersion());
+                assertEquals("application/json", response.getString(HttpHeaderNames.CONTENT_TYPE));
+                assertEquals("2", response.getString(HttpHeaderNames.CONTENT_LENGTH));
+                assertEquals("{}", utf8(response.content()));
+            } finally {
+                free(res);
+            }
         });
     }
 
@@ -91,6 +115,7 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
         ByteBuf body = ascii("done");
         DefaultHttpContent content = new DefaultHttpContent(body);
         DefaultFullHttpResponse response = new DefaultFullHttpResponse(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK), content.transferContent(), new DefaultHttpHeaders());
+
         try {
             assertEquals(1, body.refCnt());
 
@@ -101,6 +126,7 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
         } finally {
             response.release();
         }
+
         assertEquals(0, body.refCnt());
     }
 
@@ -109,6 +135,7 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
         ByteBuf body = ascii("done");
         DefaultHttpContent content = new DefaultHttpContent(body);
         DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK);
+
         try {
             response.appendContent(content);
             assertEquals(1, body.refCnt());
@@ -120,6 +147,7 @@ public class HttpResponseAggregationTest extends AbstractHttpTest {
         } finally {
             response.release();
         }
+
         assertEquals(0, body.refCnt());
     }
 

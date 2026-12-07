@@ -6,7 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.ProtoContext;
+
 /**
  * Internal control-message wrapper that re-enters the normal message pipeline.
  * <p>
@@ -17,6 +20,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
  */
 final class InternalWebSocketMessage extends AbstractWebSocketMessage {
     private WebSocketOpcode opcode;
+    boolean endHttp2Stream;
 
     private InternalWebSocketMessage() {
     }
@@ -38,6 +42,22 @@ final class InternalWebSocketMessage extends AbstractWebSocketMessage {
         message.initMessage(WebSocketMessage.FINAL_SEQUENCE, content == null ? ByteBuf.EMPTY : content);
         message.streamId(streamId);
         return message;
+    }
+
+    Future<?> send(ProtoContext context) {
+        Future<?> sent = context.sendData(this);
+        sent.onFinal(future -> {
+            if ((future.isCancelled() || future.getCause() != null) && context.getChannel().isClose()) {
+                // Failed sends may still be queued. Reclaim only after pipeline cleanup;
+                // this non-pooled message cannot have been recycled into a different send.
+                context.getChannel().close().onCompleted(closed -> {
+                    synchronized (context.getChannel()) {
+                        this.release();
+                    }
+                });
+            }
+        });
+        return sent;
     }
 
     /**

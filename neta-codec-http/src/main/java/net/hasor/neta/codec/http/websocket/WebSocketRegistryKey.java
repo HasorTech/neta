@@ -7,6 +7,8 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import java.util.Objects;
+import net.hasor.cobble.ObjectUtils;
+
 /**
  * Key that identifies a websocket endpoint inside a shared registry.
  * <p>
@@ -17,7 +19,7 @@ import java.util.Objects;
  */
 public final class WebSocketRegistryKey {
     private static final WebSocketRegistryKey CONNECTION_SCOPE = new WebSocketRegistryKey(null);
-    private final Long                        streamId;
+    private final        Long                 streamId;
 
     private WebSocketRegistryKey(Long streamId) {
         this.streamId = streamId;
@@ -60,11 +62,11 @@ public final class WebSocketRegistryKey {
         if (this == obj) {
             return true;
         }
-        if (!(obj instanceof WebSocketRegistryKey)) {
+        if (!(obj instanceof WebSocketRegistryKey that)) {
             return false;
         }
-        WebSocketRegistryKey that = (WebSocketRegistryKey) obj;
-        return Objects.equals(this.streamId, that.streamId);
+
+        return ObjectUtils.equals(this.streamId, that.streamId);
     }
 
     @Override

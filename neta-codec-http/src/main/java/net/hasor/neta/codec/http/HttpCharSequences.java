@@ -6,9 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.bytebuf.StringView;
 
 final class HttpCharSequences {
@@ -22,8 +23,7 @@ final class HttpCharSequences {
         if (value instanceof String) {
             return (String) value;
         }
-        if (value instanceof StringView) {
-            StringView view = (StringView) value;
+        if (value instanceof StringView view) {
             String resolved = view.resolve();
             view.release();
             return resolved;
@@ -52,12 +52,15 @@ final class HttpCharSequences {
         if (left.length() != right.length()) {
             return false;
         }
+
+        // HTTP field names and tokens fold only ASCII letters.
         for (int i = 0; i < left.length(); i++) {
             char c1 = left.charAt(i);
             char c2 = right.charAt(i);
             if (c1 == c2) {
                 continue;
             }
+
             if (c1 >= 'A' && c1 <= 'Z') {
                 c1 = (char) (c1 + 32);
             }
@@ -68,6 +71,7 @@ final class HttpCharSequences {
                 return false;
             }
         }
+
         return true;
     }
 
@@ -78,105 +82,93 @@ final class HttpCharSequences {
         if (length != right.length()) {
             return false;
         }
-        for (int i = 0; i < length; i++) {
-            char c1 = (char) (source.getByte(offset + i) & 0xFF);
-            char c2 = right.charAt(i);
-            if (c1 == c2) {
-                continue;
-            }
-            if (c1 >= 'A' && c1 <= 'Z') {
-                c1 = (char) (c1 + 32);
-            }
-            if (c2 >= 'A' && c2 <= 'Z') {
-                c2 = (char) (c2 + 32);
-            }
-            if (c1 != c2) {
-                return false;
-            }
-        }
-        return true;
+
+        return ByteBufUtils.equalsAsciiIgnoreCase(source, offset, right);
     }
 
-    static boolean containsIgnoreCase(CharSequence value, CharSequence needle) {
-        if (value == null || needle == null) {
+    static boolean containsTokenIgnoreCase(ByteBuf source, int offset, int length, CharSequence expected) {
+        return source != null && containsTokenIgnoreCase(source, null, offset, offset + length, expected);
+    }
+
+    static boolean containsTokenIgnoreCase(CharSequence source, CharSequence expected) {
+        return source != null && containsTokenIgnoreCase(null, source, 0, source.length(), expected);
+    }
+
+    private static boolean containsTokenIgnoreCase(ByteBuf source, CharSequence text, int offset, int end, CharSequence expected) {
+        if (StringUtils.isEmpty(expected)) {
             return false;
         }
-        int valueLength = value.length();
-        int needleLength = needle.length();
-        if (needleLength == 0) {
-            return true;
-        }
-        if (needleLength > valueLength) {
-            return false;
-        }
-        for (int start = 0; start <= valueLength - needleLength; start++) {
-            int i = 0;
-            while (i < needleLength) {
-                char c1 = value.charAt(start + i);
-                char c2 = needle.charAt(i);
-                if (c1 != c2) {
-                    if (c1 >= 'A' && c1 <= 'Z') {
-                        c1 = (char) (c1 + 32);
-                    }
-                    if (c2 >= 'A' && c2 <= 'Z') {
-                        c2 = (char) (c2 + 32);
-                    }
-                    if (c1 != c2) {
+
+        while (offset < end) {
+            while (offset < end && (ows(characterAt(source, text, offset)) || characterAt(source, text, offset) == ',')) {
+                offset++;
+            }
+
+            int start = offset;
+            offset = nextListComma(source, text, start, end);
+            int tokenEnd = offset;
+            while (tokenEnd > start && ows(characterAt(source, text, tokenEnd - 1))) {
+                tokenEnd--;
+            }
+
+            if (tokenEnd - start == expected.length()) {
+                int i = 0;
+                while (i < expected.length()) {
+                    int left = characterAt(source, text, start + i);
+                    int right = expected.charAt(i);
+                    left = left >= 'A' && left <= 'Z' ? left + 32 : left;
+                    right = right >= 'A' && right <= 'Z' ? right + 32 : right;
+                    if (left != right) {
                         break;
                     }
+
+                    i++;
                 }
-                i++;
-            }
-            if (i == needleLength) {
-                return true;
+                if (i == expected.length()) {
+                    return true;
+                }
             }
         }
+
         return false;
     }
 
-    static boolean containsIgnoreCase(ByteBuf source, int offset, int length, CharSequence needle) {
-        if (source == null || needle == null) {
-            return false;
-        }
-        int needleLength = needle.length();
-        if (needleLength == 0) {
-            return true;
-        }
-        if (needleLength > length) {
-            return false;
-        }
-        int end = offset + length - needleLength;
-        for (int start = offset; start <= end; start++) {
-            int i = 0;
-            while (i < needleLength) {
-                char c1 = (char) (source.getByte(start + i) & 0xFF);
-                char c2 = needle.charAt(i);
-                if (c1 != c2) {
-                    if (c1 >= 'A' && c1 <= 'Z') {
-                        c1 = (char) (c1 + 32);
-                    }
-                    if (c2 >= 'A' && c2 <= 'Z') {
-                        c2 = (char) (c2 + 32);
-                    }
-                    if (c1 != c2) {
-                        break;
-                    }
-                }
-                i++;
+    // A comma inside a quoted extension value belongs to that list member.
+    static int nextListComma(ByteBuf source, CharSequence text, int offset, int end) {
+        boolean quoted = false;
+        while (offset < end) {
+            int ch = characterAt(source, text, offset);
+            if (ch == ',' && !quoted) {
+                break;
             }
-            if (i == needleLength) {
-                return true;
+
+            if (ch == '\\' && quoted && offset + 1 < end) {
+                offset++;
+            } else if (ch == '"') {
+                quoted = !quoted;
             }
+            offset++;
         }
-        return false;
+
+        return offset;
+    }
+
+    private static int characterAt(ByteBuf source, CharSequence text, int offset) {
+        return source != null ? source.getUInt8(offset) : text.charAt(offset);
+    }
+
+    private static boolean ows(int value) {
+        return value == ' ' || value == '\t';
     }
 
     static long parseLong(CharSequence value) {
         if (value == null) {
             throw new NumberFormatException("null");
         }
+
         int start = 0;
         int end = value.length();
+
         while (start < end && Character.isWhitespace(value.charAt(start))) {
             start++;
         }
@@ -193,8 +185,10 @@ final class HttpCharSequences {
             if (ch < '0' || ch > '9') {
                 throw new NumberFormatException(value.toString());
             }
+
             result = result * 10 + (ch - '0');
         }
+
         return result;
     }
 
@@ -202,8 +196,10 @@ final class HttpCharSequences {
         if (source == null) {
             throw new NumberFormatException("null");
         }
+
         int start = offset;
         int end = offset + length;
+
         while (start < end && Character.isWhitespace((char) (source.getByte(start) & 0xFF))) {
             start++;
         }
@@ -220,33 +216,10 @@ final class HttpCharSequences {
             if (ch < '0' || ch > '9') {
                 throw new NumberFormatException("invalid ascii long");
             }
+
             result = result * 10 + (ch - '0');
         }
+
         return result;
-    }
-
-    static boolean isBlank(CharSequence value) {
-        if (value == null) {
-            return true;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            if (!Character.isWhitespace(value.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    static boolean isBlank(ByteBuf source, int offset, int length) {
-        if (source == null) {
-            return true;
-        }
-        int end = offset + length;
-        for (int i = offset; i < end; i++) {
-            if (!Character.isWhitespace((char) (source.getByte(i) & 0xFF))) {
-                return false;
-            }
-        }
-        return true;
     }
 }

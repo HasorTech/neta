@@ -14,15 +14,13 @@ import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.bytebuf.CompositeByteBuf;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoExceptionHolder;
-import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpByteBuf;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpObject;
+import net.hasor.neta.codec.http.LastHttpContent;
 
 /**
  * Decode upgraded HTTP payloads into {@link WebSocketFrame} objects.
@@ -49,6 +47,8 @@ import net.hasor.neta.codec.http.HttpObject;
  * @version : 2026-02-18
  */
 public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocketFrame> {
+    private boolean inputClosing;
+
     private static final Logger               logger                  = Logger.getLogger(WebSocketFrameDecoder.class);
     private static final int                  XOR_SCRATCH_SIZE        = 4096;
     private static final int                  MAX_CUMULATION_PREALLOC = 64 * 1024;
@@ -65,11 +65,14 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     private final        boolean              detectVersion;
     private final        int                  maxPayloadChunkLength;
     private              ByteBuf              accumulator;
+    private              boolean              accumulatorPreallocated;
+    private              WebSocketFrame       pendingFrame;
     private              Rfc6455PayloadState  streamingState;
     private              byte                 inboundMaskRule;
     private              long                 currentStreamId;
     private              int                  inboundBatchCapacity;
     private              boolean              inboundBatchValid;
+    private              boolean              streamInputEnded;
 
     /**
      * Streaming state used when a large RFC 6455 payload is emitted as multiple
@@ -96,29 +99,33 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         private final byte            maskKey2;
         /** Fourth byte of masking key copied from the original header when MASK is present. */
         private final byte            maskKey3;
-        /** Total payload length of the original wire frame. */
-        private final long            payloadLength;
         /** Remaining bytes still to be emitted. */
         private       long            remainingPayloadLength;
         /** Payload bytes that have already been emitted. */
         private       long            emittedPayloadLength;
 
-        private Rfc6455PayloadState(WebSocketOpcode opcode, boolean finalFragment, boolean rsv1, boolean rsv2, boolean rsv3, boolean masked, byte maskKey0, byte maskKey1, byte maskKey2, byte maskKey3, long payloadLength) {
+        private Rfc6455PayloadState(WebSocketOpcode opcode, byte flags, boolean masked, byte[] maskKey, long payloadLength) {
             this.opcode = opcode;
-            this.finalFragment = finalFragment;
-            this.rsv1 = rsv1;
-            this.rsv2 = rsv2;
-            this.rsv3 = rsv3;
+            this.finalFragment = (flags & 0x80) != 0;
+            this.rsv1 = (flags & 0x40) != 0;
+            this.rsv2 = (flags & 0x20) != 0;
+            this.rsv3 = (flags & 0x10) != 0;
             this.masked = masked;
-            this.maskKey0 = maskKey0;
-            this.maskKey1 = maskKey1;
-            this.maskKey2 = maskKey2;
-            this.maskKey3 = maskKey3;
-            this.payloadLength = payloadLength;
             this.remainingPayloadLength = payloadLength;
-            this.emittedPayloadLength = 0L;
+
+            // The decoder reuses its header scratch space between slices.
+            this.maskKey0 = maskKey[0];
+            this.maskKey1 = maskKey[1];
+            this.maskKey2 = maskKey[2];
+            this.maskKey3 = maskKey[3];
         }
 
+        private void copyMaskingKeyTo(byte[] target) {
+            target[0] = this.maskKey0;
+            target[1] = this.maskKey1;
+            target[2] = this.maskKey2;
+            target[3] = this.maskKey3;
+        }
     }
 
     /**
@@ -190,38 +197,51 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     /**
      * Decode inbound HTTP payload objects and emit WebSocket frames.
      */
-    @Override
-    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<WebSocketFrame> dst) throws Throwable {
+    private ProtoStatus processMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<WebSocketFrame> dst) throws Throwable {
+        if (this.pendingFrame != null) {
+            if (!dst.hasSlot() || !dst.offerMessage(this.pendingFrame)) {
+                return ProtoStatus.Next;
+            }
+            this.pendingFrame = null;
+        }
+        if (!dst.hasSlot()) {
+            if (this.streamInputEnded && this.accumulator == null && this.streamingState == null) {
+                context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+            }
+            return ProtoStatus.Next;
+        }
+
         WebSocketVersion version = resolveVersion(context);
         ByteBuf inboundBatch = this.newInboundBatch(context, src, version);
+
         try {
-            while (this.accumulator == null && this.streamingState == null && src != null && src.hasMore()) {
-                this.accumulator = this.takeInboundPayload(src);
+            while (dst.hasSlot() && this.pendingFrame == null) {
                 if (this.accumulator == null) {
-                    continue;
+                    if (this.streamInputEnded || src == null || !src.hasMore()) {
+                        break;
+                    }
+
+                    this.accumulator = this.takeInboundPayload(context, src);
+                    if (this.accumulator == null) {
+                        continue;
+                    }
                 }
 
                 this.decodeAvailable(context, dst, version, inboundBatch);
                 if (this.accumulator.readableBytes() == 0) {
                     this.accumulator.release();
                     this.accumulator = null;
-                } else {
-                    this.preallocateIncompleteFrame(context, version);
-                    break;
+                    this.accumulatorPreallocated = false;
                 }
-                if (this.streamingState != null) {
-                    break;
-                }
-            }
 
-            boolean appended = this.appendInboundPayload(context, src, version);
-            if (appended && this.accumulator != null && this.accumulator.readableBytes() > 0) {
-                try {
-                    this.decodeAvailable(context, dst, version, inboundBatch);
-                } finally {
-                    if (this.accumulator.readableBytes() == 0) {
-                        this.accumulator.release();
-                        this.accumulator = null;
+                if (this.pendingFrame != null || !dst.hasSlot()) {
+                    break;
+                }
+
+                if (this.accumulator != null) {
+                    this.preallocateIncompleteFrame(context, version);
+                    if (!this.appendInboundPayload(context, src, version)) {
+                        break;
                     }
                 }
             }
@@ -231,11 +251,60 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             }
         }
 
+        if (this.streamInputEnded && this.pendingFrame == null) {
+            if (this.accumulator == null && this.streamingState == null) {
+                context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+                return ProtoStatus.Next;
+            }
+            if (dst.hasSlot()) {
+                if (!this.inputClosing) {
+                    // The pipeline orders the input-end error after already decoded frames.
+                    context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+                }
+                throw new SoInputCloseException("Incomplete WebSocket frame at end of HTTP/2 stream.");
+            }
+        }
+        return ProtoStatus.Next;
+    }
+
+    @Override
+    public boolean onEvent(ProtoContext context, SoEvent event) {
+        if (event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            this.inputClosing = true;
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<WebSocketFrame> dst) throws Throwable {
+        if (!this.inputClosing) {
+            return this.processMessage(context, src, dst);
+        }
+
+        this.processMessage(context, src, dst);
+        if (src.hasMore() || this.pendingFrame != null) {
+            return ProtoStatus.Next;
+        }
+        if (this.accumulator != null || this.streamingState != null) {
+            if (!dst.hasSlot()) {
+                return ProtoStatus.Next;
+            }
+            throw new SoInputCloseException("Incomplete WebSocket frame at end of input.");
+        }
+
+        context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
         return ProtoStatus.Next;
     }
 
     private void preallocateIncompleteFrame(ProtoContext context, WebSocketVersion version) {
         if (!version.isRfc6455Framing() || this.streamingState != null || this.accumulator == null) {
+            return;
+        }
+
+        // We already reserved space for the whole frame at the start of this buffer.
+        if (this.accumulatorPreallocated && this.accumulator.readerIndex() == 0) {
             return;
         }
 
@@ -250,14 +319,16 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         target.markWriter();
         this.accumulator.release();
         this.accumulator = target;
+        this.accumulatorPreallocated = true;
     }
 
     private void decodeAvailable(ProtoContext context, ProtoSndQueue<WebSocketFrame> dst, WebSocketVersion version, ByteBuf inboundBatch) {
         if (version.isRfc6455Framing()) {
             ByteBuf localBatch = inboundBatch == null ? this.newBatchPayload(context) : null;
             ByteBuf batchPayload = inboundBatch != null ? inboundBatch : localBatch;
+
             try {
-                while (decodeRfc6455Frame(context, dst, batchPayload)) {
+                while (dst.hasSlot() && this.pendingFrame == null && decodeRfc6455Frame(context, dst, batchPayload)) {
                     /* loop */
                 }
             } finally {
@@ -266,7 +337,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
                 }
             }
         } else {
-            while (decodeHixie76Frame(context, dst)) {
+            while (dst.hasSlot() && this.pendingFrame == null && decodeHixie76Frame(context, dst)) {
                 /* loop */
             }
         }
@@ -287,6 +358,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (!valid || capacity <= 0) {
             return null;
         }
+
         return context.byteBufAllocator().buffer(capacity, capacity);
     }
 
@@ -299,11 +371,13 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (content == null) {
             return;
         }
+
         int readable = content.readableBytes();
         if (readable > MAX_CUMULATION_PREALLOC - this.inboundBatchCapacity) {
             this.inboundBatchValid = false;
             return;
         }
+
         this.inboundBatchCapacity += readable;
     }
 
@@ -317,10 +391,11 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (firstFrameLength <= 0 || firstFrameLength >= readable) {
             return null;
         }
+
         return context.byteBufAllocator().buffer(readable, readable);
     }
 
-    private ByteBuf takeInboundPayload(ProtoRcvQueue<HttpObject> src) {
+    private ByteBuf takeInboundPayload(ProtoContext context, ProtoRcvQueue<HttpObject> src) {
         if (src == null || !src.hasMore()) {
             return null;
         }
@@ -329,7 +404,10 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (owned == null) {
             return null;
         }
+
         this.currentStreamId = owned.streamId() > 0 ? owned.streamId() : this.currentStreamId;
+        this.observeInputEnd(context, owned);
+
         ByteBuf payload;
         if (owned instanceof HttpByteBuf) {
             payload = ((HttpByteBuf) owned).transferContent();
@@ -340,6 +418,12 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         return payload;
     }
 
+    private void observeInputEnd(ProtoContext context, HttpObject input) {
+        if (input instanceof LastHttpContent && input.streamId() > 0 && InternalUtils.resolveHttpVersion(context).majorVersion() == 2) {
+            this.streamInputEnded = true;
+        }
+    }
+
     private static ByteBuf rawContent(HttpObject obj) {
         if (obj instanceof HttpByteBuf) {
             return ((HttpByteBuf) obj).content();
@@ -347,6 +431,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (obj instanceof HttpContent) {
             return ((HttpContent) obj).content();
         }
+
         throw new ClassCastException(obj.getClass().getName() + " cannot be cast to HttpByteBuf or HttpContent");
     }
 
@@ -355,8 +440,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             return false;
         }
 
-        boolean appended = false;
-        while (src.hasMore()) {
+        while (!this.streamInputEnded && src.hasMore()) {
             HttpObject next = src.takeMessage();
             if (next == null) {
                 continue;
@@ -365,6 +449,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             if (next.streamId() > 0) {
                 this.currentStreamId = next.streamId();
             }
+            this.observeInputEnd(context, next);
 
             ByteBuf content;
             try {
@@ -383,14 +468,15 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
 
             if (content != null && content.readableBytes() > 0) {
                 this.appendAccumulator(context, content, version);
-                appended = true;
-                continue;
+                return true;
             }
+
             if (content != null) {
                 content.release();
             }
         }
-        return appended;
+
+        return false;
     }
 
     private void appendAccumulator(ProtoContext context, ByteBuf content, WebSocketVersion version) {
@@ -403,6 +489,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
                 target.markWriter();
                 content.release();
                 this.accumulator = target;
+                this.accumulatorPreallocated = true;
             } else {
                 this.accumulator = content;
             }
@@ -426,6 +513,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         composite.addComponent(this.accumulator);
         composite.addComponent(content);
         this.accumulator = composite;
+        this.accumulatorPreallocated = false;
     }
 
     private static int expectedRfc6455FrameLength(ByteBuf content) {
@@ -433,6 +521,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         if (readable < 2) {
             return -1;
         }
+
         int second = content.getByte(1) & 0xFF;
         long payloadLength = second & 0x7F;
         int headerLength = 2;
@@ -440,18 +529,21 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             if (readable < 4) {
                 return -1;
             }
+
             payloadLength = ((content.getByte(2) & 0xFFL) << 8) | (content.getByte(3) & 0xFFL);
             headerLength = 4;
         } else if (payloadLength == 127) {
             if (readable < 10 || (content.getByte(2) & 0x80) != 0) {
                 return -1;
             }
+
             payloadLength = 0L;
             for (int i = 0; i < 8; i++) {
                 payloadLength = (payloadLength << 8) | (content.getByte(2 + i) & 0xFFL);
             }
             headerLength = 10;
         }
+
         if ((second & 0x80) != 0) {
             headerLength += 4;
         }
@@ -520,27 +612,46 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
 
         this.validateMasking(context, masked);
 
+        boolean dataOpcode = opcode != WebSocketOpcode.PING && opcode != WebSocketOpcode.PONG && opcode != WebSocketOpcode.CLOSE;
+        if (!dataOpcode && (!fin || payloadLen > 125)) {
+            throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "control frames must be final and have at most 125 payload bytes.");
+        }
+        if (opcode == WebSocketOpcode.CLOSE && payloadLen == 1) {
+            throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "close frame payload cannot contain only one byte.");
+        }
+
         int headerSize = 2;
 
         if (payloadLen == 126) {
             if (readable < 4) {
                 return false;
             }
+
             this.accumulator.getBytes(2, hdr, 2, 2);
             payloadLen = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
+            if (payloadLen < 126) {
+                throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "websocket payload length must use its minimal encoding.");
+            }
+
             headerSize = 4;
         } else if (payloadLen == 127) {
             if (readable < 10) {
                 return false;
             }
+
             this.accumulator.getBytes(2, hdr, 2, 8);
             if ((hdr[2] & 0x80) != 0) {
                 throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "most significant bit of 64-bit websocket payload length must be 0.");
             }
+
             payloadLen = 0;
             for (int i = 0; i < 8; i++) {
                 payloadLen = (payloadLen << 8) | (hdr[2 + i] & 0xFF);
             }
+            if (payloadLen < 65536) {
+                throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "websocket payload length must use its minimal encoding.");
+            }
+
             headerSize = 10;
         }
 
@@ -548,7 +659,6 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             headerSize += 4;
         }
 
-        boolean dataOpcode = opcode != WebSocketOpcode.PING && opcode != WebSocketOpcode.PONG && opcode != WebSocketOpcode.CLOSE;
         boolean streamPayload = dataOpcode && (payloadLen > this.maxPayloadChunkLength || payloadLen > Integer.MAX_VALUE);
         long totalNeededLong = headerSize + payloadLen;
         if (totalNeededLong > Integer.MAX_VALUE && !streamPayload) {
@@ -574,7 +684,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         }
 
         if (streamPayload) {
-            this.streamingState = new Rfc6455PayloadState(opcode, fin, rsv1, rsv2, rsv3, masked, this.maskKeyBuf[0], this.maskKeyBuf[1], this.maskKeyBuf[2], this.maskKeyBuf[3], payloadLen);
+            this.streamingState = new Rfc6455PayloadState(opcode, byte0, masked, this.maskKeyBuf, payloadLen);
             return emitRfc6455PayloadSlice(context, dst);
         }
 
@@ -587,6 +697,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             int contentOffset = batchPayload.readableBytes();
             int remaining = len;
             int payloadOffset = 0;
+
             while (remaining > 0) {
                 int chunk = Math.min(remaining, this.xorScratch.length);
                 this.accumulator.readBytes(this.xorScratch, 0, chunk);
@@ -603,6 +714,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             try {
                 int remaining = len;
                 int payloadOffset = 0;
+
                 while (remaining > 0) {
                     int chunk = Math.min(remaining, this.xorScratch.length);
                     this.accumulator.readBytes(this.xorScratch, 0, chunk);
@@ -624,36 +736,10 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             contentBuf.markWriter();
         }
 
-        byte[] frameMaskKey = masked ? this.maskKeyBuf : null;
-        WebSocketFrame frame;
-        switch (opcode) {
-            case TEXT:
-                frame = WebSocketFrame.create(WebSocketOpcode.TEXT, fin, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            case BINARY:
-                frame = WebSocketFrame.create(WebSocketOpcode.BINARY, fin, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            case CONTINUATION:
-                frame = WebSocketFrame.create(WebSocketOpcode.CONTINUATION, fin, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            case PING:
-                frame = WebSocketFrame.create(WebSocketOpcode.PING, true, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            case PONG:
-                frame = WebSocketFrame.create(WebSocketOpcode.PONG, true, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            case CLOSE:
-                frame = WebSocketFrame.create(WebSocketOpcode.CLOSE, true, rsv1, rsv2, rsv3, masked, frameMaskKey, contentBuf, len);
-                break;
-            default:
-                if (contentBuf != ByteBuf.EMPTY) {
-                    contentBuf.release();
-                }
-                throw new WebSocketProtocolViolationException(WebSocketCode.PROTOCOL_ERROR, "unsupported WebSocket opcode: " + opcodeVal);
-        }
-
+        // Control frames reached this point only after the FIN check above.
+        WebSocketFrame frame = WebSocketFrame.create(opcode, fin, rsv1, rsv2, rsv3, masked, maskKey, contentBuf, len);
         frame.streamId(this.currentStreamId);
-        dst.offerMessage(frame);
+        this.publishFrame(dst, frame);
         return true;
     }
 
@@ -662,8 +748,10 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         int mask = ((maskKey[maskOffset] & 0xFF) << 24) | ((maskKey[(maskOffset + 1) & 3] & 0xFF) << 16) | ((maskKey[(maskOffset + 2) & 3] & 0xFF) << 8) | (maskKey[(maskOffset + 3) & 3] & 0xFF);
         long longMask = mask & 0xFFFFFFFFL;
         longMask |= longMask << 32;
+
         int alignedLength = length & ~7;
         int i = 0;
+
         for (; i < alignedLength; i += Long.BYTES) {
             long value = (long) MASK_LONG_BE.get(data, i);
             MASK_LONG_BE.set(data, i, value ^ longMask);
@@ -696,12 +784,11 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             contentBuf = ByteBuf.EMPTY;
         } else if (this.streamingState.masked) {
             contentBuf = context.byteBufAllocator().buffer(chunkLength, chunkLength);
-            this.maskKeyBuf[0] = this.streamingState.maskKey0;
-            this.maskKeyBuf[1] = this.streamingState.maskKey1;
-            this.maskKeyBuf[2] = this.streamingState.maskKey2;
-            this.maskKeyBuf[3] = this.streamingState.maskKey3;
+
+            this.streamingState.copyMaskingKeyTo(this.maskKeyBuf);
             int remaining = chunkLength;
             int emittedOffset = 0;
+
             while (remaining > 0) {
                 int chunk = Math.min(remaining, XOR_SCRATCH_SIZE);
                 this.accumulator.readBytes(this.xorScratch, 0, chunk);
@@ -724,10 +811,8 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         boolean finalFragment = lastSlice && this.streamingState.finalFragment;
         byte[] maskKey = null;
         if (this.streamingState.masked) {
-            this.maskKeyBuf[0] = this.streamingState.maskKey0;
-            this.maskKeyBuf[1] = this.streamingState.maskKey1;
-            this.maskKeyBuf[2] = this.streamingState.maskKey2;
-            this.maskKeyBuf[3] = this.streamingState.maskKey3;
+
+            this.streamingState.copyMaskingKeyTo(this.maskKeyBuf);
             maskKey = this.maskKeyBuf;
         }
         WebSocketFrame frame = WebSocketFrame.create(emittedOpcode, finalFragment, firstSlice && this.streamingState.rsv1, firstSlice && this.streamingState.rsv2, firstSlice && this.streamingState.rsv3, this.streamingState.masked, maskKey, contentBuf, chunkLength);
@@ -739,7 +824,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             this.streamingState = null;
         }
 
-        dst.offerMessage(frame);
+        this.publishFrame(dst, frame);
         return true;
     }
 
@@ -750,7 +835,8 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             if (wsContext == null || !WebSocketVersion.of(wsContext.version()).isRfc6455Framing()) {
                 return;
             }
-            rule = wsContext.isServer() ? MASK_RULE_REQUIRE : MASK_RULE_REJECT;
+
+            rule = wsContext.server() ? MASK_RULE_REQUIRE : MASK_RULE_REJECT;
             this.inboundMaskRule = rule;
         }
         if (rule == MASK_RULE_REQUIRE && !masked) {
@@ -783,20 +869,23 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
                 if (readable < 2) {
                     return false;
                 }
+
                 this.accumulator.skipReadableBytes(2);
                 WebSocketFrame closeFrame = WebSocketUtils.closeFrame(false, null, ByteBuf.EMPTY);
                 closeFrame.streamId(this.currentStreamId);
-                dst.offerMessage(closeFrame);
+                this.publishFrame(dst, closeFrame);
                 return true;
             }
 
             // Length-prefixed binary: read variable-length integer
             int lengthBytes = 0;
             long payloadLen = 0;
+
             for (int i = 1; ; i++) {
                 if (i >= readable) {
                     return false; // need more data for length field
                 }
+
                 byte b = this.accumulator.getByte(i);
                 payloadLen = (payloadLen << 7) | (b & 0x7F);
                 lengthBytes++;
@@ -820,7 +909,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
                 this.accumulator.readBuffer(contentBuf, len);
                 contentBuf.markWriter();
             }
-            dst.offerMessage(WebSocketUtils.binaryFrame(true, false, null, contentBuf));
+            this.publishFrame(dst, WebSocketUtils.binaryFrame(true, false, null, contentBuf));
             return true;
         }
 
@@ -851,16 +940,40 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         // Skip the 0xFF terminator
         this.accumulator.skipReadableBytes(1);
 
-        dst.offerMessage(WebSocketUtils.textFrame(true, false, null, contentBuf));
+        this.publishFrame(dst, WebSocketUtils.textFrame(true, false, null, contentBuf));
         return true;
     }
 
-    private void resetAccumulator() {
-        if (this.accumulator != null) {
-            this.accumulator.release();
-            this.accumulator = null;
+    private void publishFrame(ProtoSndQueue<WebSocketFrame> dst, WebSocketFrame frame) {
+        try {
+            // A shared queue can lose its slot after the capacity check.
+            if (!dst.offerMessage(frame)) {
+                this.pendingFrame = frame;
+            }
+        } catch (RuntimeException | Error failure) {
+            frame.release();
+            throw failure;
         }
+    }
+
+    private void resetAccumulator() {
+        this.streamInputEnded = false;
+        WebSocketFrame pending = this.pendingFrame;
+        this.pendingFrame = null;
+        ByteBuf buffered = this.accumulator;
+        this.accumulator = null;
+        this.accumulatorPreallocated = false;
         this.streamingState = null;
         this.inboundMaskRule = MASK_RULE_UNKNOWN;
+
+        try {
+            if (pending != null) {
+                pending.release();
+            }
+        } finally {
+            if (buffered != null) {
+                buffered.release();
+            }
+        }
     }
 }

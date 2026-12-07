@@ -15,6 +15,7 @@ import net.hasor.neta.channel.SoEvent;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpEvent;
+
 /**
  * Encode outbound websocket messages and control events into websocket frames.
  * <p>
@@ -25,9 +26,10 @@ import net.hasor.neta.codec.http.HttpEvent;
  * @version : 2026-03-22
  */
 public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, WebSocketFrame> {
-    private final int       maxFramePayloadLength;
-    private WebSocketOpcode fragmentType;
-    private int             expectedSequence;
+    private final int             maxFramePayloadLength;
+    private       WebSocketOpcode fragmentType;
+    private       int             expectedSequence;
+    private       int             autoFragmentOffset;
 
     /**
      * Create an outbound handler without automatic fragmentation.
@@ -53,12 +55,10 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
         Object eventData = event.getData();
-        if (eventData instanceof PingWebSocketEvent) {
-            PingWebSocketEvent pingEvent = (PingWebSocketEvent) eventData;
+        if (eventData instanceof PingWebSocketEvent pingEvent) {
             sendControlEventFrame(context, pingEvent, pingEvent.content(), true);
             return false;
-        } else if (eventData instanceof PongWebSocketEvent) {
-            PongWebSocketEvent pongEvent = (PongWebSocketEvent) eventData;
+        } else if (eventData instanceof PongWebSocketEvent pongEvent) {
             sendControlEventFrame(context, pongEvent, pongEvent.content(), false);
             return false;
         } else {
@@ -71,32 +71,57 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
      */
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketMessage> src, ProtoSndQueue<WebSocketFrame> dst) throws Throwable {
-        while (src.hasMore()) {
-            WebSocketMessage msg = src.takeMessage();
+        while (src.hasMore() && dst.hasSlot()) {
+            WebSocketMessage msg = src.peekMessage();
             if (msg == null) {
+                src.takeMessage();
                 continue;
             }
 
-            boolean consumed = false;
+            boolean release = false;
             try {
-                encodeMessage(context, msg, dst);
-                consumed = true;
+                if (shouldAutoFragment(msg)) {
+                    if (!emitAutoFragmentedMessage(context, msg, dst)) {
+                        return ProtoStatus.Next;
+                    }
+                } else {
+                    WebSocketOpcode previousType = this.fragmentType;
+                    int previousSequence = this.expectedSequence;
+                    WebSocketFrame frame = this.toFrame(context, msg);
+
+                    boolean accepted = false;
+
+                    try {
+                        accepted = dst.offerMessage(frame);
+                        if (!accepted) {
+                            this.fragmentType = previousType;
+                            this.expectedSequence = previousSequence;
+                            return ProtoStatus.Next;
+                        }
+                    } finally {
+                        if (!accepted) {
+                            InternalUtils.replaceTerminalFrame(context, frame, null);
+                            frame.release();
+                        }
+                    }
+                }
+
+                src.takeMessage();
+                release = true;
+            } catch (Throwable failure) {
+
+                src.takeMessage();
+                release = true;
+                this.autoFragmentOffset = 0;
+                throw failure;
             } finally {
-                if (consumed) {
+                if (release) {
                     msg.release();
                 }
             }
         }
 
         return ProtoStatus.Next;
-    }
-
-    private void encodeMessage(ProtoContext context, WebSocketMessage msg, ProtoSndQueue<WebSocketFrame> dst) {
-        if (shouldAutoFragment(msg)) {
-            emitAutoFragmentedMessage(context, msg, dst);
-        } else {
-            dst.offerMessage(this.toFrame(context, msg));
-        }
     }
 
     private WebSocketFrame toFrame(ProtoContext context, WebSocketMessage msg) {
@@ -123,18 +148,21 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
         }
 
         frame.streamId(msg.streamId());
+        if (msg instanceof InternalWebSocketMessage && ((InternalWebSocketMessage) msg).endHttp2Stream) {
+            InternalUtils.markTerminalFrame(context, frame);
+        }
         return frame;
     }
 
     private void sendControlEventFrame(ProtoContext context, HttpEvent event, ByteBuf content, boolean ping) {
         try {
-            WebSocketMessage controlMessage;
+            InternalWebSocketMessage controlMessage;
             if (ping) {
                 controlMessage = InternalWebSocketMessage.of(event.streamId(), WebSocketOpcode.PING, retainContent(content));
             } else {
                 controlMessage = InternalWebSocketMessage.of(event.streamId(), WebSocketOpcode.PONG, retainContent(content));
             }
-            context.sendData(controlMessage);
+            controlMessage.send(context);
         } finally {
             event.release();
         }
@@ -233,34 +261,48 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
         return content != null && content.readableBytes() > this.maxFramePayloadLength;
     }
 
-    private void emitAutoFragmentedMessage(ProtoContext context, WebSocketMessage msg, ProtoSndQueue<WebSocketFrame> dst) {
+    private boolean emitAutoFragmentedMessage(ProtoContext context, WebSocketMessage msg, ProtoSndQueue<WebSocketFrame> dst) {
         boolean masked = masked(context);
         ByteBuf content = msg.content();
         int readableBytes = content.readableBytes();
-        int offset = 0;
-        boolean first = true;
 
-        while (offset < readableBytes) {
-            int chunkLength = Math.min(this.maxFramePayloadLength, readableBytes - offset);
-            boolean finalFragment = offset + chunkLength >= readableBytes;
-            ByteBuf chunk = sliceChunk(content, offset, chunkLength);
+        // The source queue keeps ownership and send completion pending until the final fragment is accepted.
+        while (this.autoFragmentOffset < readableBytes) {
+            if (!dst.hasSlot()) {
+                return false;
+            }
+
+            int chunkLength = Math.min(this.maxFramePayloadLength, readableBytes - this.autoFragmentOffset);
+            boolean finalFragment = this.autoFragmentOffset + chunkLength >= readableBytes;
+            ByteBuf chunk = sliceChunk(content, this.autoFragmentOffset, chunkLength);
 
             WebSocketFrame frame;
-            if (first) {
+            if (this.autoFragmentOffset == 0) {
                 if (msg.type() == WebSocketOpcode.TEXT) {
                     frame = WebSocketUtils.textFrame(finalFragment, masked, maskingKey(masked), chunk);
                 } else {
                     frame = WebSocketUtils.binaryFrame(finalFragment, masked, maskingKey(masked), chunk);
                 }
-                first = false;
             } else {
                 frame = WebSocketUtils.continuationFrame(finalFragment, masked, maskingKey(masked), chunk);
             }
 
             frame.streamId(msg.streamId());
-            dst.offerMessage(frame);
-            offset += chunkLength;
+            boolean accepted = false;
+            try {
+                accepted = dst.offerMessage(frame);
+                if (!accepted) {
+                    return false;
+                }
+            } finally {
+                if (!accepted) {
+                    frame.release();
+                }
+            }
+            this.autoFragmentOffset += chunkLength;
         }
+        this.autoFragmentOffset = 0;
+        return true;
     }
 
     private ByteBuf sliceChunk(ByteBuf source, int offset, int length) {
@@ -278,6 +320,7 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
     private void resetState() {
         this.fragmentType = null;
         this.expectedSequence = 0;
+        this.autoFragmentOffset = 0;
     }
 
     private boolean masked(ProtoContext context) {
@@ -315,12 +358,8 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
         return content == null ? ByteBuf.EMPTY : content.retain();
     }
 
-    static byte[] newMaskingKeyForEvent() {
+    private static byte[] newMaskingKey() {
         int random = ThreadLocalRandom.current().nextInt();
         return new byte[] { (byte) (random >> 24), (byte) (random >> 16), (byte) (random >> 8), (byte) random };
-    }
-
-    private static byte[] newMaskingKey() {
-        return newMaskingKeyForEvent();
     }
 }

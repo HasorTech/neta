@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
-import java.util.List;
 /**
  * Default implementation of {@link LastHttpHeaders}.
  * <p>
@@ -25,8 +24,8 @@ public class DefaultLastHttpHeaders extends DefaultHttpHeaders implements LastHt
         super();
     }
 
-    DefaultLastHttpHeaders(List<DefaultHttpHeaderEntry> entries, boolean releasableEntries) {
-        super(entries, releasableEntries);
+    DefaultLastHttpHeaders(HeaderEntryStore entries) {
+        super(entries);
     }
 
     /**
