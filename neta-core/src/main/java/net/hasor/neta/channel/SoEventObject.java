@@ -16,7 +16,7 @@ public final class SoEventObject implements SoEvent {
     private final Object       data;
     private final SoChannel<?> source;
 
-    SoEventObject(Class<?> eventType, Object data, SoChannel<?> source) {
+    private SoEventObject(Class<?> eventType, Object data, SoChannel<?> source) {
         this.eventType = eventType;
         this.data = data;
         this.source = source;

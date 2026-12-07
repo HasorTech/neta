@@ -13,8 +13,8 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class SoContextLoggingTest {
     @Test
@@ -23,6 +23,7 @@ public class SoContextLoggingTest {
             for (boolean[] direction : new boolean[][] { { true, false }, { false, true }, { false, false } }) {
                 fixture.context.trigger(PlayLoadObject.of(fixture.channel, fixture.payload, direction[0], direction[1]));
             }
+
             assertEquals(0, fixture.rendered.get());
             assertTrue(fixture.records.isEmpty());
         }
@@ -42,12 +43,13 @@ public class SoContextLoggingTest {
         try (Fixture fixture = new Fixture(Level.FINE)) {
             boolean[][] directions = { { true, false }, { false, true }, { false, false } };
             String[] prefixes = { "rcv", "snd", "event" };
+
             for (int i = 0; i < directions.length; i++) {
                 fixture.context.trigger(PlayLoadObject.of(fixture.channel, fixture.payload, directions[i][0], directions[i][1]));
-                assertEquals(prefixes[i] + "(" + fixture.channel.getChannelId()
-                        + ") There are no program at the tail of the ProtoStackChain, Skipping event: payload", fixture.records.get(i).getMessage());
+                assertEquals(prefixes[i] + "(" + fixture.channel.getChannelId() + ") There are no program at the tail of the ProtoStackChain, Skipping event: payload", fixture.records.get(i).getMessage());
                 assertEquals(Level.FINE, fixture.records.get(i).getLevel());
             }
+
             assertEquals(3, fixture.rendered.get());
             assertEquals(3, fixture.records.size());
         }
@@ -62,6 +64,7 @@ public class SoContextLoggingTest {
                 fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, received::add);
                 PlayLoad data = PlayLoadObject.of(fixture.channel, fixture.payload, true, false);
                 fixture.context.trigger(data);
+
                 assertEquals(2, received.size());
                 assertSame(data, received.get(0));
                 assertSame(data, received.get(1));
@@ -77,10 +80,13 @@ public class SoContextLoggingTest {
         try (Fixture fixture = new Fixture(Level.INFO)) {
             IllegalStateException failure = new IllegalStateException("listener failure");
             List<PlayLoad> received = new ArrayList<>();
-            fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> { throw failure; });
+            fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+                throw failure;
+            });
             fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, received::add);
             PlayLoad data = PlayLoadObject.of(fixture.channel, fixture.payload, true, false);
             fixture.context.trigger(data);
+
             assertEquals(1, received.size());
             assertSame(data, received.get(0));
             assertEquals(1, fixture.records.size());
@@ -91,23 +97,29 @@ public class SoContextLoggingTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final Logger logger = Logger.getLogger(SoContextService.class.getName());
-        private final Level previousLevel = this.logger.getLevel();
-        private final boolean previousParents = this.logger.getUseParentHandlers();
-        private final List<LogRecord> records = new ArrayList<>();
-        private final Handler handler = new Handler() {
+        private final Logger           logger          = Logger.getLogger(SoContextService.class.getName());
+        private final Level            previousLevel   = this.logger.getLevel();
+        private final boolean          previousParents = this.logger.getUseParentHandlers();
+        private final List<LogRecord>  records         = new ArrayList<>();
+        private final Handler          handler         = new Handler() {
             @Override
-            public void publish(LogRecord record) { records.add(record); }
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
             @Override
-            public void flush() { }
+            public void flush() {
+            }
+
             @Override
-            public void close() { }
+            public void close() {
+            }
         };
-        private final NetManager manager;
-        private final NetChannel channel;
+        private final NetManager       manager;
+        private final NetChannel       channel;
         private final SoContextService context;
-        private final AtomicInteger rendered = new AtomicInteger();
-        private final Object payload = new Object() {
+        private final AtomicInteger    rendered        = new AtomicInteger();
+        private final Object           payload         = new Object() {
             @Override
             public String toString() {
                 rendered.incrementAndGet();
@@ -122,12 +134,14 @@ public class SoContextLoggingTest {
             config.setTaskThreads(1);
             this.manager = new NetManager(config);
             try {
-                this.channel = this.manager.connectSync(new VrtSocketAddress(1), context -> { }, new VrtSoConfig());
+                this.channel = this.manager.connectSync(new VrtSocketAddress(1), context -> {
+                }, new VrtSoConfig());
                 this.context = (SoContextService) this.channel.getContext();
             } catch (Exception | Error e) {
                 this.manager.shutdown();
                 throw e;
             }
+
             this.handler.setLevel(Level.ALL);
             this.logger.setUseParentHandlers(false);
             this.logger.setLevel(level);

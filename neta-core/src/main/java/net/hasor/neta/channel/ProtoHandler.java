@@ -8,6 +8,7 @@
 package net.hasor.neta.channel;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Unidirectional handler interface, typically used as a decoder or encoder.
  * <p>A unidirectional handler consumes messages from the receive queue and emits zero or more
@@ -51,10 +52,11 @@ public interface ProtoHandler<IN, OUT> {
      * Called when a network event propagates to the current handler.
      * <p>Return {@code true} to continue propagating the event to the next stage, or {@code false}
      * to consume it at the current handler so downstream handlers will not receive it.</p>
-     * @param context current protocol context
-     * @param event currently received network event
-     * @return whether the event should continue propagating
-     * @throws Throwable any exception thrown while handling the event
+     * <p>Each node receives its own {@link SoInputCloseEvent} after its producer finishes.
+     * Use {@link SoInputCloseEvent#defer()} when buffered decoding or asynchronous work must
+     * finish before downstream EOF. Complete that Future, or publish SoInputCloseEvent through
+     * the receive context after producing the final output. The boolean return consumes the local
+     * notification; it does not acknowledge completion or suppress downstream lifecycle notifications.</p>
      */
     default boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
         return true;
@@ -67,6 +69,8 @@ public interface ProtoHandler<IN, OUT> {
      * framework whether processing should continue.</p>
      * <p>If a message is removed from {@code src} and not handed to {@code dst} or any other queue,
      * the current handler becomes responsible for the lifetime of that message.</p>
+     * <p>An asynchronous consumer can take messages from a bounded receive queue. The framework
+     * serializes those removals with the pipeline and resumes stalled input as slots become available.</p>
      * @param context current protocol context
      * @param src input queue of the current direction
      * @param dst output queue of the current direction

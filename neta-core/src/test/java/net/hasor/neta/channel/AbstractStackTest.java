@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-
 import java.util.List;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
@@ -176,25 +175,6 @@ public class AbstractStackTest {
                 recordFinish.add(tag + "DoNext");
 
                 dst.offerMessage(src.takeMessage(src.queueSize()));
-                return ProtoStatus.Next;
-            }
-
-            @Override
-            public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) {
-                recordFailed.add(tag + "ErrNext");
-
-                return ProtoStatus.Next;
-            }
-        };
-    }
-
-    protected static ProtoHandler<Integer, Integer> doCopyHandler(String tag, List<String> recordFinish, List<String> recordFailed) {
-        return new ProtoHandler<Integer, Integer>() {
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
-                recordFinish.add(tag + "DoNext");
-
-                dst.offerMessage(src.takeMessage(Math.min(src.queueSize(), dst.slotSize())));
                 return ProtoStatus.Next;
             }
 

@@ -8,7 +8,7 @@
 package net.hasor.neta.channel;
 import java.io.IOException;
 import java.net.SocketAddress;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -21,7 +21,9 @@ import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
+import net.hasor.neta.channel.transport.udt.UdtProvider;
 import net.hasor.neta.channel.transport.virtual.VrtProvider;
+
 /**
  * Entry point to the Neta AIO networking layer.
  * Manages server listeners and client connections for TCP, UDP, QUIC, SCTP, and virtual transports.
@@ -44,8 +46,9 @@ import net.hasor.neta.channel.transport.virtual.VrtProvider;
  * @version : 2023-09-24
  */
 public class NetManager extends AbstractNetManager {
-    private static final Logger                       logger = Logger.getLogger(NetManager.class);
-    protected final Map<String, AsyncChannelProvider> providerMap;
+    private static final Logger                            logger          = Logger.getLogger(NetManager.class);
+    protected final      Map<String, AsyncChannelProvider> providerMap;
+    private final        Set<Future<NetChannel>>           pendingConnects = ConcurrentHashMap.newKeySet();
 
     /** Create a network manager with the default configuration. */
     public NetManager() {
@@ -67,7 +70,12 @@ public class NetManager extends AbstractNetManager {
      * @return transport provider for that protocol
      * @throws IOException thrown when an I/O error occurs while creating the provider
      */
-    protected AsyncChannelProvider findProvider(String protocol) throws IOException {
+    protected synchronized AsyncChannelProvider findProvider(String protocol) throws IOException {
+        if (this.shutdown.get()) {
+            throw new SoCloseException("network manager is shutdown");
+        }
+
+        protocol = StringUtils.upperCase(protocol, Locale.ROOT);
         AsyncChannelProvider existing = this.providerMap.get(protocol);
         if (existing != null) {
             return existing;
@@ -78,6 +86,8 @@ public class NetManager extends AbstractNetManager {
             provider = new TcpProvider(this);
         } else if (StringUtils.equalsIgnoreCase(UdpProvider.NAME, protocol)) {
             provider = new UdpProvider(this);
+        } else if (StringUtils.equalsIgnoreCase(UdtProvider.NAME, protocol)) {
+            provider = new UdtProvider();
         } else if (StringUtils.equalsIgnoreCase(VrtProvider.NAME, protocol)) {
             provider = new VrtProvider(this);
         } else if (StringUtils.equalsIgnoreCase(SctpProvider.NAME, protocol)) {
@@ -88,10 +98,7 @@ public class NetManager extends AbstractNetManager {
             throw new UnsupportedOperationException("not support protocol : " + protocol);
         }
 
-        AsyncChannelProvider prev = this.providerMap.putIfAbsent(protocol, provider);
-        if (prev != null) {
-            return prev;
-        }
+        this.providerMap.put(protocol, provider);
         return provider;
     }
 
@@ -108,9 +115,15 @@ public class NetManager extends AbstractNetManager {
         long channelID = this.context.nextID();
         AsyncChannelProvider provider = this.findProvider(soConfig.getProtocol());
         AsyncServerChannel socket = provider.createServerChannel(channelID, this.context, listenAddr, soConfig);
-        NetListen listen = socket.bind(initializer);
-        logger.info("listen at " + listenAddr);
-        return listen;
+
+        try {
+            NetListen listen = socket.bind(initializer);
+            logger.info("listen at " + listen.getLocalAddr());
+            return listen;
+        } catch (IOException | RuntimeException | Error e) {
+            IOUtils.closeQuietly(socket);
+            throw e;
+        }
     }
 
     /**
@@ -149,10 +162,26 @@ public class NetManager extends AbstractNetManager {
         AsyncChannel asyncChannel = null;
 
         try {
-            long channelID = this.context.nextID();
-            AsyncChannelProvider provider = this.findProvider(soConfig.getProtocol());
-            asyncChannel = provider.createClientChannel(channelID, this.context, remoteAddr, soConfig);
-            asyncChannel.connectTo(initializer, future);
+            synchronized (this) {
+                long channelID = this.context.nextID();
+                AsyncChannelProvider provider = this.findProvider(soConfig.getProtocol());
+                asyncChannel = provider.createClientChannel(channelID, this.context, remoteAddr, soConfig);
+                AsyncChannel pending = asyncChannel;
+                future.onFinal(result -> {
+                    try {
+                        if (result.isCancelled() || result.getCause() != null) {
+                            IOUtils.closeQuietly(pending);
+                        }
+                    } finally {
+                        this.pendingConnects.remove(result);
+                    }
+                });
+                this.pendingConnects.add(future);
+            }
+
+            if (!future.isDone()) {
+                asyncChannel.connectTo(initializer, future);
+            }
             return future;
         } catch (Throwable e) {
             IOUtils.closeQuietly(asyncChannel);
@@ -184,6 +213,14 @@ public class NetManager extends AbstractNetManager {
      */
     @Override
     protected void shutdown0(boolean now) {
+        List<Future<NetChannel>> connecting;
+        synchronized (this) {
+            connecting = new ArrayList<>(this.pendingConnects);
+        }
+        for (Future<NetChannel> future : connecting) {
+            future.failed(new SoConnectException("network manager closed during connection"));
+        }
+
         // Close all channels.
         if (this.config.isPrintLog()) {
             if (now) {
@@ -195,10 +232,12 @@ public class NetManager extends AbstractNetManager {
         this.context.closeAll(now);
 
         // Shut down providers and shared resources.
+        boolean tcpOwnsIoExecutor = false;
         for (AsyncChannelProvider provider : this.providerMap.values()) {
+            tcpOwnsIoExecutor |= provider instanceof TcpProvider;
             provider.shutdown();
         }
 
-        this.context.shutdown();
+        this.context.shutdown(!tcpOwnsIoExecutor);
     }
 }

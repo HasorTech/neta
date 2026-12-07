@@ -9,6 +9,8 @@ package net.hasor.neta.channel;
 import java.net.SocketAddress;
 import java.util.function.Predicate;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
+
 /**
  * Common abstraction for all Neta channel types, including listening endpoints ({@link NetListen})
  * and active connections ({@link NetChannel}).
@@ -98,6 +100,42 @@ public interface SoChannel<T> {
 
     /** Return true if the current channel is already closed. */
     boolean isClose();
+
+    /** Return true after transport input has ended, the receive pipeline has finished, or the whole channel has closed. */
+    default boolean isInputClosed() {
+        return this.isClose();
+    }
+
+    /** Return true after output has shut down, or the whole channel has closed. */
+    default boolean isOutputClosed() {
+        return this.isClose();
+    }
+
+    /** Return true while exactly one direction is closed and the connection remains open. */
+    default boolean isHalfClosed() {
+        return !this.isClose() && (this.isInputClosed() != this.isOutputClosed());
+    }
+
+    /**
+     * Stop new transport reads and deliver {@link SoInputCloseEvent} through the receive pipeline.
+     * Previously admitted reads and buffered protocol input are drained before the Future completes.
+     * Repeated local requests share that Future; input that already ended needs no new shutdown.
+     * Output remains available.
+     * Transports without directional shutdown support fail with {@link UnsupportedOperationException}.
+     */
+    default Future<T> shutdownInput() {
+        return Futures.buildFailed(new UnsupportedOperationException("Input shutdown is not supported"));
+    }
+
+    /**
+     * Reject new sends, drain accepted output and protocol farewell data, then shut down output.
+     * {@link SoOutputCloseEvent} is delivered through the send pipeline before the Future completes.
+     * Input remains available. Once both directions finish, the connection closes automatically.
+     * Transports without directional shutdown support fail with {@link UnsupportedOperationException}.
+     */
+    default Future<T> shutdownOutput() {
+        return Futures.buildFailed(new UnsupportedOperationException("Output shutdown is not supported"));
+    }
 
     /** Set a channel attribute. */
     void setAttribute(String key, Object value);

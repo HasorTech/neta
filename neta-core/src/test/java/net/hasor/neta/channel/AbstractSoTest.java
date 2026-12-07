@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.*;
 import java.security.MessageDigest;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -22,6 +23,7 @@ import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
+import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 
@@ -101,9 +103,11 @@ public class AbstractSoTest {
     public static String toMd5(MessageDigest digest) {
         byte[] hashBytes = digest.digest();
         StringBuilder sb = new StringBuilder();
+
         for (byte b : hashBytes) {
             sb.append(Integer.toString((b & 0xff) + 0x100, 16).substring(1));
         }
+
         return sb.toString();
     }
 
@@ -112,6 +116,7 @@ public class AbstractSoTest {
             try {
                 byte[] bytes = new byte[4096];
                 InputStream in = socket.getInputStream();
+
                 while (!socket.isClosed()) {
                     int len = Math.min(bytes.length, in.available());
                     int read = in.read(bytes, 0, len);
@@ -146,7 +151,7 @@ public class AbstractSoTest {
     }
 
     public static QuicSoConfig quicConfig() {
-        QuicSoConfig config = SoConfig.QUIC();
+        QuicSoConfig config = SoConfig.QUIC().setTicketPolicy(QuicTicketPolicy.REJECT);
         config.setRcvPacketSize(65535);
         config.setSoReadTimeoutMs(1000);  // align with UDP/TCP config
         config.setSoWriteTimeoutMs(1000); // align with UDP/TCP config
@@ -155,8 +160,8 @@ public class AbstractSoTest {
 
     /** Wait for a condition to become true within timeoutMs milliseconds. */
     public static void waitFor(BooleanSupplier condition, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (!condition.getAsBoolean() && System.nanoTime() - deadline < 0) {
             ThreadUtils.sleep(50);
         }
     }
@@ -165,16 +170,17 @@ public class AbstractSoTest {
     public static NetChannel findServerChannel(NetManager neta, NetListen listen) {
         SoContext ctx = neta.getContext();
         long listenId = listen.getChannelId();
+
         for (long id = listenId + 1; id < listenId + 20; id++) {
             SoChannel<?> ch = ctx.findChannel(id);
-            if (ch instanceof NetChannel) {
-                NetChannel nc = (NetChannel) ch;
+            if (ch instanceof NetChannel nc) {
                 // Only return channels that belong to this listen (server-side channels)
                 if (nc.getListen() == listen) {
                     return nc;
                 }
             }
         }
+
         return null;
     }
 }

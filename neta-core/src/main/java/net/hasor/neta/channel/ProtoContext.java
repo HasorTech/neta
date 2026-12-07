@@ -8,6 +8,7 @@
 package net.hasor.neta.channel;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+
 /**
  * Protocol runtime context for a single channel and its branch sub-pipelines.
  * <p>A connection has one root {@code ProtoContext} attached to the public channel, and may also
@@ -135,6 +136,9 @@ public interface ProtoContext {
      *                  Part-1: [B] ◀── [C*]
      *   sendData() path: C → B → A → wire
      * </pre>
+     * <p>Sending is asynchronous. Inside a protocol callback, register a future listener instead of
+     * blocking on {@code get()}; transport delivery can start only after the callback releases the
+     * channel's pipeline lock.</p>
      * @param writeData application-level object to send; it must be compatible with the input type
      * expected by the first SND handler
      * <p>If the returned {@link Future} fails because an SND handler throws during this send
@@ -281,6 +285,9 @@ public interface ProtoContext {
      * {@link #fireEvent(Class, Object)}. If you want propagation to follow the current direction
      * automatically, use {@link #fireEvent(Class, Object)}. If you want propagation to follow the
      * reverse of the current direction, use {@link #fireEventReverse(Class, Object)}.</p>
+     * <p>Publishing {@link SoInputCloseEvent} from an active receive callback finishes that
+     * node's produced input. All input must be consumed and final output published before the
+     * callback returns. The framework then delivers downstream lifecycle notifications in order.</p>
      * @param eventType runtime type token used to route the event to interested handlers
      * @param event event payload
      */

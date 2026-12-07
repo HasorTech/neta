@@ -11,8 +11,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.function.Release;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ProtoQueueCursorTest {
     @Test
@@ -32,6 +32,7 @@ public class ProtoQueueCursorTest {
         for (int i = 0; i < remaining.length; i++) {
             assertEquals(4096 + i, remaining[i]);
         }
+
         assertEquals(129, queue.slotSize());
     }
 
@@ -46,6 +47,7 @@ public class ProtoQueueCursorTest {
         assertEquals(Arrays.asList(5, null, 6), source.peekMessage(-1));
         assertEquals(Arrays.asList(1, 2, 3), target.peekMessage(-1));
         target.skipMessage(2);
+
         assertTrue(target.offerMessage(source));
         assertFalse(source.hasMore());
         assertEquals(Arrays.asList(3, 5, null, 6), target.takeMessage(-1));
@@ -56,6 +58,7 @@ public class ProtoQueueCursorTest {
         for (boolean toHead : new boolean[] { false, true }) {
             ProtoQueue<Integer> queue = new ProtoQueue<>(300);
             List<Integer> all = new ArrayList<>();
+
             for (int i = 0; i < 256; i++) {
                 all.add(i);
             }
@@ -65,6 +68,7 @@ public class ProtoQueueCursorTest {
             ProtoRcvQueueView<Integer> pending = queue.queueView("pending");
             assertEquals(new ArrayList<>(all.subList(31, 111)), pending.takeMessage(80));
             assertEquals(155, queue.slotSize());
+
             List<Integer> expected = new ArrayList<>();
             if (toHead) {
                 pending.returnToHead();
@@ -74,6 +78,7 @@ public class ProtoQueueCursorTest {
                 expected.addAll(all.subList(191, 256));
                 expected.addAll(all.subList(111, 191));
             }
+
             assertFalse(queue.hasQueue("pending"));
             assertEquals(expected, queue.takeMessage(-1));
             assertEquals(300, queue.slotSize());
@@ -84,6 +89,7 @@ public class ProtoQueueCursorTest {
     public void predicateTransferPreservesOrderAcrossCompaction() {
         ProtoQueue<Integer> queue = new ProtoQueue<>(300);
         List<Integer> values = new ArrayList<>();
+
         for (int i = 0; i < 200; i++) {
             values.add(i);
         }
@@ -91,9 +97,11 @@ public class ProtoQueueCursorTest {
         queue.takeMessage(53);
         queue.drainToQueue("even", -1, value -> value % 2 == 0);
         List<Integer> even = new ArrayList<>(), odd = new ArrayList<>();
+
         for (int i = 53; i < 200; i++) {
             (i % 2 == 0 ? even : odd).add(i);
         }
+
         assertEquals(153, queue.slotSize());
         assertEquals(odd, queue.takeMessage(-1));
         assertEquals(even, queue.queueView("even").takeMessage(-1));
@@ -124,6 +132,7 @@ public class ProtoQueueCursorTest {
         Release third = released::incrementAndGet;
         assertTrue(queue.offerMessage(Arrays.asList(first, null, second, third)));
         assertArrayEquals(new Object[] { first }, queue.takeMessageToArray(1));
+
         queue.drainToQueue("pending", 2);
         ProtoRcvQueueView<Release> pending = queue.queueView("pending");
         assertArrayEquals(new Object[] { null }, pending.takeMessageToArray(1));
@@ -136,6 +145,7 @@ public class ProtoQueueCursorTest {
         assertEquals(10, queue.slotSize());
         queue.clearAndRelease();
         assertEquals(0, released.get());
+
         first.release();
         second.release();
         third.release();
@@ -146,19 +156,23 @@ public class ProtoQueueCursorTest {
     public void compactionNeverReleasesTransferredObjectsAndCleanupReleasesOwnedOnesOnce() {
         ProtoQueue<Release> queue = new ProtoQueue<>(200);
         AtomicInteger released = new AtomicInteger();
+
         for (int i = 0; i < 200; i++) {
-            queue.offerMessage((Release) released::incrementAndGet);
+            queue.offerMessage(released::incrementAndGet);
         }
         List<Release> transferred = queue.takeMessage(73);
         assertEquals(0, released.get());
+
         queue.drainToQueue("pending", 80);
         queue.queueView("pending").skipMessage(65);
         assertEquals(65, released.get());
         queue.clearAndRelease();
         assertEquals(127, released.get());
+
         for (Release value : transferred) {
             value.release();
         }
+
         assertEquals(200, released.get());
         assertEquals(200, queue.slotSize());
     }

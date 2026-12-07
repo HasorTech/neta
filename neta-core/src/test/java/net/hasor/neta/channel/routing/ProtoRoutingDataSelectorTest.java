@@ -6,19 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.routing;
-
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Assert;
-import org.junit.Test;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -38,6 +35,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
+
                     Integer data = rcvUp.peekMessage();
                     return (data != null && data % 2 == 0) ? "even" : "odd";
                 }, r -> {
@@ -58,12 +56,12 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(42); // even → "even" branch
 
         //
-        Assert.assertEquals("EvenDoNext", StringUtils.join(evenDecLog.toArray(), ","));
-        Assert.assertEquals("EvenDoNext", StringUtils.join(evenEncLog.toArray(), ","));
-        Assert.assertTrue(oddDecLog.isEmpty());
-        Assert.assertTrue(oddEncLog.isEmpty());
-        Assert.assertEquals(1, received.size());
-        Assert.assertEquals(42, received.get(0));
+        Assertions.assertEquals("EvenDoNext", StringUtils.join(evenDecLog.toArray(), ","));
+        Assertions.assertEquals("EvenDoNext", StringUtils.join(evenEncLog.toArray(), ","));
+        Assertions.assertTrue(oddDecLog.isEmpty());
+        Assertions.assertTrue(oddEncLog.isEmpty());
+        Assertions.assertEquals(1, received.size());
+        Assertions.assertEquals(42, received.get(0));
     }
 
     /** 选 "odd" 分支 */
@@ -78,6 +76,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
+
                     Integer data = rcvUp.peekMessage();
                     return (data != null && data % 2 == 0) ? "even" : "odd";
                 }, r -> {
@@ -98,12 +97,12 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(7); // odd → "odd" branch
 
         //
-        Assert.assertTrue(evenDecLog.isEmpty());
-        Assert.assertTrue(evenEncLog.isEmpty());
-        Assert.assertEquals("OddDoNext", StringUtils.join(oddDecLog.toArray(), ","));
-        Assert.assertEquals("OddDoNext", StringUtils.join(oddEncLog.toArray(), ","));
-        Assert.assertEquals(1, received.size());
-        Assert.assertEquals(7, received.get(0));
+        Assertions.assertTrue(evenDecLog.isEmpty());
+        Assertions.assertTrue(evenEncLog.isEmpty());
+        Assertions.assertEquals("OddDoNext", StringUtils.join(oddDecLog.toArray(), ","));
+        Assertions.assertEquals("OddDoNext", StringUtils.join(oddEncLog.toArray(), ","));
+        Assertions.assertEquals(1, received.size());
+        Assertions.assertEquals(7, received.get(0));
     }
 
     /** 返回 null，没有选择任何分支 */
@@ -135,11 +134,11 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(5); // selector returns null → no branch
 
         //
-        Assert.assertTrue(evenDecLog.isEmpty());
-        Assert.assertTrue(evenEncLog.isEmpty());
-        Assert.assertTrue(oddDecLog.isEmpty());
-        Assert.assertTrue(oddEncLog.isEmpty());
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertTrue(evenDecLog.isEmpty());
+        Assertions.assertTrue(evenEncLog.isEmpty());
+        Assertions.assertTrue(oddDecLog.isEmpty());
+        Assertions.assertTrue(oddEncLog.isEmpty());
+        Assertions.assertTrue(received.isEmpty());
     }
 
     /** 2层嵌套路由：L1 按正负分流，L2 居内按大小分流。路径：positive+small / positive+large / nonPos */
@@ -152,6 +151,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
+
                     Integer v = rcvUp.peekMessage();
                     return (v != null && v > 0) ? "positive" : "nonPos";
                 }, r -> {
@@ -160,6 +160,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
                             if (rcvUp.queueSize() == 0) {
                                 return null;
                             }
+
                             Integer v = rcvUp.peekMessage();
                             return (v != null && v < 10) ? "small" : "large";
                         }, r2 -> {
@@ -201,12 +202,13 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(5); // positive + <10 → L2:small
 
         //
-        Assert.assertEquals("smallDecLog=" + smallDecLog, "SmallDoNext", StringUtils.join(smallDecLog.toArray(), ","));
-        Assert.assertEquals("smallEncLog=" + smallEncLog, "SmallDoNext", StringUtils.join(smallEncLog.toArray(), ","));
-        Assert.assertTrue("largeDecLog should be empty: " + largeDecLog, largeDecLog.isEmpty());
-        Assert.assertTrue("nonPosDecLog should be empty: " + nonPosDecLog, nonPosDecLog.isEmpty());
-        Assert.assertEquals("received size", 1, received.size());
-        Assert.assertEquals("received[0]", 5, received.get(0));
+        Assertions.assertEquals("SmallDoNext", StringUtils.join(smallDecLog.toArray(), ","), "smallDecLog=" + smallDecLog);
+        Assertions.assertEquals("SmallDoNext", StringUtils.join(smallEncLog.toArray(), ","), "smallEncLog=" + smallEncLog);
+        Assertions.assertTrue(largeDecLog.isEmpty(), "largeDecLog should be empty: " + largeDecLog);
+        Assertions.assertTrue(nonPosDecLog.isEmpty(), "nonPosDecLog should be empty: " + nonPosDecLog);
+        Assertions.assertEquals(1, received.size(), "received size");
+        Assertions.assertEquals(5, received.get(0), "received[0]");
+
         manager.shutdown();
     }
 
@@ -233,12 +235,13 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(42); // positive + >=10 → L2:large
 
         //
-        Assert.assertTrue("smallDecLog should be empty: " + smallDecLog, smallDecLog.isEmpty());
-        Assert.assertEquals("largeDecLog=" + largeDecLog, "LargeDoNext", StringUtils.join(largeDecLog.toArray(), ","));
-        Assert.assertEquals("largeEncLog=" + largeEncLog, "LargeDoNext", StringUtils.join(largeEncLog.toArray(), ","));
-        Assert.assertTrue("nonPosDecLog should be empty: " + nonPosDecLog, nonPosDecLog.isEmpty());
-        Assert.assertEquals("received size", 1, received.size());
-        Assert.assertEquals("received[0]", 42, received.get(0));
+        Assertions.assertTrue(smallDecLog.isEmpty(), "smallDecLog should be empty: " + smallDecLog);
+        Assertions.assertEquals("LargeDoNext", StringUtils.join(largeDecLog.toArray(), ","), "largeDecLog=" + largeDecLog);
+        Assertions.assertEquals("LargeDoNext", StringUtils.join(largeEncLog.toArray(), ","), "largeEncLog=" + largeEncLog);
+        Assertions.assertTrue(nonPosDecLog.isEmpty(), "nonPosDecLog should be empty: " + nonPosDecLog);
+        Assertions.assertEquals(1, received.size(), "received size");
+        Assertions.assertEquals(42, received.get(0), "received[0]");
+
         manager.shutdown();
     }
 
@@ -265,12 +268,13 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         channel.receiveData(-3); // <=0 → L1:nonPos
 
         //
-        Assert.assertTrue("smallDecLog should be empty: " + smallDecLog, smallDecLog.isEmpty());
-        Assert.assertTrue("largeDecLog should be empty: " + largeDecLog, largeDecLog.isEmpty());
-        Assert.assertEquals("nonPosDecLog=" + nonPosDecLog, "NonPosDoNext", StringUtils.join(nonPosDecLog.toArray(), ","));
-        Assert.assertEquals("nonPosEncLog=" + nonPosEncLog, "NonPosDoNext", StringUtils.join(nonPosEncLog.toArray(), ","));
-        Assert.assertEquals("received size", 1, received.size());
-        Assert.assertEquals("received[0]", -3, received.get(0));
+        Assertions.assertTrue(smallDecLog.isEmpty(), "smallDecLog should be empty: " + smallDecLog);
+        Assertions.assertTrue(largeDecLog.isEmpty(), "largeDecLog should be empty: " + largeDecLog);
+        Assertions.assertEquals("NonPosDoNext", StringUtils.join(nonPosDecLog.toArray(), ","), "nonPosDecLog=" + nonPosDecLog);
+        Assertions.assertEquals("NonPosDoNext", StringUtils.join(nonPosEncLog.toArray(), ","), "nonPosEncLog=" + nonPosEncLog);
+        Assertions.assertEquals(1, received.size(), "received size");
+        Assertions.assertEquals(-3, received.get(0), "received[0]");
+
         manager.shutdown();
     }
 }

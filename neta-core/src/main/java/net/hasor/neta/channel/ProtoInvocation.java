@@ -7,9 +7,12 @@
  */
 package net.hasor.neta.channel;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Single node in the doubly linked handler chain of {@link ProtoStackChain}.
  * <p>It wraps one {@link ProtoDuplex} together with its RCV_UP and SND_UP queues and implements
@@ -28,34 +31,36 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @version : 2023-10-20
  */
 class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
-    public static final String                                    RCV_ERROR_TAG = ProtoStackChain.class.getName() + "-rcv-error-tag";
-    public static final String                                    SND_ERROR_TAG = ProtoStackChain.class.getName() + "-snd-error-tag";
-    private static final Logger                                   logger        = Logger.getLogger(ProtoInvocation.class);
-    private final ProtoQueueView                                  rcvUp;
-    private final ProtoQueueView                                  sndUp;
-    private final String                                          name;
-    private final ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler;
-    //
-    private final ProtoStackChain                             chainRoot;
-    protected ProtoInvocation<Object, Object, Object, Object> previous;
-    protected ProtoInvocation<Object, Object, Object, Object> next;
+    public static final  String                                          RCV_ERROR_TAG = ProtoStackChain.class.getName() + "-rcv-error-tag";
+    public static final  String                                          SND_ERROR_TAG = ProtoStackChain.class.getName() + "-snd-error-tag";
+    private static final Logger                                          logger        = Logger.getLogger(ProtoInvocation.class);
+    private final        ProtoQueueView                                  rcvUp;
+    private final        ProtoQueueView                                  sndUp;
+    private final        String                                          name;
+    private final        ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler;
 
-    ProtoInvocation(String name, int rcvSize, int sndSize, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler, ProtoStackChain chainRoot) {
+    private final ProtoStackChain                                 chainRoot;
+    private       SoInputCloseEvent                               inputClose;
+    private       boolean                                         inputFinishRequested;
+    private       boolean                                         inputEnded;
+    private       boolean                                         receiveWaitingForSend;
+    private       Throwable                                       inputError;
+    protected     ProtoInvocation<Object, Object, Object, Object> previous;
+    protected     ProtoInvocation<Object, Object, Object, Object> next;
+
+    ProtoInvocation(String name, ProtoConfig config, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler, ProtoStackChain chainRoot) {
         Objects.requireNonNull(handler, "handler is null.");
 
         this.name = name;
         this.handler = handler;
-        this.rcvUp = new ProtoQueueView(rcvSize);
-        this.sndUp = new ProtoQueueView(sndSize);
         this.chainRoot = chainRoot;
+
+        this.rcvUp = new ProtoQueueView(config.getRcvSlotSize());
+        this.sndUp = new ProtoQueueView(config.getSndSlotSize());
     }
 
-    /**
-     * Bind an on-writable-recovered callback for this node's inbound upstream queue.
-     * @param callback callback triggered when the queue recovers from full to writable
-     */
-    public void bindRcvUpWritable(Runnable callback) {
-        this.rcvUp.onRecoveredWritable(callback);
+    void bindReceiveRecovery(ProtoContextService context, boolean upstream) {
+        this.rcvUp.bindReceiveRecovery(context, upstream);
     }
 
     /**
@@ -105,6 +110,67 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
         return this.name;
     }
 
+    boolean isInputEnded() {
+        return this.inputEnded;
+    }
+
+    /** A receive-side lifecycle signal; finalization waits until the current callback returns. */
+    void finishInput() {
+        this.inputFinishRequested = true;
+        this.chainRoot.markInputEnding();
+
+        CompletableFuture<Void> pending = this.inputClose != null ? this.inputClose.completion() : null;
+        if (pending != null) {
+            pending.complete(null);
+        }
+    }
+
+    boolean hasQueuedReceiveInput() {
+        return this.rcvUp.slotSize() < this.rcvUp.getCapacity();
+    }
+
+    boolean hasActiveCallbacks() {
+        if (this.handler instanceof ProtoRoutingDuplex<?, ?> routing) {
+            return routing.hasActiveCallbacks();
+        }
+        if (this.handler instanceof ProtoPartitionDuplex<?, ?> partitions) {
+            return partitions.hasActiveCallbacks();
+        }
+
+        return false;
+    }
+
+    boolean hasQueuedReceive() {
+        if (this.hasQueuedReceiveInput()) {
+            return true;
+        }
+
+        if (this.handler instanceof ProtoRoutingDuplex<?, ?> routing) {
+            return routing.hasQueuedReceive();
+        }
+        if (this.handler instanceof ProtoPartitionDuplex<?, ?> partitions) {
+            return partitions.hasQueuedReceive();
+        }
+
+        return false;
+    }
+
+    boolean hasQueuedSend() {
+        // Queue views still own their source slots even when the main queue is empty.
+        if (this.sndUp.slotSize() < this.sndUp.getCapacity()) {
+            return true;
+        }
+
+        if (this.handler instanceof ProtoRoutingDuplex<?, ?> routing) {
+            return routing.hasQueuedSend();
+        }
+        if (this.handler instanceof ProtoPartitionDuplex<?, ?> partitions) {
+            return partitions.hasQueuedSend();
+        }
+
+        return false;
+    }
+
     /**
      * Return the compact monitor string for the current node.
      * @return string containing the name and queue-capacity information
@@ -133,8 +199,6 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
             return this.sndUp.queueSize() + "/" + capacity;
         }
     }
-
-    //
 
     /** Set {@code stackName} in the context, then invoke {@link ProtoDuplex#onInit} on the wrapped handler. */
     public void onInit(ProtoContext protoCtx) throws Throwable {
@@ -201,6 +265,11 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
     public void afterClose() {
         this.rcvUp.clearAndClose();
         this.sndUp.clearAndClose();
+
+        CompletableFuture<Void> pending = this.inputClose != null ? this.inputClose.completion() : null;
+        if (pending != null && !pending.isDone()) {
+            pending.completeExceptionally(new SoCloseException("Protocol node closed before input finalization: " + this.name));
+        }
     }
 
     /** Deliver a network event to the wrapped handler. Return {@code true} to continue propagation, or {@code false} to consume the event. */
@@ -225,18 +294,100 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
     /** Execute one processing pass for the current handler node. */
     public ProtoStatus doLayer(ProtoContext protoCtx, boolean isRcv) throws Throwable {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
+        // A decoder's outbound adapter only forwards queued messages and propagates errors.
+        if (!isRcv && this.handler.getClass() == ProtoDecoderDuplexWrap.class && !this.sndUp.hasMore()) {
+            return ProtoStatus.Next;
+        }
+
         ProtoRcvQueue<RCV_UP> rcvUp = (ProtoRcvQueue<RCV_UP>) this.rcvUp;
         ProtoSndQueue<RCV_DOWN> rcvDown = (ProtoSndQueue<RCV_DOWN>) (this.next == null ? this.chainRoot.getTailRcvDown() : this.next.rcvUp);
         ProtoRcvQueue<SND_UP> sndUp = (ProtoRcvQueue<SND_UP>) this.sndUp;
         ProtoSndQueue<SND_DOWN> sndDown = (ProtoSndQueue<SND_DOWN>) (this.previous == null ? this.chainRoot.getHeadSndDown() : this.previous.sndUp);
+        boolean closing = isRcv && (this.previous == null ? this.chainRoot.isInputClosed() : this.previous.inputEnded);
 
         try {
             ctx.setStackName(this.name);
+            // An outbound slot can also unblock receive work such as a TLS handshake.
+            if (!isRcv && this.receiveWaitingForSend && sndDown.hasSlot()) {
+                this.receiveWaitingForSend = false;
+                ctx.registerRecovery(true);
+            }
+
             Throwable ctxError = isRcv ? ctx.getRcvError() : ctx.getSndError();
             if (ctxError == null) {
                 try {
-                    return this.handler.onMessage(protoCtx, isRcv, rcvUp, rcvDown, sndUp, sndDown);
+                    if (isRcv && this.inputError != null) {
+                        if (((ProtoRcvQueue<?>) rcvDown).hasMore()) {
+                            return ProtoStatus.Next;
+                        }
+                        throw this.inputError;
+                    }
+
+                    if (isRcv && this.inputEnded) {
+                        if (rcvUp.hasMore()) {
+                            throw new SoInputCloseException("Data received after end of stream: " + this.name);
+                        }
+                        return ProtoStatus.Next;
+                    }
+
+                    if (closing && this.inputClose == null) {
+                        SoChannel<?> channel = ctx.getChannel();
+                        SoInputCloseEvent inputEvent = channel instanceof NetChannel ? ((NetChannel) channel).inputCloseEvent() : SoInputCloseEvent.INSTANCE;
+                        this.inputClose = new SoInputCloseEvent(inputEvent.isLocal());
+                        SoEvent event = SoEventObject.of(channel, SoInputCloseEvent.class, this.inputClose);
+                        // Each node owns its notification; consuming it does not acknowledge EOF.
+                        this.handler.onEvent(protoCtx, event, true);
+                        CompletableFuture<Void> pending = this.inputClose.completion();
+                        if (pending != null) {
+                            pending.whenComplete((result, failure) -> ctx.inputCloseCompleted());
+                        }
+                        if (this.chainRoot.isTerminated()) {
+                            return ProtoStatus.Abort;
+                        }
+                    }
+                    CompletableFuture<Void> pending = isRcv && this.inputClose != null ? this.inputClose.completion() : null;
+                    boolean finalized = checkInputFinalization(pending);
+                    ProtoStatus status = this.handler.onMessage(protoCtx, isRcv, rcvUp, rcvDown, sndUp, sndDown);
+                    if (isRcv && !(this.handler instanceof ProtoDecoderDuplexWrap)) {
+                        this.receiveWaitingForSend = !sndDown.hasSlot();
+                    }
+                    // Asynchronous completion may fail while the handler produces its final data.
+                    if (!finalized) {
+                        finalized = checkInputFinalization(pending);
+                    }
+                    boolean explicitlyFinished = this.inputFinishRequested || finalized;
+                    boolean finishingInput = isRcv && (explicitlyFinished || (closing && pending == null));
+                    if (finishingInput && (status == ProtoStatus.Next || status == ProtoStatus.Stop)) {
+                        if (!rcvUp.hasMore()) {
+                            this.inputEnded = true;
+                            this.chainRoot.markInputEnding();
+                            if (status == ProtoStatus.Stop) {
+                                ctx.registerRecovery(true);
+                            }
+                        } else if (explicitlyFinished || rcvDown.hasSlot()) {
+                            throw new SoInputCloseException("Unconsumed input at end of stream: " + this.name);
+                        }
+                    }
+                    if (isRcv && (closing || this.inputFinishRequested) && status == ProtoStatus.Abort) {
+                        this.chainRoot.markInputFailed();
+                    }
+                    return status;
                 } catch (Throwable e) {
+                    if (this.chainRoot.isTerminated()) {
+                        // Reentrant close already cleaned the handler; do not enter onError again.
+                        throw e;
+                    }
+
+                    if (isRcv && (closing || this.inputFinishRequested)) {
+                        if (this.inputError == null && ((ProtoRcvQueue<?>) rcvDown).hasMore()) {
+                            // Final valid messages must reach downstream before a later EOF error.
+                            this.inputError = e;
+                            ctx.registerRecovery(true);
+                            return ProtoStatus.Next;
+                        }
+                        this.chainRoot.markInputFailed();
+                    }
+
                     String msgTag = isRcv ? "rcv" : "snd";
                     long channelID = protoCtx.getChannel().getChannelId();
                     if (protoCtx.getConfig().isPrintLog()) {
@@ -265,14 +416,21 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
         return new ProtoExceptionHolderImpl(isRcv, ctx);
     }
 
-    private static class ProtoExceptionHolderImpl implements ProtoExceptionHolder {
-        private final boolean             isRcv;
-        private final ProtoContextService context;
-
-        public ProtoExceptionHolderImpl(boolean isRcv, ProtoContextService context) {
-            this.isRcv = isRcv;
-            this.context = context;
+    /** Observe one fully published completion result, preserving the original failure. */
+    private static boolean checkInputFinalization(CompletableFuture<Void> completion) throws Throwable {
+        if (completion == null || !completion.isDone()) {
+            return false;
         }
+
+        try {
+            completion.join();
+        } catch (CompletionException failure) {
+            throw failure.getCause() != null ? failure.getCause() : failure;
+        }
+        return true;
+    }
+
+    private record ProtoExceptionHolderImpl(boolean isRcv, ProtoContextService context) implements ProtoExceptionHolder {
 
         @Override
         public void clear() {
@@ -281,6 +439,11 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
             } else {
                 this.context.setSndError(null);
             }
+        }
+
+        @Override
+        public String toString() {
+            return "ProtoExceptionHolderImpl[isRcv=" + this.isRcv + ", context=" + this.context + "]";
         }
     }
 }

@@ -7,11 +7,14 @@
  */
 package net.hasor.neta.channel;
 import java.util.*;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.*;
+
 /**
  * Routing duplexer.
  * <p>It splits the protocol stack at the current position into multiple named branches and, at
@@ -40,23 +43,25 @@ import net.hasor.neta.channel.routing.*;
  * @version : 2024-01-15
  */
 public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Object, OUT> {
-    private static final Logger                     logger = Logger.getLogger(ProtoRoutingDuplex.class);
-    private final ProtoRoutingDataSelector<IN, OUT> routing4Data;
-    private final ProtoRoutingEventSelector         routing4Event;
-    private final Map<String, BranchEntry>          branches;
-    private final List<String>                      branchOrder;
-    private final Set<String>                       activatedBranches;
-    private final ProtoRoutingControl               routingControl;
-    private final ProtoRoutingMode                  routingMode;
-    private final String                            recoveryOwnerId;
-    private String                                  selectedRoute;
-    private String                                  pendingRoute;
-    private Object                                  pendingRouteSeed;
-    private boolean                                 pendingRouteImmediate;
-    private long                                    pendingRouteApplyEntry;
-    private Object                                  deliveredSeed;
-    private long                                    routingEntrySeq;
-    private long                                    currentRoutingEntry;
+    private boolean inputClosing;
+
+    private static final Logger                            logger = Logger.getLogger(ProtoRoutingDuplex.class);
+    private final        ProtoRoutingDataSelector<IN, OUT> routing4Data;
+    private final        ProtoRoutingEventSelector         routing4Event;
+    private final        Map<String, BranchEntry>          branches;
+    private final        List<String>                      branchOrder;
+    private final        Set<String>                       activatedBranches;
+    private final        ProtoRoutingControl               routingControl;
+    private final        ProtoRoutingMode                  routingMode;
+    private final        String                            recoveryOwnerId;
+    private              String                            selectedRoute;
+    private              String                            pendingRoute;
+    private              Object                            pendingRouteSeed;
+    private              boolean                           pendingRouteImmediate;
+    private              long                              pendingRouteApplyEntry;
+    private              Object                            deliveredSeed;
+    private              long                              routingEntrySeq;
+    private              long                              currentRoutingEntry;
 
     /** Create a static data-routing duplexer. */
     public ProtoRoutingDuplex(ProtoRoutingDataSelector<IN, OUT> routing) {
@@ -72,6 +77,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.routingMode = Objects.requireNonNull(routingMode, "routingMode is null.");
         this.routing4Data = Objects.requireNonNull(routing, "routing is null.");
         this.routing4Event = null;
+
         this.branches = new LinkedHashMap<>();
         this.branchOrder = new ArrayList<>();
         this.activatedBranches = new LinkedHashSet<>();
@@ -84,6 +90,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.routingMode = ProtoRoutingMode.STATIC;
         this.routing4Data = null;
         this.routing4Event = Objects.requireNonNull(routing, "routing is null.");
+
         this.branches = new LinkedHashMap<>();
         this.branchOrder = new ArrayList<>();
         this.activatedBranches = new LinkedHashSet<>();
@@ -193,6 +200,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (seed == null) {
             return null;
         }
+
         SoUtils.release(seed);
         return null;
     }
@@ -263,6 +271,12 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
+        if (isRcv && event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            this.inputClosing = true;
+            return false;
+        }
+
         this.beginRoutingEntry();
         this.checkAndExecutePendingUpgrade(context);
 
@@ -295,8 +309,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
      * <p>The RCV direction is responsible for selecting a branch, advancing the branch receive
      * chain, and flushing the branch's RCV/SND outputs back to the parent chain.</p>
      */
-    @Override
-    public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
+    private ProtoStatus processMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
         this.beginRoutingEntry();
         boolean immediateUpgradeApplied = this.checkAndExecutePendingUpgrade(context);
 
@@ -357,8 +370,13 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                 return ProtoStatus.Next;
             }
 
-            // Fast path: forward data to the selected branch.
-            List<IN> data = rcvUp.takeMessage(rcvUp.queueSize());
+            // Keep input owned by the parent until the selected branch has room.
+            int capacity = Math.min(rcvUp.queueSize(), branch.chainRoot.rcvUpSlotSize());
+            if (rcvUp.hasMore() && capacity <= 0) {
+                return ProtoStatus.Next;
+            }
+
+            List<IN> data = rcvUp.takeMessage(capacity);
             ProtoStatus status = this.doRcvRoute(branch, data, rcvDown, sndDown);
             if (status != ProtoStatus.Abort) {
                 boolean delayedImmediateUpgrade = this.checkAndExecutePendingUpgrade(context);
@@ -369,6 +387,12 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
             }
             return status;
         } else {
+            if (((ProtoContextService) context).isClosingOutput()) {
+                ProtoStatus drainStatus = this.drainBranchSends(sndDown);
+                if (drainStatus == ProtoStatus.Abort || !sndDown.hasSlot()) {
+                    return drainStatus;
+                }
+            }
             ProtoStatus recoveryStatus = this.tryRecoverSndBranch((ProtoContextService) context, sndUp, sndDown);
             if (recoveryStatus != null) {
                 return recoveryStatus;
@@ -382,13 +406,53 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
     }
 
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
+        if (!(isRcv && this.inputClosing)) {
+            return this.processMessage(context, isRcv, rcvUp, rcvDown, sndUp, sndDown);
+        }
+
+        ProtoStatus status = this.processMessage(context, true, rcvUp, rcvDown, sndUp, sndDown);
+        if (status == ProtoStatus.Abort || status == ProtoStatus.Retry) {
+            return status;
+        }
+        if (rcvUp.hasMore()) {
+            if (this.selectedRoute == null && rcvDown.hasSlot()) {
+                throw new SoInputCloseException("Input ended before a route could be selected");
+            }
+            return ProtoStatus.Next;
+        }
+
+        for (String name : this.activatedBranches) {
+            BranchEntry branch = this.branches.get(name);
+            if (!this.flushBranchOutputs(branch, rcvDown, sndDown)) {
+                return ProtoStatus.Next;
+            }
+
+            ChainResult result = branch.chainRoot.endInput(branch.branchCtx);
+            branch.addPendingSnd(result.takeData());
+            boolean drained = this.flushBranchOutputs(branch, rcvDown, sndDown);
+            if (result.getError() != null) {
+                throw result.getError();
+            }
+            if (result.getStatus() == ProtoStatus.Abort) {
+                return ProtoStatus.Abort;
+            }
+            if (!drained || !branch.chainRoot.isInputComplete()) {
+                return ProtoStatus.Next;
+            }
+        }
+        context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+        return ProtoStatus.Next;
+    }
+
     private ProtoStatus doSndRoute(ProtoContext context, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
         BranchEntry branch = this.branches.get(this.selectedRoute);
         if (branch != null && !this.flushBranchSndOutput(branch, sndDown)) {
             return ProtoStatus.Next;
         }
 
-        if (!sndUp.hasMore()) {
+        if (!sndUp.hasMore() && (branch == null || !branch.chainRoot.hasQueuedSend())) {
             return ProtoStatus.Next;
         }
 
@@ -404,37 +468,81 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.activateBranchLifecycle(context, this.selectedRoute, null, false);
 
         // Collect data from sndUp
-        List<Object> sndData = sndUp.takeMessage(sndUp.queueSize());
-        Object[] sndArray = sndData.toArray();
+        Object[] sndArray = sndUp.hasMore() ? sndUp.takeMessageToArray(sndUp.queueSize()) : null;
 
         // Execute branch SND chain
         ChainResult cr = branch.chainRoot.onSnd(branch.branchCtx, null, sndArray, null);
 
         // onSndMessage already drains headSndDown internally and returns the result directly.
-        branch.addPendingSnd(cr.data);
+        branch.addPendingSnd(cr.takeData());
         this.flushBranchSndOutput(branch, sndDown);
 
-        if (cr.error != null) {
-            throw cr.error;
+        if (cr.getError() != null) {
+            throw cr.getError();
         }
-        return cr.status;
+
+        return cr.getStatus();
+    }
+
+    boolean hasActiveCallbacks() {
+        for (BranchEntry branch : this.branches.values()) {
+            if (branch.chainRoot != null && branch.chainRoot.hasActiveCallbacks(branch.branchCtx)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean hasQueuedReceive() {
+        for (BranchEntry branch : this.branches.values()) {
+            if (branch.chainRoot != null && branch.chainRoot.hasQueuedReceive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean hasQueuedSend() {
+        for (BranchEntry branch : this.branches.values()) {
+            if (!branch.pendingSnd.isEmpty() || branch.chainRoot != null && branch.chainRoot.hasQueuedSend()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ProtoStatus drainBranchSends(ProtoSndQueue<OUT> sndDown) throws Throwable {
+        for (String name : new ArrayList<>(this.activatedBranches)) {
+            BranchEntry branch = this.branches.get(name);
+            if (!this.flushBranchSndOutput(branch, sndDown) || !sndDown.hasSlot()) {
+                return ProtoStatus.Next;
+            }
+
+            ChainResult result = branch.chainRoot.onSnd(branch.branchCtx, null, null, null);
+            branch.addPendingSnd(result.takeData());
+            boolean drained = this.flushBranchSndOutput(branch, sndDown);
+            if (result.getError() != null) {
+                throw result.getError();
+            }
+            if (result.getStatus() == ProtoStatus.Abort || !drained) {
+                return result.getStatus();
+            }
+        }
+        return ProtoStatus.Next;
     }
 
     private ProtoStatus doRcvRoute(BranchEntry branch, List<IN> dataList, ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
-        if (dataList.isEmpty()) {
-            return ProtoStatus.Next;
-        }
-
-        Object[] rcvArray = dataList.toArray();
+        Object[] rcvArray = dataList.isEmpty() ? null : dataList.toArray();
         // Execute branch RCV chain (which may also trigger branch SND chain internally)
         ChainResult cr = branch.chainRoot.onRcv(branch.branchCtx, null, rcvArray, null);
-        branch.addPendingSnd(cr.data);
+        branch.addPendingSnd(cr.takeData());
         this.flushBranchOutputs(branch, rcvDown, sndDown);
 
-        if (cr.error != null) {
-            throw cr.error;
+        if (cr.getError() != null) {
+            throw cr.getError();
         }
-        return cr.status;
+
+        return cr.getStatus();
     }
 
     private ProtoStatus runImmediateRcvRound(ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
@@ -452,13 +560,14 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
 
         ChainResult cr = branch.chainRoot.onRcv(branch.branchCtx, null, null, null);
-        branch.addPendingSnd(cr.data);
+        branch.addPendingSnd(cr.takeData());
         this.flushBranchOutputs(branch, rcvDown, sndDown);
 
-        if (cr.error != null) {
-            throw cr.error;
+        if (cr.getError() != null) {
+            throw cr.getError();
         }
-        return cr.status;
+
+        return cr.getStatus();
     }
 
     private ProtoStatus mergeImmediateStatus(ProtoStatus currentStatus, ProtoStatus immediateStatus) {
@@ -468,6 +577,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (immediateStatus == ProtoStatus.Stop) {
             return ProtoStatus.Stop;
         }
+
         return currentStatus;
     }
 
@@ -484,10 +594,15 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                     branch.chainRoot.onRcv(branch.branchCtx, null, null, e) : //
                     branch.chainRoot.onSnd(branch.branchCtx, null, null, e);
 
-            if (cr.error == null) {
+            // Error dispatch drains encoded output too; retain it until the normal send pass has room.
+            branch.addPendingSnd(cr.takeData());
+            if (!branch.pendingSnd.isEmpty()) {
+                branch.branchCtx.registerRecovery(false);
+            }
+            if (cr.getError() == null) {
                 eh.clear();
             }
-            return cr.status;
+            return cr.getStatus();
         }
 
         return ProtoStatus.Next;
@@ -502,13 +617,17 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
             if (branch.chainRoot == null) {
                 continue; // branch onInit failed before chainRoot was assigned — skip to avoid NPE
             }
+
             branch.chainRoot.onClose(branch.branchCtx);
+            while (!branch.pendingSnd.isEmpty()) {
+                SoUtils.release(branch.pendingSnd.removeFirst());
+            }
         }
     }
 
     // recover
 
-    private ProtoStatus tryRecoverRcvBranch(ProtoContextService context, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) {
+    private ProtoStatus tryRecoverRcvBranch(ProtoContextService context, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
         BranchEntry recoveryBranch = this.recoveryBranch(context, true);
         if (recoveryBranch == null) {
             return null;
@@ -519,15 +638,19 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
             return ProtoStatus.Next;
         }
 
-        if (!rcvUp.hasMore()) {
-            this.checkAndExecutePendingUpgrade(context);
-            return ProtoStatus.Next;
+        // Resume already admitted input before offering the parent's waiting batch.
+        ChainResult result = recoveryBranch.chainRoot.onRcv(recoveryBranch.branchCtx, null, null, null);
+        recoveryBranch.addPendingSnd(result.takeData());
+        this.flushBranchOutputs(recoveryBranch, rcvDown, sndDown);
+        if (result.getError() != null) {
+            throw result.getError();
         }
 
-        return null;
+        this.checkAndExecutePendingUpgrade(context);
+        return !rcvUp.hasMore() || result.getStatus() != ProtoStatus.Next ? result.getStatus() : null;
     }
 
-    private ProtoStatus tryRecoverSndBranch(ProtoContextService context, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) {
+    private ProtoStatus tryRecoverSndBranch(ProtoContextService context, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
         BranchEntry recoveryBranch = this.recoveryBranch(context, false);
         if (recoveryBranch == null) {
             return null;
@@ -539,8 +662,15 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
 
         if (!sndUp.hasMore()) {
+            ChainResult result = recoveryBranch.chainRoot.onSnd(recoveryBranch.branchCtx, null, null, null);
+            recoveryBranch.addPendingSnd(result.takeData());
+            this.flushBranchSndOutput(recoveryBranch, sndDown);
+            if (result.getError() != null) {
+                throw result.getError();
+            }
+
             this.checkAndExecutePendingUpgrade(context);
-            return ProtoStatus.Next;
+            return result.getStatus();
         }
 
         return null;
@@ -582,6 +712,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (this.branches.containsKey(name)) {
             throw new IllegalArgumentException("Branch '" + name + "' already registered.");
         }
+
         this.branches.put(name, new BranchEntry(name, initializer));
         this.branchOrder.add(name);
     }
@@ -614,12 +745,14 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (flushCount <= 0) {
             return branch.pendingSnd.isEmpty();
         }
+
         for (int i = 0; i < flushCount; i++) {
             Object item = branch.pendingSnd.removeFirst();
             if (!sndDown.offerMessage((OUT) item)) {
                 throw new IllegalStateException("ProtoRoutingDuplex failed to flush branch send output.");
             }
         }
+
         return branch.pendingSnd.isEmpty();
     }
 
@@ -630,18 +763,20 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (pendingSize <= 0) {
             return true;
         }
+
         int flushCount = Math.min(pendingSize, rcvDown.slotSize());
         if (flushCount <= 0) {
             return false;
         }
 
+        boolean wasFull = branchTailRcvDown.wasFull();
         for (Object item : branchTailRcvDown.takeMessage(flushCount)) {
             if (!rcvDown.offerMessage(item)) {
                 throw new IllegalStateException(errorMessage);
             }
         }
 
-        if (branchTailRcvDown.wasFull()) {
+        if (wasFull) {
             chainRoot.fireRcvRecover();
         }
 
@@ -652,6 +787,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (this.selectedRoute == null) {
             return false;
         }
+
         BranchEntry branch = this.branches.get(this.selectedRoute);
         if (branch == null) {
             return false;
@@ -659,6 +795,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         if (branch.hasPendingOutput()) {
             return true;
         }
+
         ProtoContextService ctx = (ProtoContextService) context;
         return ctx.hasRecovery(true, this.recoveryOwnerId, branch.branchName) || ctx.hasRecovery(false, this.recoveryOwnerId, branch.branchName);
     }
@@ -721,7 +858,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.pendingRouteImmediate = false;
         this.pendingRouteApplyEntry = 0;
 
-        if (Objects.equals(oldRoute, newRoute)) {
+        if (StringUtils.equals(oldRoute, newRoute)) {
             if (nextSeed != null) {
                 this.releaseSeed(this.deliveredSeed);
                 this.deliveredSeed = nextSeed;
@@ -748,20 +885,20 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
     }
 
     private static final class BranchEntry {
-        final String           branchName;
-        final ProtoInitializer initializer;
-        final Deque<Object>    pendingSnd;
-        ProtoStackChain        chainRoot;
-        ProtoContextService    branchCtx;
+        private final String              branchName;
+        private final ProtoInitializer    initializer;
+        private final Deque<Object>       pendingSnd;
+        private       ProtoStackChain     chainRoot;
+        private       ProtoContextService branchCtx;
 
-        BranchEntry(String name, ProtoInitializer initializer) {
+        private BranchEntry(String name, ProtoInitializer initializer) {
             this.branchName = name;
             this.initializer = initializer;
             this.pendingSnd = new ArrayDeque<>();
         }
 
         private void addPendingSnd(Object[] data) {
-            if (data == null || data.length == 0) {
+            if (ArrayUtils.isEmpty(data)) {
                 return;
             }
             Collections.addAll(this.pendingSnd, data);

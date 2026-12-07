@@ -6,12 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoQueue;
+
 /**
  * Root object of the bidirectional handler chain.
  * <p>It manages the doubly linked list composed of {@link ProtoInvocation} nodes. RCV events
@@ -24,26 +28,32 @@ import net.hasor.neta.channel.data.ProtoQueue;
  * @version : 2023-10-20
  */
 class ProtoStackChain {
-    private static final Logger                      logger   = Logger.getLogger(ProtoStackChain.class);
-    private static final ByteBuf[]                   EMPTY    = new ByteBuf[0];
-    private final        Object                      pipeLock = new Object();
+    private static final Logger                      logger = Logger.getLogger(ProtoStackChain.class);
+    private static final ByteBuf[]                   EMPTY  = new ByteBuf[0];
+    private final        Object                      pipeLock;
     private final        ProtoQueue<Object>          tailRcvDown;
     private              Runnable                    tailRcvDownWritable;
     private final        ProtoQueue<Object>          headSndDown;
     private              Runnable                    headSndDownWritable;
-    private final        boolean                     branchMode;
+    private final        boolean                     rootPipeline;
     private              ProtoInvocation<?, ?, ?, ?> head;
     private              ProtoInvocation<?, ?, ?, ?> tail;
     private              long                        channelID;
+    private              boolean                     inputClosed;
+    private              boolean                     inputEnding;
+    private              boolean                     inputFailed;
+    private              boolean                     terminated;
+    private              Deque<ChainResult>          heldOutput;
 
-    ProtoStackChain(SoConfig protoConf) {
-        this(protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), false);
+    ProtoStackChain(SoConfig protoConf, Object pipeLock) {
+        this(protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), true, pipeLock);
     }
 
-    ProtoStackChain(int rcvSlotSize, int sndSlotSize, boolean branchMode) {
+    ProtoStackChain(int rcvSlotSize, int sndSlotSize, boolean rootPipeline, Object pipeLock) {
+        this.pipeLock = pipeLock;
         this.tailRcvDown = new ProtoQueue<>(rcvSlotSize < 0 ? -1 : rcvSlotSize);
         this.headSndDown = new ProtoQueue<>(sndSlotSize < 0 ? -1 : sndSlotSize);
-        this.branchMode = branchMode;
+        this.rootPipeline = rootPipeline;
     }
 
     /** Return the tail RCV-down queue, the decoded output of the last handler in the RCV chain. */
@@ -58,6 +68,129 @@ class ProtoStackChain {
 
     boolean isEmpty() {
         return this.head == null;
+    }
+
+    boolean isInputClosed() {
+        return this.inputClosed;
+    }
+
+    boolean isTerminated() {
+        return this.terminated;
+    }
+
+    boolean hasActiveCallbacks(ProtoContext context) {
+        synchronized (this.pipeLock) {
+            if (context.isRcv() || context.isSnd()) {
+                return true;
+            }
+
+            for (ProtoInvocation<?, ?, ?, ?> current = this.head; current != null; current = current.next) {
+                if (current.hasActiveCallbacks()) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    boolean hasQueuedReceive() {
+        synchronized (this.pipeLock) {
+            if (this.tailRcvDown.slotSize() < this.tailRcvDown.getCapacity()) {
+                return true;
+            }
+
+            for (ProtoInvocation<?, ?, ?, ?> current = this.head; current != null; current = current.next) {
+                if (current.hasQueuedReceive()) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    boolean hasPendingReceive() {
+        return (this.inputEnding && !this.isInputComplete()) || this.hasQueuedReceive();
+    }
+
+    boolean hasQueuedReceiveBefore(String stackName) {
+        synchronized (this.pipeLock) {
+            for (ProtoInvocation<?, ?, ?, ?> current = this.head; current != null; current = current.next) {
+                // Include this node's input, but do not recurse back into its partitions.
+                if (StringUtils.equals(current.getName(), stackName)) {
+                    return current.hasQueuedReceiveInput();
+                }
+                if (current.hasQueuedReceive()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    boolean hasQueuedSend() {
+        synchronized (this.pipeLock) {
+            if (this.headSndDown.slotSize() < this.headSndDown.getCapacity()) {
+                return true;
+            }
+
+            if (this.heldOutput != null) {
+                for (ChainResult output : this.heldOutput) {
+                    if (output.dataSize() > 0) {
+                        return true;
+                    }
+                }
+            }
+            for (ProtoInvocation<?, ?, ?, ?> current = this.head; current != null; current = current.next) {
+                if (current.hasQueuedSend()) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    boolean isInputEnding() {
+        return this.inputEnding;
+    }
+
+    /** Complete the receive producer named by an active context's lifecycle event. */
+    void finishInput(String stackName) {
+        for (ProtoInvocation<?, ?, ?, ?> node = this.head; node != null; node = node.next) {
+            if (StringUtils.equals(node.getName(), stackName)) {
+                node.finishInput();
+                return;
+            }
+        }
+        throw new IllegalStateException("Input-close source not found: " + stackName);
+    }
+
+    void markInputEnding() {
+        this.inputEnding = true;
+    }
+
+    boolean isInputFailed() {
+        return this.inputFailed;
+    }
+
+    void markInputFailed() {
+        this.inputFailed = true;
+    }
+
+    boolean isInputComplete() {
+        synchronized (this.pipeLock) {
+            return this.inputFailed || (this.tail == null ? this.inputClosed : this.tail.isInputEnded()) && !this.tailRcvDown.hasMore();
+        }
+    }
+
+    ChainResult endInput(ProtoContext protoCtx) throws Throwable {
+        synchronized (this.pipeLock) {
+            this.inputClosed = true;
+            this.inputEnding = true;
+            return this.onRcvInternal(protoCtx, null, null, null, false);
+        }
     }
 
     /**
@@ -96,6 +229,10 @@ class ProtoStackChain {
         return this.headSndDown.slotSize();
     }
 
+    int rcvUpSlotSize() {
+        return this.head == null ? Integer.MAX_VALUE : this.head.rcvUpSlotSize();
+    }
+
     /** Return the name of the handler immediately following {@code withName} in the RCV chain. */
     public String findNextStack(String withName) {
         ProtoInvocation<?, ?, ?, ?> current = this.head;
@@ -110,6 +247,7 @@ class ProtoStackChain {
                 current = current.next;
             }
         }
+
         return null;
     }
 
@@ -127,6 +265,7 @@ class ProtoStackChain {
                 current = current.previous;
             }
         }
+
         return null;
     }
 
@@ -141,12 +280,13 @@ class ProtoStackChain {
             this.channelID = protoCtx.getChannel().getChannelId();
 
             ProtoInvocation<?, ?, ?, ?> current = this.head;
-            while (current != null) {
+            while (current != null && !this.terminated) {
                 current.onInit(protoCtx);
-
-                if (current.previous != null) {
-                    current.bindRcvUpWritable(() -> ctx.registerRecovery(true));
+                if (this.terminated) {
+                    break;
                 }
+
+                current.bindReceiveRecovery(ctx, current.previous != null || !this.rootPipeline);
                 if (current.next != null) {
                     current.bindSndUpWritable(() -> ctx.registerRecovery(false));
                 }
@@ -154,14 +294,15 @@ class ProtoStackChain {
                 current = current.next;
             }
 
-            if (this.tail != null) {
+            if (!this.terminated && this.tail != null) {
                 this.tailRcvDownWritable = () -> ctx.registerRecovery(true);
             }
-            if (this.head != null) {
+            if (!this.terminated && this.head != null) {
                 this.headSndDownWritable = () -> ctx.registerRecovery(false);
             }
         } finally {
-            if (!this.branchMode) {
+            this.clearTerminatedQueues();
+            if (this.rootPipeline) {
                 ctx.clearStatus();
                 ctx.clearFlash();
             }
@@ -177,12 +318,13 @@ class ProtoStackChain {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         try {
             ProtoInvocation<?, ?, ?, ?> current = this.head;
-            while (current != null) {
+            while (current != null && !this.terminated) {
                 current.onActive(protoCtx);
                 current = current.next;
             }
         } finally {
-            if (!this.branchMode) {
+            this.clearTerminatedQueues();
+            if (this.rootPipeline) {
                 ctx.clearStatus();
                 ctx.clearFlash();
             }
@@ -194,6 +336,18 @@ class ProtoStackChain {
      * @param protoCtx current protocol context
      */
     public void onClose(ProtoContext protoCtx) {
+        synchronized (this.pipeLock) {
+            this.closeInternal(protoCtx);
+        }
+    }
+
+    private void closeInternal(ProtoContext protoCtx) {
+        if (this.terminated) {
+            return;
+        }
+
+        // Graceful draining precedes this lifecycle; close admission alone is not terminal.
+        this.terminated = true;
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         try {
             ProtoInvocation<?, ?, ?, ?> current = this.head;
@@ -203,20 +357,36 @@ class ProtoStackChain {
             }
         } finally {
             // Handlers close first, then each stage releases any queue-owned residue.
-            ProtoInvocation<?, ?, ?, ?> current = this.head;
-            while (current != null) {
-                current.afterClose();
-                current = current.next;
+            this.clearTerminatedQueues();
+            if (this.heldOutput != null) {
+                for (ChainResult held : this.heldOutput) {
+                    for (Object data : held.takeData()) {
+                        SoUtils.release(data);
+                    }
+                }
             }
-            this.tailRcvDown.clearAndRelease();
-            this.headSndDown.clearAndRelease();
+
             this.tailRcvDownWritable = null;
             this.headSndDownWritable = null;
-            if (!this.branchMode) {
+            if (this.rootPipeline) {
                 ctx.clearStatus();
                 ctx.clearFlash();
             }
         }
+    }
+
+    private void clearTerminatedQueues() {
+        if (!this.terminated) {
+            return;
+        }
+
+        // A callback that initiated close can still append output before it unwinds.
+        for (ProtoInvocation<?, ?, ?, ?> current = this.head; current != null; current = current.next) {
+            current.afterClose();
+        }
+
+        this.tailRcvDown.clearAndRelease();
+        this.headSndDown.clearAndRelease();
     }
 
     private void offerMessage(boolean isRcv, ProtoInvocation<?, ?, ?, ?> invocation, Object[] offerData) throws ProtoFullException {
@@ -235,6 +405,11 @@ class ProtoStackChain {
         }
 
         if (!accepted) {
+            // Rejected transport input has no queue owner; send rejection remains caller-owned.
+            if (isRcv) {
+                for (Object input : offerData)
+                    SoUtils.release(input);
+            }
             String msgTag = isRcv ? "rcv" : "snd";
             int require = offerData.length;
 
@@ -253,14 +428,36 @@ class ProtoStackChain {
     }
 
     /** Drain all pending data in {@code headSndDown} into an array. */
-    private Object[] drainHeadSndDown() {
+    Object[] drainHeadSndDown() {
         int queueSize = this.headSndDown.queueSize();
-        if (queueSize == 0) {
+        int heldSize = 0;
+        if (this.heldOutput != null) {
+            for (ChainResult held : this.heldOutput) {
+                heldSize = Math.addExact(heldSize, held.dataSize());
+            }
+        }
+        if (queueSize == 0 && heldSize == 0) {
             return EMPTY;
         }
-        Object[] result = this.headSndDown.takeMessageToArray(queueSize);
 
-        if (this.headSndDown.wasFull()) {
+        boolean wasFull = this.headSndDown.wasFull();
+        Object[] result;
+        if (heldSize == 0) {
+            result = this.headSndDown.takeMessageToArray(queueSize);
+        } else {
+            result = new Object[Math.addExact(heldSize, queueSize)];
+            int offset = 0;
+            for (ChainResult held : this.heldOutput) {
+                Object[] previous = held.takeData();
+                System.arraycopy(previous, 0, result, offset, previous.length);
+                offset += previous.length;
+            }
+            while (this.headSndDown.hasMore()) {
+                result[offset++] = this.headSndDown.takeMessage();
+            }
+        }
+
+        if (wasFull) {
             this.fireSndRecover();
         }
 
@@ -273,9 +470,11 @@ class ProtoStackChain {
         if (queueSize == 0) {
             return EMPTY;
         }
+
+        boolean wasFull = this.tailRcvDown.wasFull();
         Object[] result = this.tailRcvDown.takeMessageToArray(queueSize);
 
-        if (this.tailRcvDown.wasFull()) {
+        if (wasFull) {
             this.fireRcvRecover();
         }
 
@@ -300,7 +499,7 @@ class ProtoStackChain {
     /**
      * Register one writable-recovered notification in the send direction.
      */
-    public void fireSndRecover() {
+    private void fireSndRecover() {
         if (this.headSndDown.slotSize() <= 0 || this.headSndDownWritable == null) {
             return;
         }
@@ -308,23 +507,61 @@ class ProtoStackChain {
         this.headSndDownWritable.run();
     }
 
-    private ChainResult drainRecover(ProtoContextService ctx, ChainResult baseResult) throws Throwable {
+    private ChainResult holdOutput(ChainResult result) {
+        if (result.dataSize() == 0) {
+            return null;
+        }
+
+        if (this.heldOutput == null) {
+            this.heldOutput = new ArrayDeque<>();
+        }
+        this.heldOutput.addLast(result);
+        return result;
+    }
+
+    private void releaseHeldOutput(ChainResult held) {
+        if (held != null) {
+            this.heldOutput.removeLast();
+        }
+    }
+
+    private ChainResult drainRecover(ProtoContextService ctx, ChainResult baseResult, boolean wireOutput) throws Throwable {
         ChainResult currentResult = baseResult;
-        while (ctx.hasRecovery()) {
+        // An unhandled failure has already traversed this pass; leave recovery to a later invocation.
+        while (!this.terminated && currentResult.getError() == null && ctx.getSndError() == null && ctx.canDrainRecovery()) {
             int recoveryMask = ctx.beginRecovery();
             try {
-                if ((recoveryMask & ProtoRecoveryState.RECOVERY_RCV) != 0) {
-                    currentResult = this.mergeResult(currentResult, this.onRcvLife(ctx, null, null));
+                if ((recoveryMask & ProtoRecoveryState.RECOVERY_RCV) != 0 && !this.inputFailed) {
+                    ChainResult held = wireOutput ? this.holdOutput(currentResult) : null;
+                    ctx.beginRcv(null);
+                    try {
+                        currentResult = this.mergeResult(currentResult, this.onRcvLife(ctx, null, null));
+                    } finally {
+                        ctx.end();
+                        this.releaseHeldOutput(held);
+                    }
                 }
 
-                if ((recoveryMask & ProtoRecoveryState.RECOVERY_SND) != 0) {
-                    ProtoStatus lastStatus = this.doSndLife(ctx, null, null);
-                    currentResult = this.mergeResult(currentResult, new ChainResult(this.drainHeadSndDown(), lastStatus, ctx.getSndError()));
+                if (!this.terminated && ctx.getSndError() == null && (recoveryMask & ProtoRecoveryState.RECOVERY_SND) != 0) {
+                    ChainResult held = wireOutput ? this.holdOutput(currentResult) : null;
+                    try {
+                        ProtoStatus lastStatus = this.drainSend(ctx, null);
+                        currentResult = this.mergeResult(currentResult, new ChainResult(this.drainHeadSndDown(), lastStatus, ctx.getSndError()));
+                    } finally {
+                        this.releaseHeldOutput(held);
+                    }
                 }
             } finally {
                 ctx.endRecovery();
             }
         }
+        if (this.terminated) {
+            for (Object data : currentResult.takeData()) {
+                SoUtils.release(data);
+            }
+            return ChainResult.EMPTY;
+        }
+
         return currentResult;
     }
 
@@ -336,18 +573,20 @@ class ProtoStackChain {
             return extra;
         }
 
-        Throwable error = extra.error != null ? extra.error : current.error;
-        if (extra.data == null || extra.data.length == 0) {
-            return new ChainResult(current.data, extra.status, error);
+        Throwable error = extra.getError() != null ? extra.getError() : current.getError();
+        Object[] currentData = current.takeData();
+        Object[] extraData = extra.takeData();
+        if (ArrayUtils.isEmpty(extraData)) {
+            return new ChainResult(currentData, extra.getStatus(), error);
         }
-        if (current.data == null || current.data.length == 0) {
-            return new ChainResult(extra.data, extra.status, error);
+        if (ArrayUtils.isEmpty(currentData)) {
+            return new ChainResult(extraData, extra.getStatus(), error);
         }
 
-        Object[] mergeData = new Object[current.data.length + extra.data.length];
-        System.arraycopy(current.data, 0, mergeData, 0, current.data.length);
-        System.arraycopy(extra.data, 0, mergeData, current.data.length, extra.data.length);
-        return new ChainResult(mergeData, extra.status, error);
+        Object[] mergeData = new Object[currentData.length + extraData.length];
+        System.arraycopy(currentData, 0, mergeData, 0, currentData.length);
+        System.arraycopy(extraData, 0, mergeData, currentData.length, extraData.length);
+        return new ChainResult(mergeData, extra.getStatus(), error);
     }
 
     // ------------------------------------------------------------
@@ -385,6 +624,15 @@ class ProtoStackChain {
     private ChainResult onRcvInternal(ProtoContext protoCtx, String stackName, Object[] rcvData, Throwable rcvError, boolean direct) throws Throwable {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         synchronized (this.pipeLock) {
+            if (this.terminated) {
+                if (rcvData != null) {
+                    for (Object input : rcvData) {
+                        SoUtils.release(input);
+                    }
+                }
+                return ChainResult.EMPTY;
+            }
+
             ctx.beginRcv(rcvError);
             try {
                 ChainResult result;
@@ -394,14 +642,16 @@ class ProtoStackChain {
                     result = this.onRcvLife(ctx, stackName, rcvData, direct);
                 }
 
-                if (this.branchMode || !ctx.hasRecovery()) {
+                if (!this.rootPipeline || !ctx.canDrainRecovery()) {
                     return result;
                 } else {
-                    return this.drainRecover(ctx, result);
+                    // Direct receive results also contain decoded objects, not just transport bytes.
+                    return this.drainRecover(ctx, result, !direct);
                 }
             } finally {
+                this.clearTerminatedQueues();
                 ctx.end();
-                if (!this.branchMode) {
+                if (this.rootPipeline) {
                     ctx.clearFlash();
                 }
             }
@@ -409,13 +659,18 @@ class ProtoStackChain {
     }
 
     private ChainResult triggerRcvWithEmpty(ProtoContextService ctx, Object[] sndData) {
-        if (this.branchMode) {
+        if (!this.rootPipeline) {
             return ChainResult.EMPTY;
         }
 
         // 1st onReceive
         if (sndData != null) {
             for (Object obj : sndData) {
+                if (this.terminated) {
+                    SoUtils.release(obj);
+                    continue;
+                }
+
                 PlayLoad playLoad = PlayLoadObject.of(ctx.getChannel(), obj, true, false);
                 ((SoContextService) ctx.getSoContext()).trigger(playLoad);
             }
@@ -423,7 +678,7 @@ class ProtoStackChain {
 
         // 2st onError
         Throwable ctxError = ctx.getRcvError();
-        if (ctxError != null) {
+        if (!this.terminated && ctxError != null) {
             PlayLoad playLoad = PlayLoadObject.ofError(ctx.getChannel(), ctxError, true, false);
             ((SoContextService) ctx.getSoContext()).trigger(playLoad);
         }
@@ -438,7 +693,8 @@ class ProtoStackChain {
         boolean found = false;
         ProtoStatus lastStatus = ProtoStatus.Next;
         ProtoInvocation<?, ?, ?, ?> current = this.head;
-        while (current != null) {
+
+        while (current != null && !this.terminated) {
             try {
                 if (!found) {
                     if (stackName == null || StringUtils.equals(current.getName(), stackName)) {
@@ -452,6 +708,10 @@ class ProtoStackChain {
                 ProtoStatus status;
                 while (true) {
                     status = current.doLayer(ctx, true);
+                    if (this.terminated) {
+                        return ChainResult.EMPTY;
+                    }
+
                     if (status == ProtoStatus.Retry) {
                         if (ctx.getConfig().isPrintLog()) {
                             this.printLog(true, "Stack " + current.getName() + " doRetry");
@@ -460,14 +720,13 @@ class ProtoStackChain {
                     } else if (status == ProtoStatus.Next) {
                         // when last then snd life result.
                         if (current.next == null) {
-                            this.doSndLife(ctx, stackName, null);
+                            this.drainSend(ctx, stackName);
                         }
                         break;
                     } else if (status == ProtoStatus.Stop) {
-                        // "this.head != this.tail" include any handler
-                        // "this.branchMode"        in branch Mode must be doSndLife.
-                        if (this.head != this.tail || this.branchMode) {
-                            this.doSndLife(ctx, current.getName(), null);
+                        // Even a single-node branch can have output to drain.
+                        if (this.head != this.tail || !this.rootPipeline) {
+                            this.drainSend(ctx, current.getName());
                         }
                         break;
                     } else if (status == ProtoStatus.Abort) {
@@ -507,23 +766,29 @@ class ProtoStackChain {
                     result = mergeResult(result, new ChainResult(received, ProtoStatus.Next, null));
                 }
             } else {
-                this.triggerRcv(ctx);
+                ChainResult held = this.holdOutput(result);
+                try {
+                    this.triggerRcv(ctx);
+                } finally {
+                    this.releaseHeldOutput(held);
+                }
             }
         }
         return result;
     }
 
     private void triggerRcv(ProtoContextService ctx) {
-        if (this.branchMode) {
+        if (!this.rootPipeline || this.terminated) {
             return; // in branch mode, data stays in tailRcvDown for the routing node to collect
         }
 
         // 1st onReceive
         if (this.tailRcvDown.hasMore()) {
-            while (this.tailRcvDown.hasMore()) {
+            while (!this.terminated && this.tailRcvDown.hasMore()) {
+                boolean wasFull = this.tailRcvDown.wasFull();
                 PlayLoad playLoad = PlayLoadObject.of(ctx.getChannel(), this.tailRcvDown.takeMessage(), true, false);
 
-                if (this.tailRcvDown.wasFull()) {
+                if (wasFull) {
                     this.fireRcvRecover();
                 }
 
@@ -533,7 +798,7 @@ class ProtoStackChain {
 
         // 2st onError
         Throwable ctxError = ctx.getRcvError();
-        if (ctxError != null) {
+        if (!this.terminated && ctxError != null) {
             PlayLoad playLoad = PlayLoadObject.ofError(ctx.getChannel(), ctxError, true, false);
             ((SoContextService) ctx.getSoContext()).trigger(playLoad);
         }
@@ -555,6 +820,13 @@ class ProtoStackChain {
     public ChainResult onSnd(ProtoContext protoCtx, String stackName, Object[] sndData, Throwable sndError) throws Throwable {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         synchronized (this.pipeLock) {
+            if (this.terminated) {
+                if (ArrayUtils.isNotEmpty(sndData)) {
+                    throw new SoCloseException("the protocol chain is closed.");
+                }
+                return ChainResult.EMPTY;
+            }
+
             ctx.beginSnd(sndError);
             try {
                 ChainResult result;
@@ -570,17 +842,27 @@ class ProtoStackChain {
                     result = new ChainResult(data, lastStatus, residualError);
                 }
 
-                if (this.branchMode || !ctx.hasRecovery()) {
+                if (!this.rootPipeline || !ctx.canDrainRecovery()) {
                     return result;
                 } else {
-                    return this.drainRecover(ctx, result);
+                    return this.drainRecover(ctx, result, true);
                 }
             } finally {
+                this.clearTerminatedQueues();
                 ctx.end();
-                if (!this.branchMode && !ctx.isRcv()) {
+                if (this.rootPipeline && !ctx.isRcv()) {
                     ctx.clearFlash();
                 }
             }
+        }
+    }
+
+    private ProtoStatus drainSend(ProtoContextService ctx, String stackName) throws Throwable {
+        boolean previous = ctx.setDrainingOutput(true);
+        try {
+            return this.doSndLife(ctx, stackName, null);
+        } finally {
+            ctx.setDrainingOutput(previous);
         }
     }
 
@@ -588,7 +870,8 @@ class ProtoStackChain {
         boolean found = false;
         ProtoStatus lastStatus = ProtoStatus.Next;
         ProtoInvocation<?, ?, ?, ?> current = this.tail;
-        while (current != null) {
+
+        while (current != null && !this.terminated) {
             try {
                 if (!found) {
                     if (stackName == null || StringUtils.equals(current.getName(), stackName)) {
@@ -602,6 +885,11 @@ class ProtoStackChain {
                 ProtoStatus status;
                 while (true) {
                     status = current.doLayer(ctx, false);
+                    if (this.terminated) {
+                        this.clearTerminatedQueues();
+                        return ProtoStatus.Abort;
+                    }
+
                     if (status == ProtoStatus.Retry) {
                         if (ctx.getConfig().isPrintLog()) {
                             this.printLog(false, "Stack " + current.getName() + " doRetry");
@@ -633,7 +921,7 @@ class ProtoStackChain {
     }
 
     private void triggerSend(ProtoContextService ctx) {
-        if (this.branchMode) {
+        if (!this.rootPipeline || this.terminated) {
             return; // in branch mode, errors are handled by the routing node
         }
 
@@ -659,12 +947,17 @@ class ProtoStackChain {
     public boolean onRcvEvent(ProtoContext protoCtx, String stackName, SoEvent event) throws Throwable {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         synchronized (this.pipeLock) {
-            ctx.beginRcv(null);
+            if (this.terminated) {
+                return false;
+            }
+
+            boolean checkInput = ctx.beginRcvEvent();
             try {
                 boolean continueStatus = true;
                 boolean found = false;
                 ProtoInvocation<?, ?, ?, ?> current = this.head;
-                while (current != null) {
+
+                while (current != null && !this.terminated) {
                     try {
                         if (!found) {
                             if (stackName == null || StringUtils.equals(current.getName(), stackName)) {
@@ -681,10 +974,16 @@ class ProtoStackChain {
                         current = current.next;
                     }
                 }
-                return continueStatus;
+
+                boolean targetStillActive = !this.terminated && found;
+                if (targetStillActive && ((checkInput && this.hasPendingReceive()) || ProtoContextService.receiveProgress(event))) {
+                    ctx.registerRecovery(true);
+                }
+                return !this.terminated && continueStatus;
             } finally {
+                this.clearTerminatedQueues();
                 ctx.end();
-                if (!this.branchMode) {
+                if (this.rootPipeline) {
                     ctx.clearFlash();
                 }
             }
@@ -702,12 +1001,17 @@ class ProtoStackChain {
     public boolean onSndEvent(ProtoContext protoCtx, String stackName, SoEvent event) throws Throwable {
         ProtoContextService ctx = (ProtoContextService) protoCtx;
         synchronized (this.pipeLock) {
+            if (this.terminated) {
+                return false;
+            }
+
             ctx.beginSnd(null);
             try {
                 boolean continueStatus = true;
                 boolean found = false;
                 ProtoInvocation<?, ?, ?, ?> current = this.tail;
-                while (current != null) {
+
+                while (current != null && !this.terminated) {
                     try {
                         if (!found) {
                             if (stackName == null || StringUtils.equals(current.getName(), stackName)) {
@@ -724,10 +1028,12 @@ class ProtoStackChain {
                         current = current.previous;
                     }
                 }
-                return continueStatus;
+
+                return !this.terminated && continueStatus;
             } finally {
+                this.clearTerminatedQueues();
                 ctx.end();
-                if (!this.branchMode && !ctx.isRcv()) {
+                if (this.rootPipeline && !ctx.isRcv()) {
                     ctx.clearFlash();
                 }
             }
@@ -763,6 +1069,7 @@ class ProtoStackChain {
 
         ProtoInvocation<?, ?, ?, ?> layer = this.head;
         int layerCount = 0;
+
         while (layer != null) {
             String layerName = layer.getName();
             layerName = StringUtils.isBlank(layerName) ? ("Layer@" + Integer.toHexString(layer.hashCode())) : layerName;

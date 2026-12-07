@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel;
 import java.util.*;
+import net.hasor.cobble.ObjectUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -14,6 +15,7 @@ import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.*;
 import net.hasor.neta.channel.routing.ProtoPartitionPolicy.ReceivePolicy;
+
 /**
  * Partition duplexer that splits one connection's message stream into multiple partition sub-pipelines by partition key.
  * <p>Unlike {@link ProtoRoutingDuplex}, which selects one branch for the entire connection, this
@@ -33,25 +35,30 @@ import net.hasor.neta.channel.routing.ProtoPartitionPolicy.ReceivePolicy;
  * @version : 2026-03-29
  */
 public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, OUT> {
-    private static final Logger                     logger          = Logger.getLogger(ProtoPartitionDuplex.class);
-    private static final String                     STAGE_QUEUE_KEY = ProtoPartitionDuplex.class.getName();
-    private final ProtoPartitionSelector            selector;
-    private final Map<PartitionKey, PartitionState> partitions;
-    private final ProtoPartitionControl             partitionControl;
-    private final String                            recoveryOwnerId;
-    private ProtoInitializer                        partitionInitializer;
-    private ProtoInitializer                        defaultInitializer;
-    private ProtoPartitionPolicy                    partitionPolicy;
-    private PartitionKey                            pendingPartitionKey;
-    private boolean                                 pendingPartition;
-    private PartitionKey                            pendingSndPartitionKey;
-    private boolean                                 pendingSndPartition;
-    private boolean                                 closeAllRequested;
-    private int                                     partitionRcvSize;
-    private int                                     partitionSndSize;
-    private String                                  parentPrevStackName;
-    private String                                  parentNextStackName;
-    private boolean                                 creationLock;
+    private boolean inputClosing;
+
+    private static final Logger                            logger          = Logger.getLogger(ProtoPartitionDuplex.class);
+    private static final String                            STAGE_QUEUE_KEY = ProtoPartitionDuplex.class.getName();
+    private final        ProtoPartitionSelector            selector;
+    private final        Map<PartitionKey, PartitionState> partitions;
+    private final        ProtoPartitionControl             partitionControl;
+    private final        String                            recoveryOwnerId;
+    private              ProtoInitializer                  partitionInitializer;
+    private              ProtoInitializer                  defaultInitializer;
+    private              ProtoPartitionPolicy              partitionPolicy;
+    private              PartitionKey                      pendingPartitionKey;
+    private              boolean                           pendingPartition;
+    private              boolean                           pendingReceiveRecovery;
+    private              PartitionKey                      pendingSndPartitionKey;
+    private              boolean                           pendingSndPartition;
+    private              boolean                           closeAllRequested;
+    private              int                               partitionRcvSize;
+    private              int                               partitionSndSize;
+    private              ProtoStackChain                   parentChainRoot;
+    private              String                            parentStackName;
+    private              String                            parentPrevStackName;
+    private              String                            parentNextStackName;
+    private              boolean                           creationLock;
 
     public ProtoPartitionDuplex(ProtoPartitionSelector selector) {
         String ownerSuffix = Integer.toHexString(System.identityHashCode(this));
@@ -115,6 +122,21 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             public int partitionSize() {
                 return partitions.size();
             }
+
+            @Override
+            public boolean fireEvent(PartitionKey key, SoEvent event, boolean isRcv) throws Throwable {
+                Objects.requireNonNull(event, "event is null.");
+                PartitionState state = partitions.get(key);
+                if (state == null) {
+                    return false;
+                }
+
+                try {
+                    return state.onEvent(event, isRcv);
+                } finally {
+                    commitRequestedClosures();
+                }
+            }
         };
     }
 
@@ -132,7 +154,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
     }
 
     private boolean handlePolicy(ReceivePolicy policy) {
-        if (policy == null || policy == ReceivePolicy.Accept) {
+        if (policy == null || policy == ReceivePolicy.Accept || policy == ReceivePolicy.AcceptAndClose) {
             return true;
         } else if (policy == ReceivePolicy.Drop) {
             return false;
@@ -145,19 +167,26 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
 
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
-        if (!(context instanceof ProtoContextService)) {
+        if (!(context instanceof ProtoContextService parentCtx)) {
             throw new IllegalStateException("ProtoPartitionDuplex requires ProtoContextService.");
         }
 
-        ProtoContextService parentCtx = (ProtoContextService) context;
         this.partitionRcvSize = rcvSize;
         this.partitionSndSize = sndSize;
+        this.parentChainRoot = parentCtx.getChainRoot();
+        this.parentStackName = name;
         this.parentPrevStackName = parentCtx.getChainRoot().findPreviousStack(name);
         this.parentNextStackName = parentCtx.getChainRoot().findNextStack(name);
     }
 
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
+        if (isRcv && event.getData() instanceof SoInputCloseEvent) {
+            ((SoInputCloseEvent) event.getData()).defer();
+            this.inputClosing = true;
+            return false;
+        }
+
         PartitionKey routeKey = this.selector.route(context, PartitionDataKind.Event, event);
         if (routeKey == null) {
             this.commitRequestedClosures();
@@ -191,8 +220,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         }
     }
 
-    @Override
-    public ProtoStatus onMessage(ProtoContext context, boolean isRcv,//
+    private ProtoStatus processMessage(ProtoContext context, boolean isRcv,//
             ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<IN> rcvDown,      //
             ProtoRcvQueue<OUT> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
 
@@ -205,6 +233,12 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         if (!this.flushPendingOutput(rcvDown)) {
             return ProtoStatus.Next;
         }
+
+        ProtoStatus recovery = this.recoverReceive((ProtoContextService) context, rcvDown, sndDown);
+        if (recovery != null) {
+            return recovery;
+        }
+
         this.commitRequestedClosures();
 
         if (!rcvUp.hasMore()) {
@@ -238,6 +272,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                 if (!this.processDefaultMessage(context, rcvUp, rcvDown)) {
                     return ProtoStatus.Next;
                 }
+
                 continue;
             }
 
@@ -252,7 +287,12 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                 continue;
             }
 
-            ProtoRcvQueueView<IN> stagedMessages = this.collectBatchMessages(context, rcvUp, rcvDown.slotSize(), routeKey);
+            int capacity = Math.min(rcvDown.slotSize(), state.chainRoot.rcvUpSlotSize());
+            if (capacity <= 0) {
+                return ProtoStatus.Next;
+            }
+
+            ProtoRcvQueueView<IN> stagedMessages = this.collectBatchMessages(context, rcvUp, capacity, routeKey);
             if (stagedMessages == null) {
                 continue;
             }
@@ -263,6 +303,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                 this.pendingPartition = true;
                 return ProtoStatus.Next;
             }
+
             this.commitRequestedClosures();
         }
 
@@ -270,13 +311,106 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         return ProtoStatus.Next;
     }
 
+    private ProtoStatus recoverReceive(ProtoContextService context, ProtoSndQueue<IN> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
+        if (!this.pendingReceiveRecovery && !context.hasRecovery(true, this.recoveryOwnerId)) {
+            return null;
+        }
+
+        boolean pending = false;
+        for (Map.Entry<PartitionKey, PartitionState> entry : this.partitions.entrySet()) {
+            PartitionState state = entry.getValue();
+            state.receiveRecovery |= context.hasRecovery(true, this.recoveryOwnerId, entry.getKey().getKey());
+            pending |= state.receiveRecovery;
+        }
+
+        this.pendingReceiveRecovery = pending;
+        if (!pending) {
+            return null;
+        }
+
+        // Callbacks may close partitions; unvisited recovery flags survive blocked output.
+        for (PartitionState state : new ArrayList<>(this.partitions.values())) {
+            if (!state.receiveRecovery) {
+                continue;
+            }
+            if (!state.flushTo(rcvDown) || !state.flushSndTo(sndDown)) {
+                return ProtoStatus.Next;
+            }
+
+            state.receiveRecovery = false;
+            ProtoStatus status = state.process(null);
+            if (status == ProtoStatus.Abort) {
+                return status;
+            }
+            if (!state.flushTo(rcvDown) || !state.flushSndTo(sndDown)) {
+                state.receiveRecovery = true;
+                return ProtoStatus.Next;
+            }
+        }
+
+        this.pendingReceiveRecovery = false;
+        return null;
+    }
+
+    @Override
+    public ProtoStatus onMessage(ProtoContext context, boolean isRcv,//
+            ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<IN> rcvDown,      //
+            ProtoRcvQueue<OUT> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
+        if (!(isRcv && this.inputClosing)) {
+            return this.processMessage(context, isRcv, rcvUp, rcvDown, sndUp, sndDown);
+        }
+
+        ProtoStatus status = this.processMessage(context, true, rcvUp, rcvDown, sndUp, sndDown);
+        if (status == ProtoStatus.Abort || status == ProtoStatus.Retry) {
+            return status;
+        }
+        if (rcvUp.hasMore() || this.pendingPartition) {
+            return ProtoStatus.Next;
+        }
+
+        // Finish each child pipeline before publishing the parent input-close event.
+        for (PartitionState state : new ArrayList<>(this.partitions.values())) {
+            if (!state.flushTo(rcvDown) || !state.flushSndTo(sndDown)) {
+                return ProtoStatus.Next;
+            }
+
+            ChainResult result = state.processInputClosed();
+            boolean drained = state.flushTo(rcvDown) & state.flushSndTo(sndDown);
+            if (result.getError() != null) {
+                throw result.getError();
+            }
+            if (result.getStatus() == ProtoStatus.Abort) {
+                return ProtoStatus.Abort;
+            }
+            if (!drained || !state.chainRoot.isInputComplete()) {
+                return ProtoStatus.Next;
+            }
+        }
+
+        context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+        return ProtoStatus.Next;
+    }
+
     private void processSendMessages(ProtoContext context, ProtoRcvQueue<OUT> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
-        if (!sndUp.hasMore() || sndDown.slotSize() <= 0) {
+        if (sndDown.slotSize() <= 0) {
             return;
         }
 
         if (!this.flushPendingSndOutput(sndDown)) {
             return;
+        }
+
+        if (((ProtoContextService) context).isClosingOutput()) {
+            for (PartitionState state : new ArrayList<>(this.partitions.values())) {
+                if (!state.flushSndTo(sndDown) || !sndDown.hasSlot()) {
+                    return;
+                }
+
+                state.processSend(null);
+                if (!state.flushSndTo(sndDown)) {
+                    return;
+                }
+            }
         }
 
         while (sndUp.hasMore() && sndDown.slotSize() > 0) {
@@ -310,6 +444,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                     this.pendingSndPartitionKey = routeKey;
                     return;
                 }
+
                 continue;
             }
 
@@ -332,6 +467,33 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                 return;
             }
         }
+    }
+
+    boolean hasActiveCallbacks() {
+        for (PartitionState state : this.partitions.values()) {
+            if (state.activeCalls != 0 || state.chainRoot.hasActiveCallbacks(state.context)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean hasQueuedReceive() {
+        for (PartitionState state : this.partitions.values()) {
+            if (state.chainRoot.hasQueuedReceive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean hasQueuedSend() {
+        for (PartitionState state : this.partitions.values()) {
+            if (!state.pendingSnd.isEmpty() || state.chainRoot.hasQueuedSend()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean flushPendingSndOutput(ProtoSndQueue<OUT> sndDown) {
@@ -371,6 +533,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             sourceQueue.drainToQueue(stagingKey, 1);
             acceptedCount++;
         }
+
         return acceptedCount <= 0 ? null : sourceQueue.queueView(stagingKey);
     }
 
@@ -379,31 +542,26 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         this.forceCloseAllPartitionStates();
     }
 
-    //
-
-    private PartitionState createPartitionState(PartitionKey routeKey, ProtoContext parentContext, ProtoInitializer initializer) throws Throwable {
-        if (!(parentContext instanceof ProtoContextService)) {
+    private ProtoContextService configurePartition(PartitionKey routeKey, ProtoContext parentContext, ProtoInitializer initializer) throws Throwable {
+        if (!(parentContext instanceof ProtoContextService parent)) {
             throw new IllegalStateException("ProtoPartitionDuplex requires ProtoContextService.");
         }
-        if (initializer == null) {
-            throw new IllegalStateException("ProtoPartitionDuplex initializer is null.");
-        }
 
-        ProtoContextService branchCtx = new ProtoContextService(//
-                (ProtoContextService) parentContext,            //
-                this.partitionRcvSize, this.partitionSndSize,   //
-                this.parentPrevStackName, this.parentNextStackName);
-        ProtoStackChain chainRoot = branchCtx.getChainRoot();
+        ProtoContextService branch = new ProtoContextService(parent, this.partitionRcvSize, this.partitionSndSize, this.parentPrevStackName, this.parentNextStackName);
         if (routeKey != null) {
-            branchCtx.context(PartitionKey.class, routeKey);
-            branchCtx.setupRecovery(this.recoveryOwnerId, routeKey.getKey());
+            branch.context(PartitionKey.class, routeKey);
+            branch.setupRecovery(this.recoveryOwnerId, routeKey.getKey());
         }
 
-        initializer.config(branchCtx);
-        chainRoot.onInit(branchCtx);
-        chainRoot.onActive(branchCtx);
+        initializer.config(branch);
+        return branch;
+    }
 
-        return new PartitionState(branchCtx, chainRoot);
+    private PartitionState startPartition(ProtoContextService branch) throws Throwable {
+        ProtoStackChain chain = branch.getChainRoot();
+        chain.onInit(branch);
+        chain.onActive(branch);
+        return new PartitionState(branch);
     }
 
     private boolean flushPendingOutput(ProtoSndQueue<IN> rcvDown) {
@@ -434,7 +592,12 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             return this.passThroughMessages(context, rcvUp, rcvDown, defaultKey);
         }
 
-        ProtoRcvQueueView<IN> stagedMessages = this.collectBatchMessages(context, rcvUp, rcvDown.slotSize(), defaultKey);
+        int capacity = Math.min(rcvDown.slotSize(), state.chainRoot.rcvUpSlotSize());
+        if (capacity <= 0) {
+            return false;
+        }
+
+        ProtoRcvQueueView<IN> stagedMessages = this.collectBatchMessages(context, rcvUp, capacity, defaultKey);
         if (stagedMessages == null) {
             return true;
         }
@@ -475,6 +638,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
 
         List<IN> unmatchedMessages = stagedMessages.takeMessage(-1);
         PartitionUnmatchedEvent unmatchedEvent = new PartitionUnmatchedEvent(key, unmatchedMessages);
+
         try {
             context.fireEvent(PartitionUnmatchedEvent.class, unmatchedEvent);
         } finally {
@@ -499,14 +663,19 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             return null;
         }
 
+        ReceivePolicy policy = ReceivePolicy.Accept;
         if (!this.isDefaultPartitionKey(key)) {
-            ReceivePolicy policy = this.partitionPolicy.newPartition(context, this.partitionControl, key, kind, trigger);
+            policy = this.partitionPolicy.newPartition(context, this.partitionControl, key, kind, trigger);
             if (!this.handlePolicy(policy)) {
                 return null;
             }
         }
 
-        state = this.createPartitionState(key, context, initializer);
+        ProtoContextService branch = this.configurePartition(key, context, initializer);
+        state = this.startPartition(branch);
+        if (policy == ReceivePolicy.AcceptAndClose) {
+            state.requestClose();
+        }
         this.partitions.put(key, state);
         return state;
     }
@@ -517,20 +686,24 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         if (state != null) {
             return state;
         }
-        if (this.defaultInitializer == null) {
+
+        ProtoInitializer initializer = this.defaultInitializer;
+        if (initializer == null) {
             return null;
         }
+
         if (this.creationLock) {
             logger.warn("[PARTITION] channel=" + context.getChannel().getChannelId() + " skip creating new partition <default> while partition creation is lock.");
             return null;
         }
 
-        state = this.createDefaultPartitionState(defaultKey, context, this.defaultInitializer);
-        if (state == null) {
+        ProtoContextService branch = this.configurePartition(defaultKey, context, initializer);
+        if (branch.getChainRoot().isEmpty()) {
             logger.warn("[PARTITION] channel=" + context.getChannel().getChannelId() + " default partition initializer an empty " + kind + " will pass through.");
             return null;
         }
 
+        state = this.startPartition(branch);
         this.partitions.put(defaultKey, state);
         return state;
     }
@@ -560,7 +733,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             }
 
             PartitionKey itemKey = this.selector.route(context, PartitionDataKind.Message, item);
-            if (!Objects.equals(expectedKey, itemKey)) {
+            if (!ObjectUtils.equals(expectedKey, itemKey)) {
                 break;
             }
 
@@ -572,15 +745,17 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
     }
 
     private boolean isDefaultPartitionKey(PartitionKey key) {
-        return Objects.equals(PartitionKey.defaultKey(), key);
+        return ObjectUtils.equals(PartitionKey.defaultKey(), key);
     }
 
     private boolean shouldDropForLockedPartition(PartitionKey key) {
-        return this.creationLock && key != null && !this.isDefaultPartitionKey(key) && !this.partitions.containsKey(key) && this.partitionInitializer != null;
+        boolean creatingNamedPartition = this.creationLock && key != null && !this.isDefaultPartitionKey(key);
+        return creatingNamedPartition && !this.partitions.containsKey(key) && this.partitionInitializer != null;
     }
 
     private boolean shouldDropForLockedDefaultPartition(PartitionKey key) {
-        return this.creationLock && this.isDefaultPartitionKey(key) && !this.partitions.containsKey(key) && this.defaultInitializer != null;
+        boolean checkDefaultPartition = this.creationLock && this.isDefaultPartitionKey(key);
+        return checkDefaultPartition && !this.partitions.containsKey(key) && this.defaultInitializer != null;
     }
 
     private boolean requestClosePartitionState(PartitionKey key) {
@@ -605,11 +780,12 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         if (removed == null) {
             return false;
         }
-        if (Objects.equals(key, this.pendingPartitionKey)) {
+
+        if (ObjectUtils.equals(key, this.pendingPartitionKey)) {
             this.pendingPartitionKey = null;
             this.pendingPartition = false;
         }
-        if (Objects.equals(key, this.pendingSndPartitionKey)) {
+        if (ObjectUtils.equals(key, this.pendingSndPartitionKey)) {
             this.pendingSndPartitionKey = null;
             this.pendingSndPartition = false;
         }
@@ -622,9 +798,11 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         for (PartitionState state : new ArrayList<>(this.partitions.values())) {
             state.close();
         }
+
         this.partitions.clear();
         this.pendingPartitionKey = null;
         this.pendingPartition = false;
+        this.pendingReceiveRecovery = false;
         this.pendingSndPartitionKey = null;
         this.pendingSndPartition = false;
         this.closeAllRequested = false;
@@ -639,6 +817,9 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         List<PartitionKey> readyToClose = new ArrayList<>();
         for (Map.Entry<PartitionKey, PartitionState> entry : this.partitions.entrySet()) {
             if (entry.getValue().canCommitClose()) {
+                if (readyToClose.isEmpty() && this.parentChainRoot.hasQueuedReceiveBefore(this.parentStackName)) {
+                    return;
+                }
                 readyToClose.add(entry.getKey());
             }
         }
@@ -671,29 +852,33 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         private final ProtoContextService context;
         private final ProtoStackChain     chainRoot;
         private final Deque<Object>       pendingSnd;
-        private boolean                   closeRequested;
+        private       boolean             closeRequested;
+        private       boolean             receiveRecovery;
+        private       int                 activeCalls;
 
-        private PartitionState(ProtoContextService context, ProtoStackChain chainRoot) {
+        private PartitionState(ProtoContextService context) {
             this.context = context;
-            this.chainRoot = chainRoot;
+            this.chainRoot = context.getChainRoot();
             this.pendingSnd = new ArrayDeque<>();
         }
 
         private ProtoStatus process(ProtoRcvQueueView<?> messages) throws Throwable {
-            if (messages == null || !messages.hasMore()) {
+            List<?> batchMessages = messages == null ? null : messages.takeMessage(-1);
+            if (batchMessages != null && batchMessages.isEmpty()) {
                 return ProtoStatus.Next;
             }
 
-            List<?> batchMessages = messages.takeMessage(-1);
-            if (batchMessages.isEmpty()) {
-                return ProtoStatus.Next;
-            }
+            this.activeCalls++;
+            try {
+                ChainResult cr = this.chainRoot.onRcv(this.context, null, batchMessages == null ? null : batchMessages.toArray(), null);
+                this.addPendingSnd(cr.takeData());
+                if (cr.getError() != null) {
+                    throw cr.getError();
+                }
 
-            ChainResult cr = this.chainRoot.onRcv(this.context, null, batchMessages.toArray(), null);
-            if (cr.error != null) {
-                throw cr.error;
-            } else {
-                return cr.status;
+                return cr.getStatus();
+            } finally {
+                this.activeCalls--;
             }
         }
 
@@ -703,17 +888,19 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             if (pendingSize <= 0) {
                 return true;
             }
+
             int flushCount = Math.min(pendingSize, finalOutput.slotSize());
             if (flushCount <= 0) {
                 return false;
             }
 
+            boolean wasFull = branchTailRcvDown.wasFull();
             Object[] flushArray = branchTailRcvDown.takeMessageToArray(flushCount);
             if (!finalOutput.offerMessage((List<IN>) Arrays.asList(flushArray))) {
                 throw new IllegalStateException("ProtoPartitionDuplex failed to flush partition output.");
             }
 
-            if (branchTailRcvDown.wasFull()) {
+            if (wasFull) {
                 this.chainRoot.fireRcvRecover();
             }
 
@@ -721,18 +908,29 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         }
 
         private ProtoStatus processSend(Object message) throws Throwable {
-            if (message == null) {
-                return ProtoStatus.Next;
-            }
+            this.activeCalls++;
+            try {
+                ChainResult cr = this.chainRoot.onSnd(this.context, null, message == null ? null : new Object[] { message }, null);
+                this.addPendingSnd(cr.takeData());
+                if (cr.getError() != null) {
+                    throw cr.getError();
+                }
 
-            ChainResult cr = this.chainRoot.onSnd(this.context, null, new Object[] { message }, null);
-            if (cr.data != null) {
-                this.addPendingSnd(cr.data);
+                return cr.getStatus();
+            } finally {
+                this.activeCalls--;
             }
-            if (cr.error != null) {
-                throw cr.error;
+        }
+
+        private ChainResult processInputClosed() throws Throwable {
+            this.activeCalls++;
+            try {
+                ChainResult result = this.chainRoot.endInput(this.context);
+                this.addPendingSnd(result.takeData());
+                return result;
+            } finally {
+                this.activeCalls--;
             }
-            return cr.status;
         }
 
         private void addPendingSnd(Object[] data) {
@@ -756,14 +954,20 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                     throw new IllegalStateException("ProtoPartitionDuplex failed to flush partition send output.");
                 }
             }
+
             return this.pendingSnd.isEmpty();
         }
 
         private boolean onEvent(SoEvent event, boolean isRcv) throws Throwable {
-            if (isRcv) {
-                return this.chainRoot.onRcvEvent(this.context, null, event);
-            } else {
-                return this.chainRoot.onSndEvent(this.context, null, event);
+            this.activeCalls++;
+            try {
+                if (isRcv) {
+                    return this.chainRoot.onRcvEvent(this.context, null, event);
+                } else {
+                    return this.chainRoot.onSndEvent(this.context, null, event);
+                }
+            } finally {
+                this.activeCalls--;
             }
         }
 
@@ -775,39 +979,20 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             return this.closeRequested;
         }
 
-        private boolean hasPendingOutput() {
-            return this.chainRoot.getTailRcvDown().queueSize() > 0 || !this.pendingSnd.isEmpty();
-        }
-
         private boolean canCommitClose() {
-            return this.closeRequested && !this.hasPendingOutput();
+            // A close was requested and the partition is idle.
+            return this.closeRequested && this.activeCalls == 0 && this.pendingSnd.isEmpty() &&
+                    // Wait for callbacks and both pipeline directions to drain.
+                    !this.chainRoot.hasActiveCallbacks(this.context) && !this.chainRoot.hasQueuedReceive() && !this.chainRoot.hasQueuedSend();
         }
 
         private void close() {
+            this.receiveRecovery = false;
             this.chainRoot.onClose(this.context);
+            while (!this.pendingSnd.isEmpty()) {
+                SoUtils.release(this.pendingSnd.removeFirst());
+            }
         }
     }
 
-    private PartitionState createDefaultPartitionState(PartitionKey routeKey, ProtoContext parentContext, ProtoInitializer initializer) throws Throwable {
-        if (!(parentContext instanceof ProtoContextService)) {
-            throw new IllegalStateException("ProtoPartitionDuplex requires ProtoContextService.");
-        }
-        if (initializer == null) {
-            return null;
-        }
-
-        ProtoContextService branchCtx = new ProtoContextService((ProtoContextService) parentContext, this.partitionRcvSize, this.partitionSndSize, this.parentPrevStackName, this.parentNextStackName);
-        ProtoStackChain chainRoot = branchCtx.getChainRoot();
-        branchCtx.context(PartitionKey.class, routeKey);
-        branchCtx.setupRecovery(this.recoveryOwnerId, routeKey.getKey());
-
-        initializer.config(branchCtx);
-        if (chainRoot.isEmpty()) {
-            return null;
-        }
-
-        chainRoot.onInit(branchCtx);
-        chainRoot.onActive(branchCtx);
-        return new PartitionState(branchCtx, chainRoot);
-    }
 }

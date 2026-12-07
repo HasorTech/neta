@@ -14,9 +14,9 @@ package net.hasor.neta.channel;
  * @version : 2023-09-24
  */
 public class NetMonitor {
-    private final long    createdTime = System.currentTimeMillis();
-    private long          rcvCounterBytes;
-    private long          sndCounterBytes;
+    private final    long createdTime = System.currentTimeMillis();
+    private          long rcvCounterBytes;
+    private          long sndCounterBytes;
     private volatile long lastSndTime;
     private volatile long lastRcvTime;
 

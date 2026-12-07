@@ -7,15 +7,16 @@
  */
 package net.hasor.neta.channel;
 /**
- * Network event fired in the <em>SND</em> direction, tail to head, just before a locally initiated
- * channel close is actually performed.
+ * The base event requests protocol farewell data before shutdownOutput() or graceful close().
+ * It travels in the <em>SND</em> direction, from tail to head. Subclasses report closure of one
+ * direction; handlers sending farewell data must distinguish this request from those notifications.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-05
  */
-public final class SoCloseEvent implements SoEventData {
+public class SoCloseEvent implements SoEventData {
     /** Singleton instance. */
     public static final SoCloseEvent INSTANCE = new SoCloseEvent();
 
-    private SoCloseEvent() {
+    protected SoCloseEvent() {
     }
 }

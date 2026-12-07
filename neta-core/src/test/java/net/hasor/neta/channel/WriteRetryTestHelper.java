@@ -6,14 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-import java.io.IOException;
-import java.net.SocketAddress;
 import net.hasor.cobble.concurrent.ThreadUtils;
-import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 
 /**
- * Test helper that creates SoContextService and NetChannel instances for retry logic unit tests.
+ * Creates a minimal SoContextService for channel lifecycle tests.
  * Must live in net.hasor.neta.channel to access package-private constructor of SoContextService.
  * @author 赵永春 (zyc@hasor.net)
  */
@@ -27,56 +24,5 @@ public class WriteRetryTestHelper {
         config.setIoThreads(1);
         config.setTaskThreads(1);
         return new SoContextService(config, null);
-    }
-
-    /**
-     * Create a minimal NetChannel whose {@code getConfig()} returns the given soConfig.
-     * The channel is NOT registered with the SoContextService, so exception notifications
-     * will be silently dropped (logged only) – which is acceptable for retry-logic tests.
-     */
-    public static NetChannel createNetChannel(SoConfig soConfig, SoContextService ctx) throws IOException {
-        AsyncChannel mockAsync = new AsyncChannel() {
-            @Override
-            public long getChannelId() {
-                return 0;
-            }
-
-            @Override
-            public SoConfig getSoConfig() {
-                return soConfig;
-            }
-
-            @Override
-            public SocketAddress getLocalAddress() {
-                return null;
-            }
-
-            @Override
-            public SocketAddress getRemoteAddress() {
-                return null;
-            }
-
-            @Override
-            public boolean isOpen() {
-                return true;
-            }
-
-            @Override
-            public void close() throws IOException {
-            }
-
-            @Override
-            public void write(NetChannel channel, SoSndContext wContext) {
-            }
-
-            @Override
-            public void connectTo(ProtoInitializer initializer, Future<NetChannel> future) throws Throwable {
-            }
-        };
-
-        // Use a no-op initializer; the protected constructor is accessible from this package.
-        return new NetChannel(1L, new NetMonitor(), null, ctx2 -> {
-        }, mockAsync, ctx) {
-        };
     }
 }

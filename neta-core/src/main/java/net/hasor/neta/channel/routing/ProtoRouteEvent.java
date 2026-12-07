@@ -7,7 +7,6 @@
  */
 package net.hasor.neta.channel.routing;
 import java.util.Objects;
-
 import net.hasor.neta.channel.ProtoRoutingDuplex;
 
 /**
@@ -17,10 +16,7 @@ import net.hasor.neta.channel.ProtoRoutingDuplex;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-08
  */
-public class ProtoRouteEvent {
-    private final String fromRoute;
-    private final String toRoute;
-
+public record ProtoRouteEvent(String fromRoute, String toRoute) {
     /**
      * Create a route-switch event.
      * @param fromRoute branch name before the switch; may be {@code null} when a branch is selected for the first time
@@ -32,12 +28,19 @@ public class ProtoRouteEvent {
     }
 
     /** Return the branch name before the switch. */
-    public String getFromRoute() {
+    @Override
+    public String fromRoute() {
         return fromRoute;
     }
 
     /** Return the branch name after the switch. */
-    public String getToRoute() {
+    @Override
+    public String toRoute() {
         return toRoute;
+    }
+
+    @Override
+    public String toString() {
+        return "ProtoRouteEvent[fromRoute=" + this.fromRoute + ", toRoute=" + this.toRoute + "]";
     }
 }

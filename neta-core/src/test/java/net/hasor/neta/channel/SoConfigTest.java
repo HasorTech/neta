@@ -6,11 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for {@link SoConfig} factory methods, getters and setters.
@@ -22,14 +21,14 @@ public class SoConfigTest {
     public void tcpFactory() {
         TcpSoConfig cfg = SoConfig.TCP();
         assert cfg != null;
-        assert "TCP".equals(cfg.getProtocol());
+        assert StringUtils.equals("TCP", cfg.getProtocol());
     }
 
     @Test
     public void udpFactory() {
         UdpSoConfig cfg = SoConfig.UDP();
         assert cfg != null;
-        assert "UDP".equals(cfg.getProtocol());
+        assert StringUtils.equals("UDP", cfg.getProtocol());
     }
 
     @Test

@@ -14,6 +14,7 @@ import net.hasor.cobble.function.Release;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ReferenceHolder;
+
 /**
  * Internal utility methods for the Neta channel layer.
  * @author 赵永春 (zyc@hasor.net)
@@ -73,17 +74,4 @@ public class SoUtils {
         s.println(body);
     }
 
-    static String generateName(ProtoHandler<?, ?> decoder, ProtoHandler<?, ?> encoder) {
-        String decName = Integer.toHexString(System.identityHashCode(decoder));
-        String encName = Integer.toHexString(System.identityHashCode(encoder));
-        return String.format("%s/%s", decName, encName);
-    }
-
-    static String generateName(ProtoDuplex<?, ?, ?, ?> duplexer) {
-        return Integer.toHexString(System.identityHashCode(duplexer));
-    }
-
-    static String generateName(ProtoHandler<?, ?> encoder) {
-        return Integer.toHexString(System.identityHashCode(encoder));
-    }
 }

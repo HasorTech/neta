@@ -9,10 +9,13 @@ package net.hasor.neta.channel;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
+import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 
 /**
  * Default {@link ProtoContext} implementation for one logical channel pipeline.
@@ -25,7 +28,8 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
  * @see ProtoStackChain
  */
 class ProtoContextService implements ProtoBuildContext {
-    private static final Object                                 REMOVED_CONTEXT = new Object();
+    private static final Object                                 REMOVED_CONTEXT     = new Object();
+    private static final ThreadLocal<PipelineCalls>             PIPELINE_CALL_CHAIN = new ThreadLocal<>();
     private final        SoChannel<?>                           channel;
     private final        SoContext                              soContext;
     private final        Map<Class<?>, AtomicReference<Object>> contextData;  // local to this ctx; upward lookup via context(Class<T>)
@@ -34,27 +38,29 @@ class ProtoContextService implements ProtoBuildContext {
     private final        ProtoContextService                    parentCtx;
     private final        String                                 parentPrevStackName; // node before Router in parent chain (SND direction); null if Router is head-most
     private final        String                                 parentNextStackName; // node after Router in parent chain (RCV direction); null if Router is tail-most
-    //
-    private final        Map<String, Object>                    flashMap;
-    private              Deque<ProtoStatus>                     statusStack;
-    private              ProtoStatus                            statusPrevious;
-    private              ProtoStatus                            freeStatus;
-    private volatile     ProtoStatus                            statusCurrent;
-    private final        ProtoRecoveryState                     recoveryState;
+
+    private final    Map<String, Object>    flashMap;
+    private          Deque<InvocationFrame> statusStack;
+    private          InvocationFrame        statusPrevious;
+    private          InvocationFrame        freeStatus;
+    private volatile InvocationFrame        statusCurrent;
+    private final    ProtoRecoveryState     recoveryState;
+    private          boolean                closingOutput;
 
     ProtoContextService(SoChannel<?> channel, SoContext soContext) {
         this.channel = channel;
         this.soContext = soContext;
         this.contextData = new ConcurrentHashMap<>();
+
         this.parentCtx = null;
         this.parentPrevStackName = null;
         this.parentNextStackName = null;
-        //
+
         this.flashMap = new HashMap<>();
-        this.statusCurrent = new ProtoStatus();
+        this.statusCurrent = new InvocationFrame();
         this.recoveryState = new ProtoRecoveryState();
-        //
-        this.chainRoot = new ProtoStackChain(channel.getConfig());
+
+        this.chainRoot = new ProtoStackChain(channel.getConfig(), channel);
         this.namedHandlerMap = new HashMap<>();
     }
 
@@ -63,20 +69,39 @@ class ProtoContextService implements ProtoBuildContext {
         this.channel = parent.channel;
         this.soContext = parent.soContext;
         this.contextData = new ConcurrentHashMap<>();  // independent per-ctx; upward lookup is automatic via context(Class<T>)
+
         this.parentCtx = parent;
         this.parentPrevStackName = parentPrevStackName; // pre-computed at branch creation time, never changes
         this.parentNextStackName = parentNextStackName; // pre-computed at branch creation time, never changes
-        //
+
         this.flashMap = parent.flashMap;
-        this.statusCurrent = new ProtoStatus();
+        this.statusCurrent = new InvocationFrame();
         this.recoveryState = new ProtoRecoveryState();
-        //
-        this.chainRoot = new ProtoStackChain(rcvSlotSize, sndSlotSize, true);
+
+        this.chainRoot = new ProtoStackChain(rcvSlotSize, sndSlotSize, false, channel);
         this.namedHandlerMap = new HashMap<>();
     }
 
     ProtoStackChain getChainRoot() {
         return this.chainRoot;
+    }
+
+    /** Allow the close callbacks and their nested branches to drain output under the channel lock. */
+    void runClosingOutput(Runnable action) {
+        boolean previous = this.closingOutput;
+        this.closingOutput = true;
+        try {
+            action.run();
+        } finally {
+            this.closingOutput = previous;
+        }
+    }
+
+    boolean isClosingOutput() {
+        if (this.parentCtx != null) {
+            return this.parentCtx.isClosingOutput();
+        }
+        return this.closingOutput && Thread.holdsLock(this.channel);
     }
 
     private ProtoContextService rootRecoveryContext() {
@@ -90,7 +115,11 @@ class ProtoContextService implements ProtoBuildContext {
     }
 
     void registerRecovery(boolean isRcv) {
-        this.rootRecoveryContext().recoveryState.registerRecovery(this.recoveryState, isRcv);
+        ProtoRecoveryState root = this.rootRecoveryContext().recoveryState;
+        // Each enclosing router must be revisited to reach a recovering nested branch.
+        for (ProtoContextService current = this; current != null; current = current.parentCtx) {
+            root.registerRecovery(current.recoveryState, isRcv);
+        }
     }
 
     int beginRecovery() {
@@ -101,18 +130,22 @@ class ProtoContextService implements ProtoBuildContext {
         this.rootRecoveryContext().recoveryState.endRecovery();
     }
 
-    boolean hasRecovery() {
-        return this.rootRecoveryContext().recoveryState.hasRecovery();
+    boolean canDrainRecovery() {
+        // Nested callbacks leave pending work for the outer pipeline pass.
+        return this.statusPrevious == null && this.rootRecoveryContext().recoveryState.hasRecovery();
     }
 
     boolean hasRecovery(boolean isRcv, String ownerId, String branchName) {
         return this.rootRecoveryContext().recoveryState.hasRecovery(isRcv, ownerId, branchName);
     }
 
+    boolean hasRecovery(boolean isRcv, String ownerId) {
+        return this.rootRecoveryContext().recoveryState.hasRecovery(isRcv, ownerId);
+    }
+
     String activeRecovery(boolean isRcv, String ownerId) {
         return this.rootRecoveryContext().recoveryState.activeRecovery(isRcv, ownerId);
     }
-    //
 
     /** Return the registered handler instance by name; return {@code null} if not found. */
     Object getHandler(String name) {
@@ -153,6 +186,7 @@ class ProtoContextService implements ProtoBuildContext {
         AtomicReference<Object> slot = this.contextData.get(attachment);
         Object stored = slot != null ? slot.get() : null;
         T val = stored != REMOVED_CONTEXT ? (T) stored : null;
+
         if (val == null && this.parentCtx != null) {
             return this.parentCtx.context(attachment);
         } else {
@@ -209,16 +243,62 @@ class ProtoContextService implements ProtoBuildContext {
         }
     }
 
+    /** Query callback execution; a null channel means any connection on the current thread. */
+    static boolean isInPipeline(NetChannel channel) {
+        PipelineCalls calls = PIPELINE_CALL_CHAIN.get();
+        if (calls == null || calls.current == null) {
+            return false;
+        }
+        return channel == null || channel.equals(calls.current) || calls.parents != null && calls.parents.contains(channel);
+    }
+
+    private void enterPipeline() {
+        if (this.channel instanceof NetChannel netChannel) {
+            PipelineCalls calls = PIPELINE_CALL_CHAIN.get();
+            if (calls == null) {
+                calls = new PipelineCalls();
+                PIPELINE_CALL_CHAIN.set(calls);
+            }
+            if (calls.current != null) {
+                if (calls.parents == null) {
+                    calls.parents = new ArrayDeque<>(4);
+                }
+                calls.parents.push(calls.current);
+            }
+            calls.current = netChannel;
+        }
+    }
+
+    private void exitPipeline() {
+        if (this.channel instanceof NetChannel netChannel) {
+            PipelineCalls calls = PIPELINE_CALL_CHAIN.get();
+            if (calls != null) {
+                if (calls.current == netChannel) {
+                    calls.current = calls.parents == null ? null : calls.parents.pollFirst();
+                } else if (calls.parents != null) {
+                    calls.parents.removeFirstOccurrence(netChannel);
+                }
+            }
+        }
+    }
+
+    // Ordinary receive and send calls only need the current channel.
+    private static final class PipelineCalls {
+        private NetChannel        current;
+        private Deque<NetChannel> parents;
+    }
+
     /** Enter a new reentrant pipeline frame. */
-    void pushStatus() {
-        ProtoStatus previous = this.statusCurrent;
-        ProtoStatus next = this.freeStatus;
+    private void pushStatus() {
+        InvocationFrame previous = this.statusCurrent;
+        InvocationFrame next = this.freeStatus;
         if (next == null) {
-            next = new ProtoStatus();
+            next = new InvocationFrame();
         } else {
             this.freeStatus = next.nextFree;
             next.nextFree = null;
         }
+
         if (this.statusPrevious == null) {
             this.statusPrevious = previous;
         } else {
@@ -230,13 +310,13 @@ class ProtoContextService implements ProtoBuildContext {
         this.statusCurrent = next;
     }
 
-    void popStatus() {
+    private void popStatus() {
         if (this.statusPrevious == null) {
             return;
         }
 
-        ProtoStatus popped = this.statusCurrent;
-        if (this.statusStack != null && !this.statusStack.isEmpty()) {
+        InvocationFrame popped = this.statusCurrent;
+        if (CollectionUtils.isNotEmpty(this.statusStack)) {
             this.statusCurrent = this.statusStack.pop();
         } else {
             this.statusCurrent = this.statusPrevious;
@@ -255,37 +335,53 @@ class ProtoContextService implements ProtoBuildContext {
         this.flashMap.clear();
     }
 
-    // --- Package-private fast internal flash accessors (bypass HashMap) ---
+    // Invocation state is entered and restored together with thread-local callback tracking.
 
     void beginRcv(Throwable error) {
         if (this.statusCurrent.inRcv || this.statusCurrent.inSnd) {
             this.pushStatus();
         }
+
         this.statusCurrent.inRcv = true;
         this.statusCurrent.rcvError = error;
-        if (this.channel instanceof NetChannel) {
-            NetChannel.enterPipeline((NetChannel) this.channel);
+        this.enterPipeline();
+    }
+
+    boolean beginRcvEvent() {
+        // Receive recovery must finish before another input pass.
+        boolean recovering = this.rootRecoveryContext().recoveryState.isRecoveringReceive();
+        boolean checkInput = false;
+        if (!recovering) {
+            // Draining output can reopen input. Other events must be outside an active receive.
+            checkInput = this.statusCurrent.drainingOutput || (!this.isRcv() && (this.isSnd() || !isInPipeline((NetChannel) this.channel) || (this.parentCtx != null && this.parentCtx.statusCurrent.recheckInputAfterEvent)));
         }
+
+        this.beginRcv(null);
+        this.statusCurrent.recheckInputAfterEvent = checkInput;
+        return checkInput;
+    }
+
+    boolean setDrainingOutput(boolean draining) {
+        boolean previous = this.statusCurrent.drainingOutput;
+        this.statusCurrent.drainingOutput = draining;
+        return previous;
     }
 
     void beginSnd(Throwable error) {
         if (this.statusCurrent.inRcv || this.statusCurrent.inSnd) {
             this.pushStatus();
         }
+
         this.statusCurrent.inSnd = true;
         this.statusCurrent.sndError = error;
-        if (this.channel instanceof NetChannel) {
-            NetChannel.enterPipeline((NetChannel) this.channel);
-        }
+        this.enterPipeline();
     }
 
     /** Paired with {@code beginRcv}/{@code beginSnd}: pop the current frame, or just clear it when already on the base frame. */
     void end() {
         this.statusCurrent.clear();
         this.popStatus();
-        if (this.channel instanceof NetChannel) {
-            NetChannel.exitPipeline((NetChannel) this.channel);
-        }
+        this.exitPipeline();
     }
 
     Throwable getRcvError() {
@@ -329,26 +425,50 @@ class ProtoContextService implements ProtoBuildContext {
      */
     private Future<?> sendOrFlushUpward(Object[] encoded) throws Throwable {
         NetChannel netChannel = (NetChannel) this.channel;
+        ChainResult result = null;
         if (this.parentPrevStackName != null) {
-            ChainResult cr = this.parentCtx.chainRoot.onSnd(this.parentCtx, this.parentPrevStackName, encoded, null);
-            encoded = cr.data;
+            result = this.parentCtx.chainRoot.onSnd(this.parentCtx, this.parentPrevStackName, encoded, null);
+            encoded = result.takeData();
+        } else {
+            // No parent encoder runs here to prepend bytes held by an outer recovery round.
+            Object[] pending = this.parentCtx.chainRoot.drainHeadSndDown();
+            if (pending.length > 0) {
+                Object[] ordered = new Object[pending.length + encoded.length];
+                System.arraycopy(pending, 0, ordered, 0, pending.length);
+                System.arraycopy(encoded, 0, ordered, pending.length, encoded.length);
+                encoded = ordered;
+            }
         }
 
+        Future<?> sent;
         if (this.parentCtx.parentCtx == null) {
-            return netChannel.sendEncoded(encoded);// parent is the main pipeline.
+            sent = netChannel.sendEncoded(encoded, true);// parent is the main pipeline.
         } else {
-            return this.parentCtx.sendOrFlushUpward(encoded);// parent is itself a branch (nested routing).
+            sent = this.parentCtx.sendOrFlushUpward(encoded);// parent is itself a branch (nested routing).
         }
+        return result == null ? sent : result.completeSend(sent);
     }
 
     /** {@inheritDoc} */
     @Override
     public Future<?> sendData(Object writeData) {
-        if (!(this.channel instanceof NetChannel)) {
+        if (!(this.channel instanceof NetChannel netChannel)) {
             throw new UnsupportedOperationException("only NetChannel support sendData.");
         }
 
-        NetChannel netChannel = (NetChannel) this.channel;
+        try {
+            synchronized (netChannel) {
+                return this.sendDataLocked(netChannel, writeData);
+            }
+        } finally {
+            netChannel.flushPendingIo();
+        }
+    }
+
+    private Future<?> sendDataLocked(NetChannel netChannel, Object writeData) {
+        if (netChannel.rejectsPipelineOutput(true)) {
+            return Futures.buildFailed(new SoCloseException("the channel is closed."));
+        }
         if (this.parentCtx != null) {
             // in sub pipline, need pop to up parent pipline.
             return this.sendWithinBranch(new Object[] { writeData });
@@ -373,12 +493,26 @@ class ProtoContextService implements ProtoBuildContext {
     /** {@inheritDoc} */
     @Override
     public Future<?> sendEncoded(Object[] encodedData) {
-        if (!(this.channel instanceof NetChannel)) {
+        if (!(this.channel instanceof NetChannel netChannel)) {
             throw new UnsupportedOperationException("only NetChannel support sendEncoded.");
         }
+
         Objects.requireNonNull(encodedData, "the encoded data is null.");
 
-        NetChannel netChannel = (NetChannel) this.channel;
+        try {
+            synchronized (netChannel) {
+                return this.sendEncodedLocked(netChannel, encodedData);
+            }
+        } finally {
+            netChannel.flushPendingIo();
+        }
+    }
+
+    private Future<?> sendEncodedLocked(NetChannel netChannel, Object[] encodedData) {
+        if (netChannel.rejectsPipelineOutput(true)) {
+            return netChannel.sendEncoded(encodedData);
+        }
+
         String current = this.statusCurrent.safeStackName();
         String previous = current != null ? this.chainRoot.findPreviousStack(current) : null;
 
@@ -386,7 +520,7 @@ class ProtoContextService implements ProtoBuildContext {
             if (previous != null) {
                 try {
                     ChainResult cr = this.chainRoot.onSnd(this, previous, encodedData, null);
-                    return this.sendOrFlushUpward(cr.data);
+                    return cr.completeSend(this.sendOrFlushUpward(cr.takeData()));
                 } catch (Throwable e) {
                     return Futures.buildFailed(e);
                 }
@@ -401,23 +535,35 @@ class ProtoContextService implements ProtoBuildContext {
         if (previous != null) {
             try {
                 ChainResult cr = this.chainRoot.onSnd(this, previous, encodedData, null);
-                return netChannel.sendEncoded(cr.data);
+                return cr.completeSend(netChannel.sendEncoded(cr.takeData(), true));
             } catch (Throwable e) {
                 return Futures.buildFailed(e);
             }
         }
 
-        return netChannel.sendEncoded(encodedData);
+        return netChannel.sendEncoded(encodedData, true);
     }
 
     /** {@inheritDoc} */
     @Override
     public Future<?> flush() {
-        if (!(this.channel instanceof NetChannel)) {
+        if (!(this.channel instanceof NetChannel netChannel)) {
             throw new UnsupportedOperationException("only NetChannel support flush.");
         }
 
-        NetChannel netChannel = (NetChannel) this.channel;
+        try {
+            synchronized (netChannel) {
+                return this.flushLocked(netChannel);
+            }
+        } finally {
+            netChannel.flushPendingIo();
+        }
+    }
+
+    private Future<?> flushLocked(NetChannel netChannel) {
+        if (netChannel.rejectsPipelineOutput(false)) {
+            return Futures.buildFailed(new SoCloseException("the channel is closed."));
+        }
         if (this.parentCtx != null) {
             // in sub pipline, need pop to up parent pipline.
             return this.sendWithinBranch(null);
@@ -432,12 +578,49 @@ class ProtoContextService implements ProtoBuildContext {
         }
     }
 
+    void inputCloseCompleted() {
+        synchronized (this.channel) {
+            if (this.channel.isClose() || this.chainRoot.isTerminated()) {
+                return;
+            }
+            this.registerRecovery(true);
+        }
+        this.drainRecoveryIfIdle();
+    }
+
+    void scheduleReceiveRecovery() {
+        ((SoContextService) this.soContext).submitSoTask(new SimpleTask(this::drainRecoveryIfIdle), null).onFailed(failure -> this.channel.closeNow());
+    }
+
+    void drainRecoveryIfIdle() {
+        ProtoContextService root = this.rootRecoveryContext();
+        NetChannel netChannel = (NetChannel) this.channel;
+
+        try {
+            synchronized (netChannel) {
+                boolean localPipelineIdle = !netChannel.isClose() && !this.isRcv() && !this.isSnd();
+                boolean canRecover = localPipelineIdle && !root.isRcv() && !root.isSnd() && root.canDrainRecovery();
+                if (canRecover) {
+                    netChannel.resumeRcv();
+                }
+            }
+        } catch (Throwable e) {
+            SoException failure = e instanceof SoException ? (SoException) e : new SoRcvException(e.getMessage(), e);
+            ((SoContextService) this.soContext).notifyRcvChannelException(netChannel.getChannelId(), false, failure);
+        } finally {
+            netChannel.flushPendingIo();
+        }
+    }
+
     private Future<?> sendWithinBranch(Object[] writeData) {
         try {
             ChainResult cr = this.chainRoot.onSnd(this, null, writeData, null);
-            return this.sendOrFlushUpward(cr.data);
+            return cr.completeSend(this.sendOrFlushUpward(cr.takeData()));
         } catch (Throwable e) {
             return Futures.buildFailed(e);
+        } finally {
+            // A branch may submit encoded output without running the root's recovery loop.
+            this.drainRecoveryIfIdle();
         }
     }
 
@@ -445,7 +628,7 @@ class ProtoContextService implements ProtoBuildContext {
         Objects.requireNonNull(current, "current stackName must not be null while continuing an active message frame.");
         try {
             ChainResult cr = this.chainRoot.onSnd(this, current, writeData, null);
-            return netChannel.sendEncoded(cr.data);
+            return cr.completeSend(netChannel.sendEncoded(cr.takeData(), true));
         } catch (Throwable e) {
             return Futures.buildFailed(e);
         }
@@ -476,12 +659,39 @@ class ProtoContextService implements ProtoBuildContext {
     }
 
     private <T> void fireEvent0(Class<T> eventType, T event, boolean rcvDirection) throws Throwable {
-        if (!(this.channel instanceof NetChannel)) {
+        if (!(this.channel instanceof NetChannel netChannel)) {
             throw new UnsupportedOperationException("only NetChannel support fireEvent.");
         }
 
+        try {
+            synchronized (netChannel) {
+                // Output can publish a change inside a receive frame. A receive replay must not restart itself.
+                boolean publishingOutput = this.isSnd() || this.statusCurrent.drainingOutput;
+                boolean checkInput = rcvDirection && (!this.isRcv() || publishingOutput) && !this.rootRecoveryContext().recoveryState.isRecoveringReceive();
+                this.fireEventLocked(eventType, event, rcvDirection);
+                boolean canRecheckInput = checkInput && !netChannel.isClose() && !this.chainRoot.isTerminated();
+                if (canRecheckInput && (publishingOutput || this.chainRoot.hasPendingReceive())) {
+                    this.registerRecovery(true);
+                }
+            }
+        } finally {
+            this.drainRecoveryIfIdle();
+            netChannel.flushPendingIo();
+        }
+    }
+
+    private <T> void fireEventLocked(Class<T> eventType, T event, boolean rcvDirection) throws Throwable {
         String current = this.statusCurrent.stackName;
         current = StringUtils.isBlank(current) ? null : current;
+
+        if (event instanceof SoInputCloseEvent && rcvDirection) {
+            if (!this.isRcv() || current == null) {
+                throw new IllegalStateException("Input completion requires an active receive callback");
+            }
+
+            this.chainRoot.finishInput(current);
+            return;
+        }
 
         if (this.parentCtx != null) {
             SoEvent soEvent = SoEventObject.of(this.channel, eventType, event);
@@ -489,13 +699,15 @@ class ProtoContextService implements ProtoBuildContext {
                     this.chainRoot.findNextStack(current) ://
                     this.chainRoot.findPreviousStack(current);
 
+            boolean propagate = true;
             if (found != null) {
                 if (rcvDirection) {
-                    this.chainRoot.onRcvEvent(this, found, soEvent);
+                    propagate = this.chainRoot.onRcvEvent(this, found, soEvent);
                 } else {
-                    this.chainRoot.onSndEvent(this, found, soEvent);
+                    propagate = this.chainRoot.onSndEvent(this, found, soEvent);
                 }
-            } else {
+            }
+            if (propagate) {
                 this.fireEventUpward(rcvDirection, soEvent);
             }
         } else {
@@ -504,21 +716,26 @@ class ProtoContextService implements ProtoBuildContext {
         }
     }
 
+    static boolean receiveProgress(SoEvent event) {
+        return event.getData() instanceof SslHandshakeEvent handshake && handshake.phase() == SslHandshakePhaseEnum.COMPLETE;
+    }
+
     private void fireEventUpward(boolean isRcv, SoEvent soEvent) throws Throwable {
+        boolean propagate = true;
         if (isRcv) {
             // Cross from end of current branch into parent pipeline after the Router
             if (this.parentNextStackName != null) {
-                this.parentCtx.chainRoot.onRcvEvent(this.parentCtx, this.parentNextStackName, soEvent);
+                propagate = this.parentCtx.chainRoot.onRcvEvent(this.parentCtx, this.parentNextStackName, soEvent);
             }
         } else {
             // Cross from start of current branch into parent pipeline before the Router
             if (this.parentPrevStackName != null) {
-                this.parentCtx.chainRoot.onSndEvent(this.parentCtx, this.parentPrevStackName, soEvent);
+                propagate = this.parentCtx.chainRoot.onSndEvent(this.parentCtx, this.parentPrevStackName, soEvent);
             }
         }
 
         // If the parent is itself a nested branch, continue crossing upward.
-        if (this.parentCtx.parentCtx != null) {
+        if (propagate && this.parentCtx.parentCtx != null) {
             this.parentCtx.fireEventUpward(isRcv, soEvent);
         }
     }
@@ -546,7 +763,7 @@ class ProtoContextService implements ProtoBuildContext {
     public void addFirst(ProtoHandler<?, ?> decoder, ProtoHandler<?, ?> encoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
         Objects.requireNonNull(encoder, "encoder is null.");
-        this.addFirst(SoUtils.generateName(decoder, encoder), new ProtoDuplexHandlerWrap<>(decoder, encoder));
+        this.addFirst(handlerName(decoder, encoder), new ProtoDuplexHandlerWrap<>(decoder, encoder));
     }
 
     /** {@inheritDoc} */
@@ -561,7 +778,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addFirst(ProtoDuplex<?, ?, ?, ?> duplexer) {
         Objects.requireNonNull(duplexer, "duplexer is null.");
-        this.addFirst(SoUtils.generateName(duplexer), duplexer);
+        this.addFirst(handlerName(duplexer), duplexer);
     }
 
     /** {@inheritDoc} */
@@ -581,7 +798,7 @@ class ProtoContextService implements ProtoBuildContext {
             throw new UnsupportedOperationException("the duplexer name '" + name + "' already exists.");
         }
 
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.insertProtoStack(invocation);
         this.namedHandlerMap.put(name, duplexer);
     }
@@ -591,7 +808,7 @@ class ProtoContextService implements ProtoBuildContext {
     public void addLast(ProtoHandler<?, ?> decoder, ProtoHandler<?, ?> encoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
         Objects.requireNonNull(encoder, "encoder is null.");
-        this.addLast(SoUtils.generateName(decoder, encoder), new ProtoDuplexHandlerWrap<>(decoder, encoder));
+        this.addLast(handlerName(decoder, encoder), new ProtoDuplexHandlerWrap<>(decoder, encoder));
     }
 
     /** {@inheritDoc} */
@@ -606,7 +823,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addLast(ProtoDuplex<?, ?, ?, ?> duplexer) {
         Objects.requireNonNull(duplexer, "duplexer is null.");
-        this.addLast(SoUtils.generateName(duplexer), duplexer);
+        this.addLast(handlerName(duplexer), duplexer);
     }
 
     /** {@inheritDoc} */
@@ -626,7 +843,7 @@ class ProtoContextService implements ProtoBuildContext {
             throw new UnsupportedOperationException("the duplexer name '" + name + "' already exists.");
         }
 
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.appendProtoStack(invocation);
         this.namedHandlerMap.put(name, duplexer);
     }
@@ -651,7 +868,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addFirstEncoder(ProtoHandler<?, ?> encoder) {
         Objects.requireNonNull(encoder, "encoder is null.");
-        this.addFirstEncoder(SoUtils.generateName(encoder), encoder);
+        this.addFirstEncoder(handlerName(encoder), encoder);
     }
 
     /** {@inheritDoc} */
@@ -672,7 +889,7 @@ class ProtoContextService implements ProtoBuildContext {
         }
 
         ProtoEncoderDuplexWrap<Object, ?, ?> duplexer = new ProtoEncoderDuplexWrap<>(encoder);
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.insertProtoStack(invocation);
         this.namedHandlerMap.put(name, encoder);
     }
@@ -681,7 +898,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addLastEncoder(ProtoHandler<?, ?> encoder) {
         Objects.requireNonNull(encoder, "encoder is null.");
-        this.addLastEncoder(SoUtils.generateName(encoder), encoder);
+        this.addLastEncoder(handlerName(encoder), encoder);
     }
 
     /** {@inheritDoc} */
@@ -702,7 +919,7 @@ class ProtoContextService implements ProtoBuildContext {
         }
 
         ProtoEncoderDuplexWrap<Object, ?, ?> duplexer = new ProtoEncoderDuplexWrap<>(encoder);
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.appendProtoStack(invocation);
         this.namedHandlerMap.put(name, encoder);
     }
@@ -711,7 +928,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addFirstDecoder(ProtoHandler<?, ?> decoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
-        this.addFirstDecoder(SoUtils.generateName(decoder), decoder);
+        this.addFirstDecoder(handlerName(decoder), decoder);
     }
 
     /** {@inheritDoc} */
@@ -732,7 +949,7 @@ class ProtoContextService implements ProtoBuildContext {
         }
 
         ProtoDecoderDuplexWrap<?, ?, Object> duplexer = new ProtoDecoderDuplexWrap<>(decoder);
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.insertProtoStack(invocation);
         this.namedHandlerMap.put(name, decoder);
     }
@@ -741,7 +958,7 @@ class ProtoContextService implements ProtoBuildContext {
     @Override
     public void addLastDecoder(ProtoHandler<?, ?> decoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
-        this.addLastDecoder(SoUtils.generateName(decoder), decoder);
+        this.addLastDecoder(handlerName(decoder), decoder);
     }
 
     /** {@inheritDoc} */
@@ -762,28 +979,40 @@ class ProtoContextService implements ProtoBuildContext {
         }
 
         ProtoDecoderDuplexWrap<?, ?, Object> duplexer = new ProtoDecoderDuplexWrap<>(decoder);
-        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf.getRcvSlotSize(), protoConf.getSndSlotSize(), duplexer, this.chainRoot);
+        ProtoInvocation<?, ?, ?, ?> invocation = new ProtoInvocation<>(name, protoConf, duplexer, this.chainRoot);
         this.chainRoot.appendProtoStack(invocation);
         this.namedHandlerMap.put(name, decoder);
     }
 
-    private static final class ProtoStatus {
-        boolean     inRcv     = false;
-        boolean     inSnd     = false;
-        String      stackName = null;
-        Throwable   rcvError  = null;
-        Throwable   sndError  = null;
-        ProtoStatus nextFree  = null;
+    private static String handlerName(Object handler) {
+        return Integer.toHexString(System.identityHashCode(handler));
+    }
 
-        void clear() {
+    private static String handlerName(ProtoHandler<?, ?> decoder, ProtoHandler<?, ?> encoder) {
+        return handlerName(decoder) + "/" + handlerName(encoder);
+    }
+
+    private static final class InvocationFrame {
+        private boolean         inRcv;
+        private boolean         inSnd;
+        private boolean         drainingOutput;
+        private boolean         recheckInputAfterEvent;
+        private String          stackName;
+        private Throwable       rcvError;
+        private Throwable       sndError;
+        private InvocationFrame nextFree;
+
+        private void clear() {
             this.inRcv = false;
             this.inSnd = false;
+            this.drainingOutput = false;
+            this.recheckInputAfterEvent = false;
             this.stackName = null;
             this.rcvError = null;
             this.sndError = null;
         }
 
-        String safeStackName() {
+        private String safeStackName() {
             return StringUtils.isBlank(this.stackName) ? null : this.stackName;
         }
     }

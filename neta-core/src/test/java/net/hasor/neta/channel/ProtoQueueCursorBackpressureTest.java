@@ -8,8 +8,8 @@
 package net.hasor.neta.channel;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.function.Release;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ProtoQueueCursorBackpressureTest {
     @Test
@@ -30,7 +30,8 @@ public class ProtoQueueCursorBackpressureTest {
             observed[2] = queue.slotSize();
         }));
         queue.skipMessage(1);
-        assertArrayEquals(new int[] { 0, 1, 0 }, observed);
+
+        assertArrayEquals(new int[] { 0, 0, 0 }, observed);
         assertEquals(1, released.get());
         assertEquals(1, recovered.get());
         assertTrue(accepted[0]);
@@ -57,6 +58,7 @@ public class ProtoQueueCursorBackpressureTest {
         queue.skipMessage(65);
         assertEquals(1025, recovered.get());
         queue.skipMessage(64);
+
         assertEquals(1025, recovered.get());
         assertEquals(129, queue.slotSize());
     }

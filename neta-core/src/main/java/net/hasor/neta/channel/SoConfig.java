@@ -9,6 +9,7 @@ package net.hasor.neta.channel;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
+
 /**
  * Per-channel socket option configuration, including protocol type, buffer sizes, slot counts,
  * suspend flag, and timeout settings.
@@ -19,11 +20,11 @@ import net.hasor.neta.channel.transport.udp.UdpSoConfig;
  */
 public class SoConfig {
     // Listener settings.
-    private final String protocol;
+    private final String  protocol;
     // Queue slot settings.
-    private int     rcvSlotSize = -1;
-    private int     sndSlotSize = -1;
-    private boolean suspend     = false;
+    private       int     rcvSlotSize = -1;
+    private       int     sndSlotSize = -1;
+    private       boolean suspend     = false;
 
     // Socket settings.
     private Integer soRcvBuf         = null; // SO_RCVBUF in bytes.
@@ -116,22 +117,30 @@ public class SoConfig {
         this.soSndBuf = soSndBuf;
     }
 
-    /** Return the read-idle timeout in milliseconds, where -1 disables it. */
+    /** Return the read-idle timeout in milliseconds; null and nonpositive values disable it. */
     public Integer getSoReadTimeoutMs() {
         return this.soReadTimeoutMs;
     }
 
-    /** Set the read-idle timeout; use -1 to disable it. */
+    /**
+     * Set the TCP read-idle notification interval; null and nonpositive values disable it.
+     * Notifications do not cancel the pending socket read. The application decides whether to
+     * close the channel or keep receiving; further idle intervals produce further notifications.
+     */
     public void setSoReadTimeoutMs(Integer soReadTimeoutMs) {
         this.soReadTimeoutMs = soReadTimeoutMs;
     }
 
-    /** Return the write-idle timeout in milliseconds, where -1 disables it. */
+    /** Return the socket write timeout in milliseconds; null and nonpositive values disable it. */
     public Integer getSoWriteTimeoutMs() {
         return this.soWriteTimeoutMs;
     }
 
-    /** Set the write-idle timeout; use -1 to disable it. */
+    /**
+     * Set the socket write timeout; null and nonpositive values disable it.
+     * A TCP native write timeout is fatal: the channel closes and pending sends fail because
+     * the JDK does not guarantee the buffer state or permit another write after a timeout.
+     */
     public void setSoWriteTimeoutMs(Integer soWriteTimeoutMs) {
         this.soWriteTimeoutMs = soWriteTimeoutMs;
     }

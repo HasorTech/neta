@@ -9,8 +9,10 @@ package net.hasor.neta.channel.data;
 import java.io.Closeable;
 import java.util.List;
 import java.util.function.Consumer;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ReferenceHolder;
+
 /**
  * Receive-side data container at a protocol stack boundary.
  * <p>It only defines the read semantics for inbound data and does not constrain whether the concrete implementation is a main queue, a sub-view, or a temporary container.</p>
@@ -54,7 +56,7 @@ public interface ProtoRcvData<T> {
      */
     default T takeMessage() {
         List<T> msg = this.takeMessage(1);
-        return msg == null || msg.isEmpty() ? null : msg.get(0);
+        return CollectionUtils.isEmpty(msg) ? null : msg.get(0);
     }
 
     /**
@@ -72,7 +74,7 @@ public interface ProtoRcvData<T> {
      */
     default Object[] takeMessageToArray(int cnt) {
         List<T> messages = this.takeMessage(cnt);
-        return messages == null || messages.isEmpty() ? new Object[0] : messages.toArray();
+        return CollectionUtils.isEmpty(messages) ? new Object[0] : messages.toArray();
     }
 
     /**
@@ -81,7 +83,7 @@ public interface ProtoRcvData<T> {
      */
     default T peekMessage() {
         List<T> msg = this.peekMessage(1);
-        return msg == null || msg.isEmpty() ? null : msg.get(0);
+        return CollectionUtils.isEmpty(msg) ? null : msg.get(0);
     }
 
     /**
@@ -105,8 +107,10 @@ public interface ProtoRcvData<T> {
         if (consumer == null) {
             return;
         }
+
         int begin = Math.max(0, startIndex);
         int index = 0;
+
         for (T item : this.peekMessage(-1)) {
             if (index++ < begin) {
                 continue;

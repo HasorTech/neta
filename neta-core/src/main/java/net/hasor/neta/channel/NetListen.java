@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Listening socket that accepts inbound connections and binds a new protocol stack to each one.
  * Supports suspend/resume to temporarily stop accepting new connections and provides APIs for
@@ -27,26 +29,26 @@ import net.hasor.cobble.logging.Logger;
  * @version : 2023-09-24
  */
 public abstract class NetListen extends SoAttrChannel<NetListen> {
-    protected static final Logger      logger = Logger.getLogger(NetListen.class);
-    protected final AsyncServerChannel channel;
-    //
-    protected final AtomicBoolean                       closeStatus;
-    protected final Future<NetListen>                   closeFuture;
-    private final List<SoChannelListener<SoChannel<?>>> onAcceptListeners;
-    private final long                                  channelId;
-    private final long                                  createdTime;
-    private final AtomicLong                            acceptCount;
-    private final Object                                acceptLock;
-    private final Object                                closeLock;
-    //
-    private final SocketAddress    listenAddr;
-    private final int              listenPort;
-    private final ProtoInitializer initializer;
-    private final SoContextService context;
-    private final SoConfig         soConfig;
-    private volatile long          lastActiveTime;
-    private volatile long          lastAcceptTime;
-    private volatile boolean       suspend;
+    protected static final Logger             logger = Logger.getLogger(NetListen.class);
+    protected final        AsyncServerChannel channel;
+
+    protected final AtomicBoolean                         closeStatus;
+    protected final Future<NetListen>                     closeFuture;
+    private final   List<SoChannelListener<SoChannel<?>>> onAcceptListeners;
+    private final   long                                  channelId;
+    private final   long                                  createdTime;
+    private final   AtomicLong                            acceptCount;
+    private final   Object                                acceptLock;
+    private final   Object                                closeLock;
+
+    private final    SocketAddress    listenAddr;
+    private final    int              listenPort;
+    private final    ProtoInitializer initializer;
+    private final    SoContextService context;
+    private final    SoConfig         soConfig;
+    private volatile long             lastActiveTime;
+    private volatile long             lastAcceptTime;
+    private volatile boolean          suspend;
 
     protected NetListen(long channelId, SocketAddress listenAddr, int listenPort, AsyncServerChannel channel,//
             ProtoInitializer initializer, SoContextService context, SoConfig soConfig) {
@@ -56,9 +58,11 @@ public abstract class NetListen extends SoAttrChannel<NetListen> {
         this.acceptCount = new AtomicLong();
         this.acceptLock = new Object();
         this.closeLock = new Object();
+
         this.listenAddr = listenAddr;
         this.listenPort = listenPort;
         this.channel = channel;
+
         this.initializer = initializer;
         this.context = context;
         this.soConfig = soConfig;
@@ -194,7 +198,14 @@ public abstract class NetListen extends SoAttrChannel<NetListen> {
     public Future<NetListen> close() {
         if (this.closeStatus.compareAndSet(false, true)) {
             if (this.channel.isOpen()) {
-                SoCloseTask task = new SoCloseTask(this.channelId, this.context, false);
+                DefaultSoTask task = new DefaultSoTask() {
+                    @Override
+                    protected void doWork(int retryCnt) {
+                        context.notifyChannelClose(channelId, false);
+                        this.finishTask();
+                    }
+                };
+
                 this.context.submitSoTask(task, this).onCompleted(f -> {
                     closeFuture.completed(this);
                 }).onFailed(f -> {
@@ -212,9 +223,17 @@ public abstract class NetListen extends SoAttrChannel<NetListen> {
     @Override
     public void closeNow() {
         if (this.channel.isOpen() && this.closeStatus.compareAndSet(false, true)) {
-            new SoCloseTask(this.channelId, this.context, true).run();
+            this.context.notifyChannelClose(this.channelId, false);
         }
         this.closeFuture.completed(this);
+    }
+
+    /** Listener transport cleanup is independent of a connection's output-drain state. */
+    void dispose() {
+        IOUtils.closeQuietly(this.channel);
+        this.closeStatus.set(true);
+        this.context.unregisterChannel(this);
+        logger.info("listen(" + this.channelId + ") closed, port :" + this.getListenPort());
     }
 
     @Override

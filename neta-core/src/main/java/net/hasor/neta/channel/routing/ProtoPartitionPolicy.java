@@ -21,6 +21,7 @@ import net.hasor.neta.channel.ProtoPartitionDuplex;
  * <p>This hook is suitable for rules such as limiting partition count, rejecting abnormal keys, or
  * dropping traffic that would create a new partition in specific situations.</p>
  * <p>{@link ReceivePolicy#Accept} continues the default partition flow,
+ * {@link ReceivePolicy#AcceptAndClose} creates a partition that drains accepted work before closing,
  * {@link ReceivePolicy#Drop} silently discards the current trigger, and
  * {@link ReceivePolicy#Reject} rejects the trigger and lets the framework treat it as an error.</p>
  * @author 赵永春 (zyc@hasor.net)
@@ -31,6 +32,8 @@ public interface ProtoPartitionPolicy {
     enum ReceivePolicy {
         /** Accept the trigger and continue the default partition flow. */
         Accept,
+        /** Accept the trigger, then close the new partition once its accepted receive/send work drains. */
+        AcceptAndClose,
         /** Drop the trigger without creating a partition or continuing dispatch. */
         Drop,
         /** Reject the trigger and let the upper layer handle it as an error. */

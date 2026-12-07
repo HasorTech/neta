@@ -6,24 +6,22 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.routing;
-
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Assert;
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for data, error, and user-event propagation through the routing (branched) pipeline tree.
  * Covers the three gaps documented in branch-error-propagation.md:
- * - Gap #3: branch onMessage exception propagates back to the main pipeline's error chain via cr.error.
+ * - Gap #3: branch onMessage exception propagates back to the main pipeline's error chain via cr.getError().
  * - Gap #1: Router.onError only calls eh.clear() when the branch actually handled the error.
  * - Gap #2: selectedRoute == null causes the error to pass through naturally without being discarded.
  * Also covers: basic data flow (pre/branch/post), SND error propagation, user-event crossing
@@ -157,16 +155,16 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(42);
 
         // RCV direction: pre.dec → branch.dec → post.dec
-        Assert.assertFalse("pre.dec should have run", preDecLog.isEmpty());
-        Assert.assertFalse("branch.dec should have run", brDecLog.isEmpty());
-        Assert.assertFalse("post.dec should have run", postDecLog.isEmpty());
+        Assertions.assertFalse(preDecLog.isEmpty(), "pre.dec should have run");
+        Assertions.assertFalse(brDecLog.isEmpty(), "branch.dec should have run");
+        Assertions.assertFalse(postDecLog.isEmpty(), "post.dec should have run");
         // SND direction encoders should also run
-        Assert.assertFalse("branch.enc should have run (branch-internal SndLife)", brEncLog.isEmpty());
-        Assert.assertFalse("pre.enc should have run", preEncLog.isEmpty());
-        Assert.assertFalse("post.enc should have run", postEncLog.isEmpty());
+        Assertions.assertFalse(brEncLog.isEmpty(), "branch.enc should have run (branch-internal SndLife)");
+        Assertions.assertFalse(preEncLog.isEmpty(), "pre.enc should have run");
+        Assertions.assertFalse(postEncLog.isEmpty(), "post.enc should have run");
         // Data must reach SoContext
-        Assert.assertEquals("SoContext should receive 42", 1, inbound.size());
-        Assert.assertEquals(42, inbound.get(0));
+        Assertions.assertEquals(1, inbound.size(), "SoContext should receive 42");
+        Assertions.assertEquals(42, inbound.get(0));
     }
 
     @Test
@@ -179,13 +177,15 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         List<String> postDecErr = new ArrayList<>();
         List<String> eventLog = new ArrayList<>();
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextDuplex("pre", doNextHandler("PreDec", preDecLog, preDecErr), doNextHandler("PreEnc", new ArrayList<>(), new ArrayList<>())).nextEncoder("preEvt", eventRecordHandler("Pre", eventLog)).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brFire", reverseEventFireHandler("Br", brDecLog)).nextDecoder("brNext", doNextHandler("BrNext", brDecLog, brDecErr)))).nextDecoder("postEvt", eventRecordHandler("Post", eventLog)).nextDuplex("post", doNextHandler("PostDec", postDecLog, postDecErr), doNextHandler("PostEnc", new ArrayList<>(), new ArrayList<>())).build();
+        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextDuplex("pre", doNextHandler("PreDec", preDecLog, preDecErr), doNextHandler("PreEnc", new ArrayList<>(), new ArrayList<>())).nextEncoder("preEvt", eventRecordHandler("Pre", eventLog)).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brFire", reverseEventFireHandler("Br", brDecLog)).nextDecoder("brNext", doNextHandler("BrNext", brDecLog, brDecErr)))).nextDecoder("postEvt", eventRecordHandler("Post", eventLog))
+                .nextDuplex("post", doNextHandler("PostDec", postDecLog, postDecErr), doNextHandler("PostEnc", new ArrayList<>(), new ArrayList<>())).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(42);
 
-        Assert.assertTrue(eventLog.contains("PreEvt"));
-        Assert.assertFalse(eventLog.contains("PostEvt"));
+        Assertions.assertTrue(eventLog.contains("PreEvt"));
+        Assertions.assertFalse(eventLog.contains("PostEvt"));
     }
 
     // -----------------------------------------------------------------
@@ -197,7 +197,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
      * Flow:
      * branch.dec.onMessage throws
      * → branch error chain (errNext): error NOT cleared
-     * → cr.error != null → doRcvRoute throws into main pipeline
+     * → cr.getError() != null → doRcvRoute throws into main pipeline
      * → Router.onError re-dispatches to branch error chain (errNext again)
      * → branch still doesn't clear → Router doesn't call eh.clear()
      * → post.dec.onError called (error present in main pipeline)
@@ -225,13 +225,13 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(42);
 
         // Branch throw handler's onMessage ran and threw
-        Assert.assertFalse("branch.throw onMessage should run", brThrowLog.isEmpty());
+        Assertions.assertFalse(brThrowLog.isEmpty(), "branch.throw onMessage should run");
         // Branch passthrough error handler was called (at least in the branch error-mode pass)
-        Assert.assertFalse("branch passthrough onError should be called", brErrErr.isEmpty());
+        Assertions.assertFalse(brErrErr.isEmpty(), "branch passthrough onError should be called");
         // post.dec.onError was called — error reached the main pipeline handlers after Router
-        Assert.assertFalse("post.onError should be called", postErr.isEmpty());
+        Assertions.assertFalse(postErr.isEmpty(), "post.onError should be called");
         // SoContext received an inbound error
-        Assert.assertEquals("SoContext should receive one inbound error", 1, inboundErrors.size());
+        Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive one inbound error");
     }
 
     /**
@@ -239,7 +239,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
      * Flow:
      * branch.throw.onMessage throws
      * → branch.clear.onError calls eh.clear() → branchCtx.rcvError = null
-     * → cr.error == null → doRcvRoute does NOT throw
+     * → cr.getError() == null → doRcvRoute does NOT throw
      * → main pipeline continues normally (post.onError NOT called)
      * → SoContext receives NO inbound error
      * Pipeline: Router(branch: [branchThrow, branchClear]) → [post(errNext dec / plain enc)]
@@ -261,11 +261,11 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(42);
 
         // Branch error-clear handler must have called eh.clear()
-        Assert.assertTrue("branch errClear handler should have run", brClearLog.contains("BrClearErrClear"));
+        Assertions.assertTrue(brClearLog.contains("BrClearErrClear"), "branch errClear handler should have run");
         // post.dec.onError must NOT be called — main pipeline was not affected
-        Assert.assertTrue("post.onError must NOT be called", postErr.isEmpty());
+        Assertions.assertTrue(postErr.isEmpty(), "post.onError must NOT be called");
         // SoContext must receive NO inbound error
-        Assert.assertTrue("no inbound error should reach SoContext", inboundErrors.isEmpty());
+        Assertions.assertTrue(inboundErrors.isEmpty(), "no inbound error should reach SoContext");
     }
 
     /**
@@ -281,6 +281,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brH", errNextHandler("Br", brLog, brErr)))).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(1); // activate branch "a" so selectedRoute != null
 
         List<Throwable> inboundErrors = new ArrayList<>();
@@ -289,10 +290,10 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveError(new SoException("rcv-err"));
 
         // Branch error handler was invoked
-        Assert.assertFalse("branch onError should be called", brErr.isEmpty());
+        Assertions.assertFalse(brErr.isEmpty(), "branch onError should be called");
         // Error was not cleared → must reach SoContext
-        Assert.assertEquals("SoContext should receive one inbound error", 1, inboundErrors.size());
-        Assert.assertEquals("rcv-err", inboundErrors.get(0).getMessage());
+        Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive one inbound error");
+        Assertions.assertEquals("rcv-err", inboundErrors.get(0).getMessage());
     }
 
     /**
@@ -314,6 +315,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                 }).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> inboundErrors = new ArrayList<>();
@@ -322,9 +324,9 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveError(new SoException("rcv-err"));
 
         // Branch cleared the error
-        Assert.assertTrue("branch errClear handler should have run", brClearLog.contains("BrErrClear"));
+        Assertions.assertTrue(brClearLog.contains("BrErrClear"), "branch errClear handler should have run");
         // SoContext must receive NO inbound error
-        Assert.assertTrue("no inbound error should reach SoContext", inboundErrors.isEmpty());
+        Assertions.assertTrue(inboundErrors.isEmpty(), "no inbound error should reach SoContext");
     }
 
     /**
@@ -349,12 +351,12 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveError(new SoException("pre-route-err"));
 
         // Branch handlers must NOT be called (route was never selected)
-        Assert.assertTrue("branch must NOT be invoked when route is not selected", brErr.isEmpty());
+        Assertions.assertTrue(brErr.isEmpty(), "branch must NOT be invoked when route is not selected");
         // post.dec.onError was called (error passed through Router to the next handler)
-        Assert.assertFalse("post.onError should be called", postErr.isEmpty());
+        Assertions.assertFalse(postErr.isEmpty(), "post.onError should be called");
         // Error reached SoContext
-        Assert.assertEquals("SoContext should receive the error", 1, inboundErrors.size());
-        Assert.assertEquals("pre-route-err", inboundErrors.get(0).getMessage());
+        Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive the error");
+        Assertions.assertEquals("pre-route-err", inboundErrors.get(0).getMessage());
     }
 
     // -----------------------------------------------------------------
@@ -373,6 +375,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextEncoder("brH", errNextHandler("BrEnc", brLog, brErr)))).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> outboundErrors = new ArrayList<>();
@@ -381,10 +384,10 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.sendError(new SoException("snd-err"));
 
         // Branch SND error handler was invoked
-        Assert.assertFalse("branch SND onError should be called", brErr.isEmpty());
+        Assertions.assertFalse(brErr.isEmpty(), "branch SND onError should be called");
         // SoContext received an outbound error
-        Assert.assertEquals("SoContext should receive one outbound error", 1, outboundErrors.size());
-        Assert.assertEquals("snd-err", outboundErrors.get(0).getMessage());
+        Assertions.assertEquals(1, outboundErrors.size(), "SoContext should receive one outbound error");
+        Assertions.assertEquals("snd-err", outboundErrors.get(0).getMessage());
     }
 
     /**
@@ -399,6 +402,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextEncoder("brH", errClearHandler("BrEnc", brClearLog)))).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> outboundErrors = new ArrayList<>();
@@ -407,9 +411,9 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.sendError(new SoException("snd-err"));
 
         // Branch SND error-clear handler must have cleared the error
-        Assert.assertTrue("branch SND errClear handler should have run", brClearLog.contains("BrEncErrClear"));
+        Assertions.assertTrue(brClearLog.contains("BrEncErrClear"), "branch SND errClear handler should have run");
         // SoContext must receive NO outbound error
-        Assert.assertTrue("no outbound error should reach SoContext", outboundErrors.isEmpty());
+        Assertions.assertTrue(outboundErrors.isEmpty(), "no outbound error should reach SoContext");
     }
 
     // -----------------------------------------------------------------
@@ -430,26 +434,24 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brH", eventFireHandler("Br", evtLog)))).nextDuplex("post", eventRecordHandler("Post", evtLog), errNextHandler("Post", new ArrayList<>(), new ArrayList<>())).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(42);
 
         // Branch decoder ran and fired the event
-        Assert.assertTrue("branch decoder should have run and fired event", evtLog.contains("BrMsg"));
+        Assertions.assertTrue(evtLog.contains("BrMsg"), "branch decoder should have run and fired event");
         // post handler (after Router in main pipeline) must receive the event exactly once
-        Assert.assertEquals("post should receive network event exactly once", 1, evtLog.stream().filter("PostEvt"::equals).count());
+        Assertions.assertEquals(1, evtLog.stream().filter(value -> StringUtils.equals("PostEvt", value)).count(), "post should receive network event exactly once");
     }
 
     /**
      * Network event fired from the MIDDLE of a branch chain (not the last handler).
-     * The event propagates forward within the branch to the next handler (branchRecord),
-     * but does NOT cross the branch boundary — because the chain end was not reached
-     * by the originating call to context.fireEvent().
-     * Crossing only occurs when the event reaches the end of the branch chain, which only
-     * happens when the firing handler IS the last handler (or is reached from the last).
+     * The event propagates through the remaining branch handlers and, unless consumed,
+     * continues after the router in its parent pipeline.
      * Pipeline: Router(branch: [branchFire dec, branchRecord dec]) → [postRecord dec]
-     * Expected: branchRecord receives event (within branch); post does NOT.
+     * Expected: branchRecord and post each receive the event once.
      */
     @Test
-    public void rcv_user_event_from_branch_middle_propagates_within_branch_only() throws Throwable {
+    public void rcv_user_event_from_branch_middle_continues_into_parent() throws Throwable {
         List<String> evtLog = new ArrayList<>();
 
         ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> {
@@ -458,15 +460,14 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         })).nextDuplex("post", eventRecordHandler("Post", evtLog), errNextHandler("Post", new ArrayList<>(), new ArrayList<>())).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+
         channel.receiveData(42);
 
         // Event fired by brFire
-        Assert.assertTrue("brFire should have run", evtLog.contains("BrFireMsg"));
+        Assertions.assertTrue(evtLog.contains("BrFireMsg"), "brFire should have run");
         // brRecord (next in branch) should receive the event (within-branch delivery)
-        Assert.assertTrue("brRecord should receive network event within branch", evtLog.contains("BrRecordEvt"));
-        // post (after Router in main pipeline) must NOT receive the event —
-        // crossing only occurs when the event is fired from the last handler in the branch chain
-        Assert.assertFalse("post must NOT receive event when fired from middle of branch", evtLog.contains("PostEvt"));
+        Assertions.assertTrue(evtLog.contains("BrRecordEvt"), "brRecord should receive network event within branch");
+        Assertions.assertEquals(1, evtLog.stream().filter(value -> StringUtils.equals("PostEvt", value)).count(), "post should receive the unconsumed event once");
     }
 
     // -----------------------------------------------------------------
@@ -478,8 +479,8 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
      * whose leaf branch throws in onMessage. Error propagates through nested layers back to main.
      * Flow:
      * leaf.dec.onMessage throws
-     * → leaf branch cr.error != null → L2 doRcvRoute throws into L1 branch (inner)
-     * → inner branch cr.error != null → L1 doRcvRoute throws into main pipeline
+     * → leaf branch cr.getError() != null → L2 doRcvRoute throws into L1 branch (inner)
+     * → inner branch cr.getError() != null → L1 doRcvRoute throws into main pipeline
      * → outerPost.dec.onError called
      * → SoContext receives inbound error
      * Pipeline: [outerPre] → L1Router(branch: [L2Router(branch: [leafThrow])]) → [outerPost(errNext)]
@@ -488,7 +489,8 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
     public void nested_rcv_error_propagates_from_inner_branch_to_main_pipeline() throws Throwable {
         List<String> outerPostLog = new ArrayList<>(), outerPostErr = new ArrayList<>();
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextDuplex("outerPre", doNextHandler("OPre", new ArrayList<>(), new ArrayList<>()), doNextHandler("OPre", new ArrayList<>(), new ArrayList<>())).nextRouteAsStatic("L1", selectBranchOnData("inner"), r -> r.branch("inner", branch -> branch.nextRouteAsStatic("L2", selectBranchOnData("leaf"), r2 -> r2.branch("leaf", c2 -> c2.nextDecoder("leafH", doThrowHandler("Leaf", new ArrayList<>(), new ArrayList<>())))))).nextDuplex("outerPost", errNextHandler("OPost", outerPostLog, outerPostErr), doNextHandler("OPost", outerPostLog, outerPostErr)).build();
+        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextDuplex("outerPre", doNextHandler("OPre", new ArrayList<>(), new ArrayList<>()), doNextHandler("OPre", new ArrayList<>(), new ArrayList<>())).nextRouteAsStatic("L1", selectBranchOnData("inner"), r -> r.branch("inner", branch -> branch.nextRouteAsStatic("L2", selectBranchOnData("leaf"), r2 -> r2.branch("leaf", c2 -> c2.nextDecoder("leafH", doThrowHandler("Leaf", new ArrayList<>(), new ArrayList<>()))))))
+                .nextDuplex("outerPost", errNextHandler("OPost", outerPostLog, outerPostErr), doNextHandler("OPost", outerPostLog, outerPostErr)).build();
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
         List<Throwable> inboundErrors = new ArrayList<>();
@@ -497,8 +499,8 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(42);
 
         // Error propagated through nested layers to outerPost in the main pipeline
-        Assert.assertFalse("outerPost.onError must be called", outerPostErr.isEmpty());
+        Assertions.assertFalse(outerPostErr.isEmpty(), "outerPost.onError must be called");
         // Error reached SoContext
-        Assert.assertEquals("SoContext should receive inbound error from nested branch", 1, inboundErrors.size());
+        Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive inbound error from nested branch");
     }
 }

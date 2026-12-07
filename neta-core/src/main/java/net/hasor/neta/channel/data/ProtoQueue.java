@@ -9,6 +9,9 @@ package net.hasor.neta.channel.data;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.ref.CursorArrayList;
 import net.hasor.neta.channel.ProtoFullException;
 import net.hasor.neta.channel.SoUtils;
@@ -103,6 +106,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     private       ProtoQueueSndSubQueue<T>              singleSubQueue;
     private       Map<String, ProtoQueueSndSubQueue<T>> subQueueMap;
     private       int                                   totalOwned;
+    private       int                                   releasingOwned;
 
     /**
      * Create a queue with the given capacity.
@@ -139,7 +143,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     /** {@inheritDoc} */
     @Override
     public int slotSize() {
-        return Math.max(0, this.capacity - this.totalOwned);
+        return Math.max(0, this.capacity - this.totalOwned - this.releasingOwned);
     }
 
     /** {@inheritDoc} */
@@ -283,6 +287,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         if (consumer == null || this.linkedList.isEmpty()) {
             return;
         }
+
         int begin = Math.max(0, startIndex);
         for (int i = begin; i < this.linkedList.size(); i++) {
             consumer.accept(this.linkedList.get(i));
@@ -304,12 +309,10 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     @Override
     public void skipMessage(int cnt) {
         int fixCnt = Math.min(cnt, this.linkedList.size());
-        if (fixCnt > 0) {
-            for (int i = 0; i < fixCnt; i++) {
-                SoUtils.release(this.linkedList.get(i));
-            }
-            this.linkedList.subList(0, fixCnt).clear();
-            this.totalOwned -= fixCnt;
+        if (fixCnt == 1) {
+            this.releaseDetached(this.takeMessage());
+        } else if (fixCnt > 1) {
+            this.releaseDetached(this.takeMessageToArray(fixCnt));
         }
     }
 
@@ -320,19 +323,47 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
      * already been transferred away.</p>
      */
     public void clearAndRelease() {
-        this.linkedList.forEach(SoUtils::release);
-        this.linkedList.clear();
-        if (this.singleSubQueue != null) {
-            this.singleSubQueue.discard();
-        }
+        Object[] released = this.totalOwned == 0 ? EMPTY_ARRAY : new Object[this.totalOwned];
+        int offset = 0;
 
-        if (this.subQueueMap != null && !this.subQueueMap.isEmpty()) {
-            for (ProtoQueueSndSubQueue<T> subQueue : new ArrayList<>(this.subQueueMap.values())) {
-                subQueue.discard();
+        for (T item : this.linkedList) {
+            released[offset++] = item;
+        }
+        this.linkedList.clear();
+
+        if (this.singleSubQueue != null) {
+            offset = this.singleSubQueue.detachForOwnerCleanup(released, offset);
+            this.singleSubQueue = null;
+        }
+        if (CollectionUtils.isNotEmpty(this.subQueueMap)) {
+            for (ProtoQueueSndSubQueue<T> subQueue : this.subQueueMap.values()) {
+                offset = subQueue.detachForOwnerCleanup(released, offset);
             }
             this.subQueueMap.clear();
         }
+
         this.totalOwned = 0;
+        // Old objects are unreachable during callbacks, but still occupy capacity until released.
+        this.releaseDetached(released);
+    }
+
+    void releaseDetached(Object item) {
+        this.releasingOwned++;
+        try {
+            SoUtils.release(item);
+        } finally {
+            this.releasingOwned--;
+        }
+    }
+
+    void releaseDetached(Object[] items) {
+        this.releasingOwned += items.length;
+        try {
+            for (Object item : items)
+                SoUtils.release(item);
+        } finally {
+            this.releasingOwned -= items.length;
+        }
     }
 
     /**
@@ -345,6 +376,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         if (cnt == 0) {
             return EMPTY_ARRAY;
         }
+
         if (cnt < 0) {
             cnt = this.linkedList.size();
         }
@@ -388,6 +420,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         List<T> moved = new ArrayList<>();
 
         Iterator<T> iterator = this.linkedList.iterator();
+
         while (iterator.hasNext() && remaining > 0) {
             T item = iterator.next();
             if (!fixedPredicate.test(item)) {
@@ -429,7 +462,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
 
     @Override
     public void discard(String key) {
-        if (key == null || key.trim().isEmpty()) {
+        if (StringUtils.isEmpty(StringUtils.trim(key))) {
             return;
         }
 
@@ -445,7 +478,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     }
 
     ProtoQueueSndSubQueue<T> ensureSubQueue(String key) {
-        if (key == null || key.trim().isEmpty()) {
+        if (StringUtils.isEmpty(StringUtils.trim(key))) {
             throw new IllegalArgumentException("queue view key is blank.");
         }
 
@@ -465,6 +498,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         if (subQueue != null) {
             return subQueue;
         }
+
         return new ProtoQueueLazySndSubQueue<T>(this, fixedKey);
     }
 
@@ -476,20 +510,6 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     @Override
     public boolean hasSub(String key) {
         return this.hasQueue(key);
-    }
-
-    int totalOwnedSize() {
-        int total = this.linkedList.size();
-        if (this.singleSubQueue != null) {
-            total += this.singleSubQueue.localSize();
-        }
-
-        if (this.subQueueMap != null) {
-            for (ProtoQueueSndSubQueue<T> subQueue : this.subQueueMap.values()) {
-                total += subQueue.localSize();
-            }
-        }
-        return total;
     }
 
     List<T> mainTake(int cnt) {
@@ -526,14 +546,14 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     }
 
     void mainAddToHead(List<T> items) {
-        if (items == null || items.isEmpty()) {
+        if (CollectionUtils.isEmpty(items)) {
             return;
         }
         this.linkedList.addAll(0, items);
     }
 
     void mainAddToTail(List<T> items) {
-        if (items == null || items.isEmpty()) {
+        if (CollectionUtils.isEmpty(items)) {
             return;
         }
         this.linkedList.addAll(items);
@@ -544,7 +564,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
             return;
         }
 
-        if (this.singleSubQueue == subQueue && key.equals(subQueue.getKey())) {
+        if (this.singleSubQueue == subQueue && StringUtils.equals(key, subQueue.getKey())) {
             this.singleSubQueue = null;
             return;
         }
@@ -555,8 +575,8 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         }
     }
 
-    String requireKey(String key) {
-        if (key == null || key.trim().isEmpty()) {
+    private String requireKey(String key) {
+        if (StringUtils.isEmpty(StringUtils.trim(key))) {
             throw new IllegalArgumentException("queue view key is blank.");
         }
         return key;
@@ -569,7 +589,7 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
 
     private ProtoQueueSndSubQueue<T> findSubQueue(String key) {
         ProtoQueueSndSubQueue<T> single = this.singleSubQueue;
-        if (single != null && single.getKey().equals(key)) {
+        if (single != null && StringUtils.equals(single.getKey(), key)) {
             return single;
         }
 
@@ -610,7 +630,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
     protected final List<T>       linkedList;
     private         boolean       closed;
 
-    ProtoQueueRcvSubQueue(ProtoQueue<T> owner, String key) {
+    protected ProtoQueueRcvSubQueue(ProtoQueue<T> owner, String key) {
         this.owner = owner;
         this.key = key;
         this.linkedList = new CursorArrayList<>();
@@ -620,23 +640,28 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         return this.owner;
     }
 
-    boolean isClosed() {
+    protected boolean isClosed() {
         return this.closed;
-    }
-
-    int localSize() {
-        return this.closed ? 0 : this.linkedList.size();
     }
 
     protected boolean isEmpty() {
         return this.linkedList.isEmpty();
     }
 
-    protected void closeIfEmpty() {
+    private void closeIfEmpty() {
         if (!this.closed && this.linkedList.isEmpty()) {
             this.closed = true;
             this.owner.removeSub(this.key, this);
         }
+    }
+
+    int detachForOwnerCleanup(Object[] released, int offset) {
+        for (T item : this.linkedList) {
+            released[offset++] = item;
+        }
+        this.linkedList.clear();
+        this.closed = true;
+        return offset;
     }
 
     @Override
@@ -662,6 +687,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
             this.closeIfEmpty();
             return Collections.emptyList();
         }
+
         if (cnt < 0) {
             cnt = this.linkedList.size();
         }
@@ -744,6 +770,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         if (this.closed) {
             return Collections.emptyList();
         }
+
         if (cnt < 0) {
             cnt = this.linkedList.size();
         }
@@ -767,6 +794,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         if (consumer == null || this.closed || this.linkedList.isEmpty()) {
             return;
         }
+
         int begin = Math.max(0, startIndex);
         for (int i = begin; i < this.linkedList.size(); i++) {
             consumer.accept(this.linkedList.get(i));
@@ -778,15 +806,23 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         if (this.closed) {
             return;
         }
+
         int fixCnt = Math.min(cnt, this.linkedList.size());
-        if (fixCnt > 0) {
-            for (int i = 0; i < fixCnt; i++) {
-                SoUtils.release(this.linkedList.get(i));
+        try {
+            if (fixCnt == 1) {
+                T item = this.linkedList.remove(0);
+                this.owner.adjustOwnedSize(-1);
+                this.owner.releaseDetached(item);
+            } else if (fixCnt > 1) {
+                List<T> prefix = this.linkedList.subList(0, fixCnt);
+                Object[] released = prefix.toArray();
+                prefix.clear();
+                this.owner.adjustOwnedSize(-fixCnt);
+                this.owner.releaseDetached(released);
             }
-            this.linkedList.subList(0, fixCnt).clear();
-            this.owner.adjustOwnedSize(-fixCnt);
+        } finally {
+            this.closeIfEmpty();
         }
-        this.closeIfEmpty();
     }
 
     void drainFromMain(int cnt) {
@@ -818,6 +854,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         if (this.closed) {
             return;
         }
+
         this.skipMessage(this.linkedList.size());
         this.closeIfEmpty();
     }
@@ -831,6 +868,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
             this.closeIfEmpty();
             return;
         }
+
         List<T> moved = new ArrayList<T>(this.linkedList);
         this.linkedList.clear();
         this.owner.mainAddToHead(moved);
@@ -846,6 +884,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
             this.closeIfEmpty();
             return;
         }
+
         List<T> moved = new ArrayList<T>(this.linkedList);
         this.linkedList.clear();
         this.owner.mainAddToTail(moved);
@@ -872,7 +911,7 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
         if (this.isClosed()) {
             return 0;
         }
-        return Math.max(0, this.owner.getCapacity() - this.owner.totalOwnedSize());
+        return this.owner.slotSize();
     }
 
     @Override
@@ -880,16 +919,14 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
         if (this.isClosed()) {
             return false;
         }
-        if (offerList == null || offerList.length == 0) {
+        if (ArrayUtils.isEmpty(offerList)) {
             return false;
         }
         if (this.slotSize() < offerList.length) {
             return false;
         }
 
-        for (int i = 0; i < offerList.length; i++) {
-            this.linkedList.add(offerList[i]);
-        }
+        Collections.addAll(this.linkedList, offerList);
         this.owner.adjustOwnedSize(offerList.length);
         return true;
     }
@@ -902,6 +939,7 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
         if (this.slotSize() <= 0) {
             return false;
         }
+
         this.linkedList.add(offerMessage);
         this.owner.adjustOwnedSize(1);
         return true;
@@ -912,7 +950,7 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
         if (this.isClosed()) {
             return false;
         }
-        if (offerList == null || offerList.isEmpty()) {
+        if (CollectionUtils.isEmpty(offerList)) {
             return false;
         }
         if (this.slotSize() < offerList.size()) {
@@ -942,6 +980,7 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
         if (moved.isEmpty()) {
             return false;
         }
+
         this.linkedList.addAll(moved);
         this.owner.adjustOwnedSize(moved.size());
         return true;
@@ -983,7 +1022,7 @@ class ProtoQueueLazySndSubQueue<T> implements ProtoSndQueueView<T> {
 
     @Override
     public boolean offerMessage(T[] offerList) {
-        if (offerList == null || offerList.length == 0) {
+        if (ArrayUtils.isEmpty(offerList)) {
             return false;
         }
 
@@ -995,6 +1034,7 @@ class ProtoQueueLazySndSubQueue<T> implements ProtoSndQueueView<T> {
         if (this.owner.slotSize() < offerList.length) {
             return false;
         }
+
         return this.ensureAttached().offerMessage(offerList);
     }
 
@@ -1008,12 +1048,13 @@ class ProtoQueueLazySndSubQueue<T> implements ProtoSndQueueView<T> {
         if (this.owner.slotSize() <= 0) {
             return false;
         }
+
         return this.ensureAttached().offerMessage(offerMessage);
     }
 
     @Override
     public boolean offerMessage(List<T> offerList) {
-        if (offerList == null || offerList.isEmpty()) {
+        if (CollectionUtils.isEmpty(offerList)) {
             return false;
         }
 
@@ -1025,6 +1066,7 @@ class ProtoQueueLazySndSubQueue<T> implements ProtoSndQueueView<T> {
         if (this.owner.slotSize() < offerList.size()) {
             return false;
         }
+
         return this.ensureAttached().offerMessage(offerList);
     }
 
@@ -1043,6 +1085,7 @@ class ProtoQueueLazySndSubQueue<T> implements ProtoSndQueueView<T> {
         if (size <= 0 || this.owner.slotSize() < size) {
             return false;
         }
+
         return this.ensureAttached().offerMessage(offerList);
     }
 

@@ -9,10 +9,13 @@ package net.hasor.neta.channel;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import net.hasor.neta.channel.data.*;
+
 class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
-    private final ProtoQueue<Object> queue;
-    private Runnable                 writableCallback;
+    private final ProtoQueue<Object>  queue;
+    private       Runnable            writableCallback;
+    private       ProtoContextService receiveContext;
 
     public ProtoQueueView(int capacity) {
         this.queue = new ProtoQueue<>(capacity < 0 ? -1 : capacity);
@@ -20,6 +23,17 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
     public void onRecoveredWritable(Runnable callback) {
         this.writableCallback = callback;
+    }
+
+    void bindReceiveRecovery(ProtoContextService context, boolean upstream) {
+        if (this.queue.getCapacity() == Integer.MAX_VALUE) {
+            return;
+        }
+
+        this.receiveContext = context;
+        if (upstream) {
+            this.onRecoveredWritable(() -> context.registerRecovery(true));
+        }
     }
 
     public void clearAndClose() {
@@ -63,26 +77,26 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
     @Override
     public Object takeMessage() {
-        boolean wasFull = this.queue.slotSize() == 0;
-        Object result = this.queue.takeMessage();
-        this.fireWritableIfRecovered(wasFull);
-        return result;
+        if (this.queue.getCapacity() == Integer.MAX_VALUE) {
+            return this.queue.takeMessage();
+        }
+        return this.releaseSlots(this.queue::takeMessage);
     }
 
     @Override
     public List<Object> takeMessage(int cnt) {
-        boolean wasFull = this.queue.slotSize() == 0;
-        List<Object> result = this.queue.takeMessage(cnt);
-        this.fireWritableIfRecovered(wasFull);
-        return result;
+        if (this.queue.getCapacity() == Integer.MAX_VALUE) {
+            return this.queue.takeMessage(cnt);
+        }
+        return this.releaseSlots(() -> this.queue.takeMessage(cnt));
     }
 
     @Override
     public Object[] takeMessageToArray(int cnt) {
-        boolean wasFull = this.queue.slotSize() == 0;
-        Object[] result = this.queue.takeMessageToArray(cnt);
-        this.fireWritableIfRecovered(wasFull);
-        return result;
+        if (this.queue.getCapacity() == Integer.MAX_VALUE) {
+            return this.queue.takeMessageToArray(cnt);
+        }
+        return this.releaseSlots(() -> this.queue.takeMessageToArray(cnt));
     }
 
     @Override
@@ -107,9 +121,10 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
     @Override
     public void skipMessage(int cnt) {
-        boolean wasFull = this.queue.slotSize() == 0;
-        this.queue.skipMessage(cnt);
-        this.fireWritableIfRecovered(wasFull);
+        this.releaseSlots(() -> {
+            this.queue.skipMessage(cnt);
+            return null;
+        });
     }
 
     @Override
@@ -134,17 +149,22 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
     @Override
     public void discard(String key) {
-        this.queue.discard(key);
+        this.releaseSlots(() -> {
+            this.queue.discard(key);
+            return null;
+        });
     }
 
     @Override
     public ProtoRcvQueueView<Object> queueView(String key) {
-        return this.queue.queueView(key);
+        ProtoRcvQueueView<Object> view = this.queue.queueView(key);
+        return this.queue.getCapacity() == Integer.MAX_VALUE ? view : new ReceiveView(view);
     }
 
     @Override
     public ProtoSndQueueView<Object> subQueue(String key) {
-        return this.queue.subQueue(key);
+        ProtoSndQueueView<Object> view = this.queue.subQueue(key);
+        return this.queue.getCapacity() == Integer.MAX_VALUE ? view : new SendView(view);
     }
 
     @Override
@@ -157,10 +177,173 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
         return this.queue.hasSub(key);
     }
 
-    private void fireWritableIfRecovered(boolean wasFull) {
-        if (!wasFull || this.queue.slotSize() <= 0 || this.writableCallback == null) {
-            return;
+    private <T> T releaseSlots(Supplier<T> consume) {
+        ProtoContextService context = this.receiveContext;
+        if (context == null || Thread.holdsLock(context.getChannel())) {
+            boolean wasFull = this.queue.wasFull();
+            try {
+                return consume.get();
+            } finally {
+                if (this.fireWritableIfRecovered(wasFull) && context != null && !ProtoContextService.isInPipeline((NetChannel) context.getChannel())) {
+                    context.scheduleReceiveRecovery();
+                }
+            }
         }
-        this.writableCallback.run();
+
+        // Serialize a consumer's removal with the pipeline. Wake it after leaving the lock.
+        boolean recovered = false;
+        try {
+            synchronized (context.getChannel()) {
+                boolean wasFull = this.queue.wasFull();
+                try {
+                    return consume.get();
+                } finally {
+                    recovered = this.fireWritableIfRecovered(wasFull);
+                }
+            }
+        } finally {
+            if (recovered) {
+                context.scheduleReceiveRecovery();
+            }
+        }
+    }
+
+    private boolean fireWritableIfRecovered(boolean wasFull) {
+        if (!wasFull || !this.queue.hasSlot()) {
+            return false;
+        }
+        if (this.writableCallback != null) {
+            this.writableCallback.run();
+        }
+        return true;
+    }
+
+    private final class ReceiveView implements ProtoRcvQueueView<Object> {
+        private final ProtoRcvQueueView<Object> delegate;
+
+        private ReceiveView(ProtoRcvQueueView<Object> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public String getKey() {
+            return this.delegate.getKey();
+        }
+
+        @Override
+        public int queueSize() {
+            return this.delegate.queueSize();
+        }
+
+        @Override
+        public Object takeMessage() {
+            return releaseSlots(this.delegate::takeMessage);
+        }
+
+        @Override
+        public List<Object> takeMessage(int cnt) {
+            return releaseSlots(() -> this.delegate.takeMessage(cnt));
+        }
+
+        @Override
+        public Object[] takeMessageToArray(int cnt) {
+            return releaseSlots(() -> this.delegate.takeMessageToArray(cnt));
+        }
+
+        @Override
+        public Object peekMessage() {
+            return this.delegate.peekMessage();
+        }
+
+        @Override
+        public List<Object> peekMessage(int cnt) {
+            return this.delegate.peekMessage(cnt);
+        }
+
+        @Override
+        public void peekEachMessage(Consumer<? super Object> consumer) {
+            this.delegate.peekEachMessage(consumer);
+        }
+
+        @Override
+        public void peekEachMessage(int startIndex, Consumer<? super Object> consumer) {
+            this.delegate.peekEachMessage(startIndex, consumer);
+        }
+
+        @Override
+        public void skipMessage(int cnt) {
+            releaseSlots(() -> {
+                this.delegate.skipMessage(cnt);
+                return null;
+            });
+        }
+
+        @Override
+        public void discard() {
+            releaseSlots(() -> {
+                this.delegate.discard();
+                return null;
+            });
+        }
+
+        @Override
+        public void returnToHead() {
+            this.delegate.returnToHead();
+        }
+
+        @Override
+        public void returnToTail() {
+            this.delegate.returnToTail();
+        }
+    }
+
+    private final class SendView implements ProtoSndQueueView<Object> {
+        private final ProtoSndQueueView<Object> delegate;
+
+        private SendView(ProtoSndQueueView<Object> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public String getKey() {
+            return this.delegate.getKey();
+        }
+
+        @Override
+        public int slotSize() {
+            return this.delegate.slotSize();
+        }
+
+        @Override
+        public boolean offerMessage(Object[] values) {
+            return this.delegate.offerMessage(values);
+        }
+
+        @Override
+        public boolean offerMessage(Object value) {
+            return this.delegate.offerMessage(value);
+        }
+
+        @Override
+        public boolean offerMessage(List<Object> values) {
+            return this.delegate.offerMessage(values);
+        }
+
+        @Override
+        public boolean offerMessage(ProtoRcvQueue<Object> values) {
+            return this.delegate.offerMessage(values);
+        }
+
+        @Override
+        public void discard() {
+            boolean wasFull = queue.slotSize() == 0;
+            this.delegate.discard();
+            fireWritableIfRecovered(wasFull);
+        }
+
+        @Override
+        public void push() {
+            this.delegate.push();
+        }
     }
 }

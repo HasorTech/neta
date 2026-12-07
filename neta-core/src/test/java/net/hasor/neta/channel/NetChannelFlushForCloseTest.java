@@ -6,22 +6,19 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import org.junit.Test;
-
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import org.junit.jupiter.api.Test;
 
 /**
- * Regression tests for {@link NetChannel#flushForClose()}.
+ * Regression tests for farewell output during {@link NetChannel#close()}.
  */
 public class NetChannelFlushForCloseTest {
     @Test
@@ -29,17 +26,18 @@ public class NetChannelFlushForCloseTest {
         SoContextService context = WriteRetryTestHelper.createContextService();
         TestAsyncChannel asyncChannel = new TestAsyncChannel(false, false);
         NetChannel channel = null;
+
         try {
             channel = createChannel(context, asyncChannel);
 
             context.notifySndEvent(channel.getChannelId(), null, SoEventObject.of(channel, SoCloseEvent.class, SoCloseEvent.INSTANCE));
-            channel.flushForClose();
+            channel.close().get(3, java.util.concurrent.TimeUnit.SECONDS);
 
             assert asyncChannel.writeCount.get() == 0 : "flushForClose must not write when transport is already closed";
             assert channel.wContext.isEmpty() : "flushForClose must not enqueue farewell data when transport is closed";
         } finally {
             if (channel != null) {
-                channel.protoStack.onClose(channel.protoCtx);
+                channel.closeNow();
             }
             context.shutdown();
         }
@@ -50,17 +48,18 @@ public class NetChannelFlushForCloseTest {
         SoContextService context = WriteRetryTestHelper.createContextService();
         TestAsyncChannel asyncChannel = new TestAsyncChannel(true, true);
         NetChannel channel = null;
+
         try {
             channel = createChannel(context, asyncChannel);
 
             context.notifySndEvent(channel.getChannelId(), null, SoEventObject.of(channel, SoCloseEvent.class, SoCloseEvent.INSTANCE));
-            channel.flushForClose();
+            channel.close().get(3, java.util.concurrent.TimeUnit.SECONDS);
 
             assert asyncChannel.writeCount.get() == 1 : "flushForClose should attempt the farewell write once";
             assert channel.wContext.isEmpty() : "failed farewell writes must be purged from the send queue";
         } finally {
             if (channel != null) {
-                channel.protoStack.onClose(channel.protoCtx);
+                channel.closeNow();
             }
             context.shutdown();
         }
@@ -71,7 +70,7 @@ public class NetChannelFlushForCloseTest {
         ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf> handler = new ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf>() {
             @Override
             public boolean onEvent(ProtoContext protoContext, SoEvent event, boolean isRcv) {
-                if (!isRcv && event.getData() instanceof SoCloseEvent) {
+                if (!isRcv && event.getData() == SoCloseEvent.INSTANCE) {
                     pendingFarewell.set(true);
                 }
                 return true;
@@ -115,7 +114,7 @@ public class NetChannelFlushForCloseTest {
         private final AtomicBoolean open;
         private final boolean       closeOnWrite;
         private final AtomicInteger writeCount;
-        private NetChannel          channel;
+        private       NetChannel    channel;
 
         private TestAsyncChannel(boolean open, boolean closeOnWrite) {
             this.open = new AtomicBoolean(open);
@@ -150,6 +149,36 @@ public class NetChannelFlushForCloseTest {
         @Override
         public boolean isOpen() {
             return this.open.get();
+        }
+
+        @Override
+        public boolean isInputShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isOutputShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean supportsInputShutdown() {
+            return false;
+        }
+
+        @Override
+        public Future<Void> shutdownInput() throws IOException {
+            throw new UnsupportedOperationException("Input shutdown is not supported");
+        }
+
+        @Override
+        public boolean supportsOutputShutdown() {
+            return false;
+        }
+
+        @Override
+        public void shutdownOutput() throws IOException {
+            throw new UnsupportedOperationException("Output shutdown is not supported");
         }
 
         @Override

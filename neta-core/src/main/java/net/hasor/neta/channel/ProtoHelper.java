@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.routing.*;
+
 /**
  * Factory for building type-safe protocol pipeline builders and routing builders.
  * <h3>Pipeline builders</h3>
@@ -108,12 +109,9 @@ public final class ProtoHelper {
         return new ProtoBuilderImpl<>(protoConf, new ArrayList<>());
     }
 
-    private static class ProtoBuilderImpl<RCV_DOWN, SND_UP> implements ProtoBuilder<RCV_DOWN, SND_UP> {
-        private final ProtoConfig                       defaultConf;
-        private final List<Consumer<ProtoBuildContext>> taskAppend;
-
-        ProtoBuilderImpl(ProtoConfig protoConf, List<Consumer<ProtoBuildContext>> taskAppend) {
-            this.defaultConf = Objects.requireNonNull(protoConf, "ProtoConfig is null.");
+    private record ProtoBuilderImpl<RCV_DOWN, SND_UP>(ProtoConfig defaultConf, List<Consumer<ProtoBuildContext>> taskAppend) implements ProtoBuilder<RCV_DOWN, SND_UP> {
+        private ProtoBuilderImpl(ProtoConfig defaultConf, List<Consumer<ProtoBuildContext>> taskAppend) {
+            this.defaultConf = Objects.requireNonNull(defaultConf, "ProtoConfig is null.");
             this.taskAppend = taskAppend;
         }
 
@@ -252,6 +250,7 @@ public final class ProtoHelper {
             ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(ProtoRoutingMode.STATIC, routing);
             ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
             branches.accept(routeBuilder);
+
             this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
             return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
         }
@@ -267,6 +266,7 @@ public final class ProtoHelper {
             ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(ProtoRoutingMode.REALTIME, routing);
             ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
             branches.accept(routeBuilder);
+
             this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
             return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
         }
@@ -282,6 +282,7 @@ public final class ProtoHelper {
             ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(routing);
             ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
             branches.accept(routeBuilder);
+
             this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
             return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
         }
@@ -297,6 +298,7 @@ public final class ProtoHelper {
             ProtoPartitionBuilderImpl<RCV_DOWN, SND_UP> routeBuilder = new ProtoPartitionBuilderImpl<>(duplexer);
             initializer.accept(routeBuilder);
             routeBuilder.build();
+
             this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
             return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
         }
@@ -309,16 +311,14 @@ public final class ProtoHelper {
                 }
             };
         }
+
+        @Override
+        public String toString() {
+            return "ProtoBuilderImpl[defaultConf=" + this.defaultConf + ", taskAppend=" + this.taskAppend + "]";
+        }
     }
 
-    private static class ProtoRoutingBuilderImpl<RCV_DOWN, SND_UP> implements ProtoRoutingBuilder<RCV_DOWN, SND_UP> {
-        private final ProtoConfig                          defaultConf;
-        private final ProtoRoutingDuplex<RCV_DOWN, SND_UP> duplexer;
-
-        public ProtoRoutingBuilderImpl(ProtoConfig defaultConf, ProtoRoutingDuplex<RCV_DOWN, SND_UP> duplexer) {
-            this.defaultConf = defaultConf;
-            this.duplexer = duplexer;
-        }
+    private record ProtoRoutingBuilderImpl<RCV_DOWN, SND_UP>(ProtoConfig defaultConf, ProtoRoutingDuplex<RCV_DOWN, SND_UP> duplexer) implements ProtoRoutingBuilder<RCV_DOWN, SND_UP> {
 
         @Override
         public ProtoRoutingBuilder<RCV_DOWN, SND_UP> branchByInitializer(String name, ProtoInitializer initializer) {
@@ -345,13 +345,18 @@ public final class ProtoHelper {
         public ProtoDuplex<RCV_DOWN, ?, ?, SND_UP> build() {
             return this.duplexer;
         }
+
+        @Override
+        public String toString() {
+            return "ProtoRoutingBuilderImpl[defaultConf=" + this.defaultConf + ", duplexer=" + this.duplexer + "]";
+        }
     }
 
     private static class ProtoPartitionBuilderImpl<RCV_DOWN, SND_UP> implements ProtoPartitionBuilder<RCV_DOWN, SND_UP> {
         private final ProtoPartitionDuplex<RCV_DOWN, SND_UP> duplexer;
-        private ProtoPartitionPolicy                         policy;
-        private ProtoInitializer                             partitionInitializer;
-        private ProtoInitializer                             defaultInitializer;
+        private       ProtoPartitionPolicy                   policy;
+        private       ProtoInitializer                       partitionInitializer;
+        private       ProtoInitializer                       defaultInitializer;
 
         public ProtoPartitionBuilderImpl(ProtoPartitionDuplex<RCV_DOWN, SND_UP> duplexer) {
             this.duplexer = duplexer;

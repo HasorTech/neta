@@ -6,7 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for {@link NetMonitor} counter updates and timestamp tracking.
@@ -26,29 +26,27 @@ public class NetMonitorTest {
     }
 
     @Test
-    public void updateRcvCounter() throws InterruptedException {
+    public void updateRcvCounter() {
         NetMonitor m = new NetMonitor();
 
-        long before = System.currentTimeMillis();
-        Thread.sleep(5);
         m.updateRcvCounter(100);
 
         assert m.getRcvCounterBytes() == 100;
-        assert m.getLastRcvTime() >= before;
+        assert m.getLastRcvTime() > 0;
         assert m.getSndCounterBytes() == 0;
+        assert m.getLastSndTime() == 0;
     }
 
     @Test
-    public void updateSndCounter() throws InterruptedException {
+    public void updateSndCounter() {
         NetMonitor m = new NetMonitor();
 
-        long before = System.currentTimeMillis();
-        Thread.sleep(5);
         m.updateSndCounter(200);
 
         assert m.getSndCounterBytes() == 200;
-        assert m.getLastSndTime() >= before;
+        assert m.getLastSndTime() > 0;
         assert m.getRcvCounterBytes() == 0;
+        assert m.getLastRcvTime() == 0;
     }
 
     @Test
@@ -65,20 +63,20 @@ public class NetMonitorTest {
     }
 
     @Test
-    public void lastActiveTime_isMax() throws InterruptedException {
+    public void lastActiveTime_isMax() {
         NetMonitor m = new NetMonitor();
 
         m.updateRcvCounter(1);
         long rcvTime = m.getLastRcvTime();
 
-        Thread.sleep(10);
-
         m.updateSndCounter(1);
         long sndTime = m.getLastSndTime();
 
-        assert sndTime >= rcvTime;
+        // Epoch timestamps are wall-clock readings, not a monotonic elapsed-time source.
+        assert rcvTime > 0;
+        assert sndTime > 0;
+        assert m.getLastRcvTime() == rcvTime;
         assert m.getLastActiveTime() == Math.max(rcvTime, sndTime);
-        assert m.getLastActiveTime() == sndTime;
     }
 
     @Test

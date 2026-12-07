@@ -10,6 +10,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.net.SocketAddress;
 import net.hasor.cobble.concurrent.future.Future;
+
 /**
  * Transport-layer abstraction behind a client-side {@link NetChannel}.
  * @author 赵永春 (zyc@hasor.net)
@@ -36,6 +37,31 @@ public interface AsyncChannel extends Closeable {
      * @return remote SocketAddress
      */
     SocketAddress getRemoteAddress();
+
+    /** Return whether this transport supports shutting down input without closing output. */
+    boolean supportsInputShutdown();
+
+    /**
+     * Stop input without closing output. The Future completes after every admitted read has
+     * delivered its data, so an input-end event cannot overtake the last receive callback.
+     * Requires {@link #supportsInputShutdown()} to return true.
+     */
+    Future<Void> shutdownInput() throws IOException;
+
+    /** Return true after directional input shutdown or peer EOF has finished delivering input. */
+    boolean isInputShutdown();
+
+    /** Return whether this transport supports shutting down output without closing input. */
+    boolean supportsOutputShutdown();
+
+    /**
+     * Finish transport output without closing input. Requires {@link #supportsOutputShutdown()} to return true.
+     * The caller has already drained writes. Normal return confirms transport output shutdown.
+     */
+    void shutdownOutput() throws IOException;
+
+    /** Return true after directional output shutdown. Whole-channel closure is reported by {@link #isOpen()}. */
+    boolean isOutputShutdown();
 
     /**
      * Return whether this channel is currently open.

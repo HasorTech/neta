@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel;
 import java.util.concurrent.TimeUnit;
+
 /**
  * Base class for retryable event-loop tasks executed by {@link SoTaskExecutor}.
  * <p>When {@link #doWork} finishes, the task calls one of the state-setting methods below to
@@ -15,14 +16,16 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@link #finishTask()} - the task completed successfully and will not run again.</li>
  *   <li>{@link #continueTask()} - the task is not finished yet and should be queued again immediately.</li>
  *   <li>{@link #delayTask(int, TimeUnit)} - the task should be queued again after the specified
- *       delay, implemented through the shared
- *       {@link net.hasor.cobble.concurrent.timer.HashedWheelTimer}.</li>
+ *       delay, implemented through the executor's deadline scheduler.</li>
  *   <li>{@link #failedTask(Exception)} - the task failed. The owning executor completes the related
  *       Future exceptionally and does not run the task again.</li>
  * </ul>
  * <p>The {@code retryCnt} passed to {@link #doWork} starts at 0 and is incremented after each retry
  * caused by continue or delay. Subclasses can use it to implement backoff policies or maximum
  * retry limits.</p>
+ * <p>Cancelling the submission Future removes pending execution and prevents retries, but does
+ * not interrupt an already running body. To move a pending deadline earlier, cancel the old
+ * submission and submit a new task instance. Scheduling is not a real-time guarantee.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  * @see SoTaskExecutor

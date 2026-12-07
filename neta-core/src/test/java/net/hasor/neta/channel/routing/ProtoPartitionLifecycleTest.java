@@ -1,0 +1,145 @@
+/*
+ * Copyright 2008-2009 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * See the LICENSE.txt file for the full license.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+package net.hasor.neta.channel.routing;
+import java.util.List;
+import net.hasor.neta.channel.ProtoHelper;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
+    @Test
+    public void partitionPipelineShouldIsolateStateAndExposeLifecycleControl() throws Throwable {
+        final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
+        ManagedPartitionChannel managed = openChannel(1, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            controlRef[0] = partition.control();
+            partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
+        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+
+        try {
+            List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
+
+            managed.getChannel().receiveData(new PartitionMessage(1, "A", false));
+            managed.getChannel().receiveData(new PartitionMessage(2, "X", false));
+
+            Assertions.assertNotNull(controlRef[0]);
+            Assertions.assertEquals(2, controlRef[0].partitionSize());
+            Assertions.assertTrue(controlRef[0].contains(PartitionKey.newKey("1")));
+            Assertions.assertTrue(controlRef[0].contains(PartitionKey.newKey("2")));
+
+            Assertions.assertTrue(controlRef[0].closePartition(PartitionKey.newKey("1")));
+            Assertions.assertFalse(controlRef[0].contains(PartitionKey.newKey("1")));
+            Assertions.assertEquals(1, controlRef[0].partitionSize());
+
+            managed.getChannel().receiveData(new PartitionMessage(1, "B", true));
+            managed.getChannel().receiveData(new PartitionMessage(2, "Y", true));
+
+            Assertions.assertEquals(2, outbound.size());
+            Assertions.assertEquals("B", outbound.get(0).getBody());
+            Assertions.assertEquals("XY", outbound.get(1).getBody());
+
+            controlRef[0].closeAllPartitions();
+
+            Assertions.assertEquals(0, controlRef[0].partitionSize());
+            Assertions.assertFalse(controlRef[0].contains(PartitionKey.newKey("2")));
+        } finally {
+            managed.close();
+        }
+    }
+
+    @Test
+    public void partitionPipelineShouldFreezeNewCreationAndResumeLater() throws Throwable {
+        final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
+        ManagedPartitionChannel managed = openChannel(2, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            controlRef[0] = partition.control();
+            partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
+        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+
+        try {
+            List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
+
+            managed.getChannel().receiveData(new PartitionMessage(1, "A", false));
+            controlRef[0].lockCreation();
+
+            managed.getChannel().receiveData(new PartitionMessage(1, "B", true));
+            managed.getChannel().receiveData(new PartitionMessage(2, "DROP", true));
+
+            Assertions.assertEquals(1, outbound.size());
+            Assertions.assertEquals("AB", outbound.get(0).getBody());
+            Assertions.assertEquals(1, controlRef[0].partitionSize());
+            Assertions.assertFalse(controlRef[0].contains(PartitionKey.newKey("2")));
+
+            controlRef[0].unlockCreation();
+            managed.getChannel().receiveData(new PartitionMessage(2, "OK", true));
+
+            Assertions.assertEquals(2, outbound.size());
+            Assertions.assertEquals("OK", outbound.get(1).getBody());
+            Assertions.assertTrue(controlRef[0].contains(PartitionKey.newKey("2")));
+        } finally {
+            managed.close();
+        }
+    }
+
+    @Test
+    public void partitionPipelineShouldRequestCloseAndCommitOnNextOwnerRound() throws Throwable {
+        final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
+        ManagedPartitionChannel managed = openChannel(20, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            controlRef[0] = partition.control();
+            partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
+        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+
+        try {
+            List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
+            PartitionKey key1 = PartitionKey.newKey("1");
+
+            managed.getChannel().receiveData(new PartitionMessage(1, "A", false));
+
+            Assertions.assertTrue(controlRef[0].requestClose(key1));
+            Assertions.assertTrue(controlRef[0].contains(key1));
+            Assertions.assertTrue(controlRef[0].isClose(key1));
+
+            managed.getChannel().receiveData(new PartitionMessage(2, "B", true));
+
+            Assertions.assertFalse(controlRef[0].contains(key1));
+            Assertions.assertFalse(controlRef[0].isClose(key1));
+            Assertions.assertEquals(1, outbound.size());
+            Assertions.assertEquals(2, outbound.get(0).getPartitionId());
+            Assertions.assertEquals("B", outbound.get(0).getBody());
+        } finally {
+            managed.close();
+        }
+    }
+
+    @Test
+    public void partitionPipelineShouldRequestCloseAllAndCommitOnNextOwnerRound() throws Throwable {
+        final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
+        ManagedPartitionChannel managed = openChannel(21, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            controlRef[0] = partition.control();
+            partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
+        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+
+        try {
+            managed.getChannel().receiveData(new PartitionMessage(1, "A", false));
+            managed.getChannel().receiveData(new PartitionMessage(2, "B", false));
+
+            Assertions.assertEquals(2, controlRef[0].partitionSize());
+
+            controlRef[0].requestCloseAll();
+
+            Assertions.assertTrue(controlRef[0].isClose(PartitionKey.newKey("1")));
+            Assertions.assertTrue(controlRef[0].isClose(PartitionKey.newKey("2")));
+
+            managed.getChannel().fireEvent(Integer.class, 0);
+
+            Assertions.assertEquals(0, controlRef[0].partitionSize());
+            Assertions.assertFalse(controlRef[0].isClose(PartitionKey.newKey("1")));
+            Assertions.assertFalse(controlRef[0].isClose(PartitionKey.newKey("2")));
+        } finally {
+            managed.close();
+        }
+    }
+}

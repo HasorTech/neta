@@ -9,6 +9,7 @@ package net.hasor.neta.channel.routing;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.SoEvent;
+
 /**
  * Event-routing selector.
  * <p>When no branch has been selected yet, {@link ProtoRoutingDuplex} can call this selector to

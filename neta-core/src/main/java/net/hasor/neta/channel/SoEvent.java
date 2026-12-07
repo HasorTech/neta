@@ -7,13 +7,14 @@
  */
 package net.hasor.neta.channel;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Typed event object propagated through a {@link SoChannel} pipeline.
  * <p>Network events are side-band signals independent from normal data messages. Regular data
  * usually flows as raw bytes ({@link ByteBuf}) or decoded objects, while events represent
  * protocol-level state changes such as:</p>
  * <ul>
- *   <li>TLS handshake completion ({@code SslHandshakeEvent})</li>
+ *   <li>TLS handshake start/completion ({@code SslHandshakeEvent}, distinguished by its phase)</li>
  *   <li>Receiving TLS close-notify ({@code SslCloseNotifyEvent})</li>
  *   <li>SCTP association state changes ({@code SctpNotificationEvent})</li>
  * </ul>

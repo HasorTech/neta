@@ -6,21 +6,23 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-
-import org.junit.Test;
-
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.neta.bytebuf.ByteBuf;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Tests for {@link SoSndContext} queue operations.
  * @author test
  */
 public class SoSndContextTest {
+    @RegisterExtension
+    public final SoSndTestResources resources = new SoSndTestResources();
 
     private SoSndData createData(byte... bytes) {
         ByteBuf[] bufs = new ByteBuf[] { ByteBuf.wrap(bytes) };
-        return new SoSndData(bytes.length, bufs, new BasicFuture<>(), null);
+        return this.resources.create(bytes.length, bufs);
     }
 
     @Test
@@ -49,6 +51,9 @@ public class SoSndContextTest {
 
         assert ctx.isEmpty();
         assert ctx.popData() == null;
+        popped1.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
+        popped2.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
+        org.junit.jupiter.api.Assertions.assertFalse(ctx.hasPendingData());
     }
 
     @Test
@@ -63,6 +68,8 @@ public class SoSndContextTest {
 
         peeked = ctx.peekData();
         assert peeked == d;
+        ctx.purge(null);
+        org.junit.jupiter.api.Assertions.assertFalse(ctx.hasPendingData());
     }
 
     @Test
@@ -89,6 +96,52 @@ public class SoSndContextTest {
     }
 
     @Test
+    public void purge_withoutCauseStillFailsPendingSends() {
+        SoSndContext context = new SoSndContext();
+        BasicFuture<NetChannel> result = new BasicFuture<>();
+        ByteBuf source = ByteBuf.wrap(new byte[] { 1 });
+        context.offer(new SoSndData(1, new Object[] { source }, result, null));
+        context.purge(null);
+
+        org.junit.jupiter.api.Assertions.assertTrue(result.isDone());
+        Assertions.assertInstanceOf(SoUnfinishedSndException.class, result.getCause());
+        org.junit.jupiter.api.Assertions.assertTrue(source.isFree());
+        org.junit.jupiter.api.Assertions.assertTrue(context.isEmpty());
+        org.junit.jupiter.api.Assertions.assertFalse(context.hasPendingData());
+    }
+
+    @Test
+    public void dequeuingDoesNotCompleteAnAdmittedSend() {
+        SoSndContext context = new SoSndContext();
+        SoSndData data = createData((byte) 1);
+        context.offer(data);
+
+        org.junit.jupiter.api.Assertions.assertSame(data, context.popData());
+        org.junit.jupiter.api.Assertions.assertTrue(context.isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(context.hasPendingData());
+        data.completed();
+        org.junit.jupiter.api.Assertions.assertFalse(context.hasPendingData());
+        data.completed();
+        data.failed(new IllegalStateException("late failure"));
+        org.junit.jupiter.api.Assertions.assertFalse(context.hasPendingData());
+    }
+
+    @Test
+    public void purgingQueuedDataDoesNotForgetADequeuedSend() {
+        SoSndContext context = new SoSndContext();
+        SoSndData active = createData((byte) 1);
+        context.offer(active);
+        context.offer(createData((byte) 2));
+        org.junit.jupiter.api.Assertions.assertSame(active, context.popData());
+        context.purge(null);
+
+        org.junit.jupiter.api.Assertions.assertTrue(context.isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(context.hasPendingData());
+        active.failed(new IllegalStateException("delivery failed"));
+        org.junit.jupiter.api.Assertions.assertFalse(context.hasPendingData());
+    }
+
+    @Test
     public void fifoOrder() {
         SoSndContext ctx = new SoSndContext();
         SoSndData d1 = createData((byte) 1);
@@ -103,5 +156,9 @@ public class SoSndContextTest {
         assert ctx.popData() == d2;
         assert ctx.popData() == d3;
         assert ctx.isEmpty();
+        d1.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
+        d2.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
+        d3.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
+        org.junit.jupiter.api.Assertions.assertFalse(ctx.hasPendingData());
     }
 }

@@ -20,10 +20,11 @@ public class PlayLoadObject implements PlayLoad {
     private final boolean      inbound;
     private final boolean      outbound;
 
-    PlayLoadObject(Object data, Throwable error, SoChannel<?> source, boolean inbound, boolean outbound) {
+    private PlayLoadObject(Object data, Throwable error, SoChannel<?> source, boolean inbound, boolean outbound) {
         this.success = error == null;
         this.data = data;
         this.error = error;
+
         this.source = source;
         this.inbound = inbound;
         this.outbound = outbound;

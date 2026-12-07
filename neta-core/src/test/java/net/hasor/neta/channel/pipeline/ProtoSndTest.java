@@ -1,0 +1,140 @@
+/*
+ * Copyright 2008-2009 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * See the LICENSE.txt file for the full license.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+package net.hasor.neta.channel.pipeline;
+import java.util.ArrayList;
+import java.util.List;
+import net.hasor.cobble.StringUtils;
+import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.virtual.VrtChannel;
+import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Test;
+
+/**
+ * @author 赵永春 (zyc@hasor.net)
+ * @version : 2022-11-01
+ */
+public class ProtoSndTest extends AbstractStackTest {
+    @Test
+    public void nextTest_1() throws Throwable {
+        List<String> decoderFinishCnt = new ArrayList<>();
+        List<String> decoderFailedCnt = new ArrayList<>();
+        List<String> encoderFinishCnt = new ArrayList<>();
+        List<String> encoderFailedCnt = new ArrayList<>();
+
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
+                .nextDuplex(doNextHandler("1Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("1Enc", encoderFinishCnt, encoderFailedCnt)) // rcv/snd +1
+                .nextDuplex(doNextHandler("2Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("2Enc", encoderFinishCnt, encoderFailedCnt)) // rcv/snd +1
+                .nextDuplex(doNextHandler("3Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("3Enc", encoderFinishCnt, encoderFailedCnt)) // rcv/snd +1
+                .build();
+
+        // use VrtChannel test decoder/encoder
+        NetManager neta = new NetManager();
+        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asDefault());
+
+        ArrayList<Object> output = new ArrayList<>();
+        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+            output.add(data.getData());
+        });
+
+        channel.sendData(123);// SND -> NET
+        assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoNext,1EncDoNext");
+        assert output.size() == 1 && output.get(0).equals(123);
+    }
+
+    @Test
+    public void errorTest_1() throws Throwable {
+        List<String> decoderFinishCnt = new ArrayList<>();
+        List<String> decoderFailedCnt = new ArrayList<>();
+        List<String> encoderFinishCnt = new ArrayList<>();
+        List<String> encoderFailedCnt = new ArrayList<>();
+
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
+                .nextDuplex(doNextHandler("1Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("1Enc", encoderFinishCnt, encoderFailedCnt)) // rcv/snd +1
+                .nextDuplex(doNextHandler("2Dec", decoderFinishCnt, decoderFailedCnt), doThrowHandler("2Enc", encoderFinishCnt, encoderFailedCnt))// rcv/snd(Err) +1
+                .nextDuplex(doNextHandler("3Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("3Enc", encoderFinishCnt, encoderFailedCnt)) // rcv/snd +1
+                .build();
+
+        // use VrtChannel test decoder/encoder
+        NetManager neta = new NetManager();
+        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asDefault());
+
+        ArrayList<Object> output = new ArrayList<>();
+        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+            output.add(data.getError());
+        });
+
+        channel.sendData(123);// SND -> NET
+        assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoThrow");
+        assert StringUtils.equals(StringUtils.join(encoderFailedCnt.toArray(), ","), "2EncErrThrow,1EncErrNext");
+        assert output.size() == 1 && output.get(0) instanceof IllegalArgumentException;
+    }
+
+    @Test
+    public void retryTest_1() throws Throwable {
+        List<String> decoderFinishCnt = new ArrayList<>();
+        List<String> decoderFailedCnt = new ArrayList<>();
+        List<String> encoderFinishCnt = new ArrayList<>();
+        List<String> encoderFailedCnt = new ArrayList<>();
+
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
+                .nextDuplex(doNextHandler("1Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("1Enc", encoderFinishCnt, encoderFailedCnt))//
+                .nextDuplex(doNextHandler("2Dec", decoderFinishCnt, decoderFailedCnt), doRetryHandler("2Enc", encoderFinishCnt, encoderFailedCnt, 2))//
+                .nextDuplex(doNextHandler("3Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("3Enc", encoderFinishCnt, encoderFailedCnt))//
+                .build();
+
+        // use VrtChannel test decoder/encoder
+        NetManager neta = new NetManager();
+        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
+
+        ArrayList<Object> output = new ArrayList<>();
+        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+            output.add(data.getData());
+        });
+
+        channel.sendData(123);// SND -> NET
+        assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoRetry,2EncDoRetry,2EncDoRetry,1EncDoNext");
+        assert StringUtils.equals(StringUtils.join(encoderFailedCnt.toArray(), ","), "");
+        assert output.size() == 1 && output.get(0).equals(123);
+    }
+
+    @Test
+    public void exitTest_1() throws Throwable {
+        List<String> decoderFinishCnt = new ArrayList<>();
+        List<String> decoderFailedCnt = new ArrayList<>();
+        List<String> encoderFinishCnt = new ArrayList<>();
+        List<String> encoderFailedCnt = new ArrayList<>();
+
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
+                .nextDuplex(doNextHandler("1Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("1Enc", encoderFinishCnt, encoderFailedCnt))//
+                .nextDuplex(doNextHandler("2Dec", decoderFinishCnt, decoderFailedCnt), doExitHandler("2Enc", encoderFinishCnt, encoderFailedCnt))//
+                .nextDuplex(doNextHandler("3Dec", decoderFinishCnt, decoderFailedCnt), doNextHandler("3Enc", encoderFinishCnt, encoderFailedCnt))//
+                .build();
+
+        // use VrtChannel test decoder/encoder
+        NetManager neta = new NetManager();
+        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
+
+        ArrayList<Object> output = new ArrayList<>();
+        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+            output.add(data.getData());
+        });
+
+        channel.sendData(123);// SND -> NET
+        assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
+        assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoExit");
+        assert StringUtils.equals(StringUtils.join(encoderFailedCnt.toArray(), ","), "");
+        assert output.isEmpty();
+    }
+}

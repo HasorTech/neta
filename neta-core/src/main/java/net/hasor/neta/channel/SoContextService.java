@@ -18,7 +18,6 @@ import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.timer.HashedWheelTimer;
 import net.hasor.cobble.concurrent.timer.TimerTask;
-import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
@@ -38,39 +37,40 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
  * @see NetManager
  */
 public class SoContextService implements SoContext {
-    private static final Logger                   logger    = Logger.getLogger(SoContextService.class);
-    private final        AtomicLong               nextID    = new AtomicLong(0);
-    private final        NetConfig                config;
-    private final        NetManager               manager;
-    private final        ByteBufAllocator         allocator;
-    private final        ClassLoader              useClassLoader;
-    private final        SoThreadFactory          useSoThreadFactory;
-    //
-    private final        Queue<SubscriptionEntry> listeners = new ConcurrentLinkedQueue<>();
-    //
-    private final        HashedWheelTimer         globalTimer;
-    private final        ExecutorService          ioExecutor;
-    private final        SoTaskExecutor           eventExecutor;
-    private final        ReentrantReadWriteLock   closeSyncLock;
-    private final        Map<Long, SoChannel<?>>  channelMap;
-    private final        Queue<NetChannel>        channelList;
-    private final        Queue<NetListen>         listenList;
-    private volatile     boolean                  closeStatus;
+    private static final ThreadLocal<Boolean> IO_THREAD = new ThreadLocal<>();
+    private static final Logger               logger    = Logger.getLogger(SoContextService.class);
+    private final        AtomicLong           nextID    = new AtomicLong(0);
+    private final        NetConfig            config;
+    private final        NetManager           manager;
+    private final        ByteBufAllocator     allocator;
+
+    private final Queue<SubscriptionEntry> listeners = new ConcurrentLinkedQueue<>();
+
+    private final    HashedWheelTimer        globalTimer;
+    private final    ExecutorService         ioExecutor;
+    private final    SoTaskExecutor          eventExecutor;
+    private final    ReentrantReadWriteLock  closeSyncLock;
+    private final    Map<Long, SoChannel<?>> channelMap;
+    private final    Queue<NetChannel>       channelList;
+    private final    Queue<NetListen>        listenList;
+    private volatile boolean                 closeStatus;
 
     SoContextService(NetConfig netConf, NetManager manager) {
         this.manager = manager;
         this.allocator = netConf.getBufAllocator() == null ? ByteBufAllocator.DEFAULT : netConf.getBufAllocator();
         this.config = Objects.requireNonNull(netConf);
-        this.useClassLoader = this.config.getClassLoader() == null ? SoContextService.class.getClassLoader() : this.config.getClassLoader();
+        ClassLoader classLoader = this.config.getClassLoader();
+        if (classLoader == null) {
+            classLoader = SoContextService.class.getClassLoader();
+        }
 
-        if (netConf.getThreadFactory() == null) {
-            this.useSoThreadFactory = (loader, nameTemplate) -> ThreadUtils.threadFactory(loader, nameTemplate, true);
-        } else {
-            this.useSoThreadFactory = netConf.getThreadFactory();
+        SoThreadFactory threadFactory = netConf.getThreadFactory();
+        if (threadFactory == null) {
+            threadFactory = (loader, nameTemplate) -> ThreadUtils.threadFactory(loader, nameTemplate, true);
         }
 
         // timer
-        ThreadFactory timerThread = ThreadUtils.daemonThreadFactory(this.useClassLoader, "Neta-Timer");
+        ThreadFactory timerThread = ThreadUtils.daemonThreadFactory(classLoader, "Neta-Timer");
         this.globalTimer = new HashedWheelTimer(timerThread, 50, TimeUnit.MILLISECONDS);
         this.globalTimer.start();
 
@@ -79,22 +79,32 @@ public class SoContextService implements SoContext {
         if (defaultProcess < 1) {
             defaultProcess = Math.max(Runtime.getRuntime().availableProcessors() / 4, 1);
         }
-        ThreadFactory ioThreadFactory = this.useSoThreadFactory.newFactory(this.useClassLoader, "Neta-IO-%s");
-        this.ioExecutor = Executors.newFixedThreadPool(defaultProcess, ioThreadFactory);
+        ThreadFactory ioThreadFactory = threadFactory.newFactory(classLoader, "Neta-IO-%s");
+        this.ioExecutor = Executors.newFixedThreadPool(defaultProcess, task -> ioThreadFactory.newThread(() -> {
+            IO_THREAD.set(Boolean.TRUE);
+            try {
+                task.run();
+            } finally {
+                IO_THREAD.remove();
+            }
+        }));
 
         // task exec
         int taskWorkSize = netConf.getTaskThreads();
         if (taskWorkSize < 1) {
             taskWorkSize = Runtime.getRuntime().availableProcessors();
         }
-        this.eventExecutor = new SoTaskExecutor(this.config, this.useClassLoader, this.useSoThreadFactory, taskWorkSize, this.globalTimer);
+        this.eventExecutor = new SoTaskExecutor(this.config, classLoader, threadFactory, taskWorkSize);
 
-        //
         this.closeStatus = false;
         this.closeSyncLock = new ReentrantReadWriteLock(true);
         this.channelMap = new ConcurrentHashMap<>();
         this.channelList = new ConcurrentLinkedQueue<>();
         this.listenList = new ConcurrentLinkedQueue<>();
+    }
+
+    static boolean isIoThread() {
+        return Boolean.TRUE.equals(IO_THREAD.get());
     }
 
     private static void doCloseChannel(boolean now, SoChannel<?> channel, List<Future<?>> waitFinish) {
@@ -133,7 +143,7 @@ public class SoContextService implements SoContext {
         }
     }
 
-    /** Return the I/O thread pool executor. */
+    /** Return the I/O executor. Its transport owner controls shutdown; callers must not stop it independently. */
     public ExecutorService getIoExecutor() {
         return this.ioExecutor;
     }
@@ -187,16 +197,9 @@ public class SoContextService implements SoContext {
         }
 
         // init
-        if (init && channel instanceof NetChannel) {
-            NetChannel netChannel = (NetChannel) channel;
-            ProtoStackChain protoStack = netChannel.protoStack;
-            ProtoContextService protoCtx = netChannel.protoCtx;
-
+        if (init && channel instanceof NetChannel netChannel) {
             try {
-                protoStack.onInit(protoCtx);
-                if (!channel.isClose()) {
-                    protoStack.onActive(protoCtx);
-                }
+                netChannel.initPipeline();
             } catch (Throwable e) {
                 // Roll back registration if initialization fails.
                 this.channelMap.remove(channel.getChannelId());
@@ -256,18 +259,29 @@ public class SoContextService implements SoContext {
             prefix = "event";
         }
 
-        boolean hasProcessed = false;
-        for (SubscriptionEntry listener : this.listeners) {
-            try {
-                hasProcessed = hasProcessed | listener.dispatch(data);
-            } catch (Exception e) {
-                logger.error(prefix + "(" + data.getSource().getChannelId() + ") trigger " + listener.listener.getClass().getName() + " has error " + e.getMessage(), e);
+        boolean hasDelivered = false;
+        try {
+            for (SubscriptionEntry listener : this.listeners) {
+                try {
+                    if (listener.matches(data)) {
+                        // Ownership is delivered even if the callback subsequently throws.
+                        hasDelivered = true;
+                        listener.dispatch(data);
+                    }
+                } catch (Exception e) {
+                    logger.error(prefix + "(" + data.getSource().getChannelId() + ") trigger " + listener.listener.getClass().getName() + " has error " + e.getMessage(), e);
+                }
             }
-        }
 
-        if (!hasProcessed && logger.isDebugEnabled()) {
-            String msg = prefix + "(" + data.getSource().getChannelId() + ") There are no program at the tail of the ProtoStackChain, Skipping event: ";
-            logger.debug(msg + data.getData());
+            if (!hasDelivered && logger.isDebugEnabled()) {
+                String msg = prefix + "(" + data.getSource().getChannelId() + ") There are no program at the tail of the ProtoStackChain, Skipping event: ";
+                logger.debug(msg + data.getData());
+            }
+        } finally {
+            // Inbound queues transfer ownership; virtual outbound events borrow send-request data.
+            if (!hasDelivered && data.isSuccess() && data.isInbound()) {
+                SoUtils.release(data.getData());
+            }
         }
     }
 
@@ -312,12 +326,13 @@ public class SoContextService implements SoContext {
         // Close all NetChannel instances.
         while (!this.channelList.isEmpty()) {
             NetChannel channel = this.channelList.poll();
-            if (channel == null || channel.isClose()) {
+            if (channel == null) {
                 continue;
             }
+
             if (channel instanceof SoSubChannel) {
                 SoChannel<?> parent = ((SoSubChannel) channel).getParent();
-                if (parent != null && !parent.isClose()) {
+                if (parent != null) {
                     doCloseChannel(now, parent, waitFinish);// close parent first
                 }
             }
@@ -339,20 +354,23 @@ public class SoContextService implements SoContext {
      * <p>This method may be called repeatedly. Resources that are already closed are skipped.</p>
      */
     public void shutdown() {
+        this.shutdown(true);
+    }
+
+    void shutdown(boolean shutdownIoExecutor) {
         if (this.ioExecutor != null) {
-            this.ioExecutor.shutdown();
+            if (shutdownIoExecutor) {
+                this.ioExecutor.shutdown();
+            }
             try {
                 if (!this.ioExecutor.awaitTermination(3, TimeUnit.SECONDS)) {
-                    this.ioExecutor.shutdownNow();
-                    if (!this.ioExecutor.awaitTermination(3, TimeUnit.SECONDS)) {
-                        logger.error("Pool did not terminate");
-                    }
+                    logger.warn("IO executor is still draining completion callbacks.");
                 }
             } catch (InterruptedException ie) {
-                this.ioExecutor.shutdownNow();
+                // Queued native completions own buffers and must not be discarded.
                 Thread.currentThread().interrupt();
             }
-            if (this.config.isPrintLog()) {
+            if (this.config.isPrintLog() && this.ioExecutor.isTerminated()) {
                 logger.info("shutdown ioExecutor done.");
             }
         }
@@ -404,18 +422,12 @@ public class SoContextService implements SoContext {
             return;
         }
 
-        if (!(channel instanceof NetChannel)) {
+        if (!(channel instanceof NetChannel netChannel)) {
             logger.error("only NetChannel can notifyRcvEvent. channelId : " + channelId);
             return;
         }
 
-        try {
-            NetChannel netChannel = (NetChannel) channel;
-            netChannel.protoStack.onRcvEvent(netChannel.protoCtx, stackName, event);
-        } catch (Throwable e) {
-            SoException ee = e instanceof SoException ? (SoException) e : new SoRcvException(e.getMessage(), e);
-            this.notifyRcvChannelException(channelId, false, ee);
-        }
+        netChannel.dispatchEvent(true, stackName, event);
     }
 
     /**
@@ -431,18 +443,12 @@ public class SoContextService implements SoContext {
             return;
         }
 
-        if (!(channel instanceof NetChannel)) {
+        if (!(channel instanceof NetChannel netChannel)) {
             logger.error("only NetChannel can notifySndEvent. channelId : " + channelId);
             return;
         }
 
-        try {
-            NetChannel netChannel = (NetChannel) channel;
-            netChannel.protoStack.onSndEvent(netChannel.protoCtx, stackName, event);
-        } catch (Throwable e) {
-            SoException ee = e instanceof SoException ? (SoException) e : new SoSndException(e.getMessage(), e);
-            this.notifySndChannelException(channelId, false, ee);
-        }
+        netChannel.dispatchEvent(false, stackName, event);
     }
 
     /**
@@ -492,13 +498,16 @@ public class SoContextService implements SoContext {
      */
     public void notifyRcvChannelData(long channelId, Object... rcvData) {
         SoChannel<?> channel = this.channelMap.get(channelId);
-        if (channel == null) {
-            logger.error("notifyRcvFailed, channel not found. channelId : " + channelId);
-            return;
-        }
-
         if (!(channel instanceof NetChannel)) {
-            logger.error("only NetChannel can notifyData. channelId : " + channelId);
+            if (channel == null) {
+                logger.error("notifyRcvFailed, channel not found. channelId : " + channelId);
+            } else {
+                logger.error("only NetChannel can notifyData. channelId : " + channelId);
+            }
+            if (rcvData != null) {
+                for (Object input : rcvData)
+                    SoUtils.release(input);
+            }
             return;
         }
 
@@ -575,7 +584,7 @@ public class SoContextService implements SoContext {
         }
     }
 
-    private void doCloseChannel(SoChannel<?> channel, String message, Throwable e) {
+    void doCloseChannel(SoChannel<?> channel, String message, Throwable e) {
         if (e == null) {
             if (this.config.isPrintLog()) {
                 logger.info("channel(" + channel.getChannelId() + ") " + message);
@@ -584,43 +593,25 @@ public class SoContextService implements SoContext {
             logger.error(message, e);
         }
 
-        // Clean the write queue.
-        if (channel instanceof NetChannel) {
-            NetChannel netChannel = (NetChannel) channel;
-            IOUtils.closeQuietly(netChannel.asyncChannel);
-            netChannel.closeStatus.set(true);
-
-            // Purge pending data.
-            netChannel.wContext.purge(e);
-
-            // Trigger close callbacks.
-            try {
-                netChannel.protoStack.onClose(netChannel.protoCtx);
-            } catch (Exception ignore) {
-                //
-            } finally {
-                NetListen forListen = netChannel.getListen();
-                if (forListen != null) {
-                    forListen.notifyClose(netChannel);
-                }
-
-                this.channelMap.remove(channel.getChannelId());
-                this.channelList.remove(netChannel);
-            }
-
-            try {
-                netChannel.closeFuture.completed(netChannel);
-            } catch (Exception ignore) {
-                //
-            }
+        if (channel instanceof NetChannel netChannel) {
+            netChannel.dispose(e);
         } else {
-            NetListen netListen = (NetListen) channel;
-            IOUtils.closeQuietly(netListen.channel);
-            netListen.closeStatus.set(true);
+            ((NetListen) channel).dispose();
+        }
+    }
 
+    /** Remove a disposed endpoint and update listener accounting before close listeners run. */
+    void unregisterChannel(SoChannel<?> channel) {
+        if (channel instanceof NetChannel netChannel) {
+            NetListen forListen = netChannel.getListen();
+            if (forListen != null) {
+                forListen.notifyClose(netChannel);
+            }
+            this.channelMap.remove(channel.getChannelId());
+            this.channelList.remove(netChannel);
+        } else {
             this.channelMap.remove(channel.getChannelId());
             this.listenList.remove(channel);
-            logger.info("listen(" + channel.getChannelId() + ") closed, port :" + netListen.getListenPort());
         }
     }
 
@@ -636,6 +627,7 @@ public class SoContextService implements SoContext {
             this.select = select;
             this.mode = mode;
             this.listener = listener;
+
             this.eventQueue = mode == SubscribeMode.ASYNC ? new ConcurrentLinkedQueue<>() : null;
             this.draining = mode == SubscribeMode.ASYNC ? new AtomicBoolean(false) : null;
             this.active = new AtomicBoolean(true);
@@ -657,30 +649,25 @@ public class SoContextService implements SoContext {
             SoContextService.this.listeners.remove(this);
         }
 
-        private boolean dispatch(PlayLoad data) {
-            if (!this.active.get()) {
-                return false;
-            }
-            if (this.select != null && !this.select.test(data)) {
-                return false;
-            }
+        private boolean matches(PlayLoad data) {
+            return this.active.get() && (this.select == null || this.select.test(data));
+        }
 
+        private void dispatch(PlayLoad data) {
             if (this.mode == SubscribeMode.SYNC) {
                 this.listener.onEvent(data);
             } else {
                 this.eventQueue.offer(this.retainForAsync(data));
                 this.scheduleDrain();
             }
-            return true;
         }
 
         private PlayLoad retainForAsync(PlayLoad data) {
             Object eventData = data.getData();
-            if (!(eventData instanceof ByteBuf) || !data.isSuccess()) {
+            if (!(eventData instanceof ByteBuf byteBuf) || !data.isSuccess()) {
                 return data;
             }
 
-            ByteBuf byteBuf = (ByteBuf) eventData;
             return PlayLoadObject.of(data.getSource(), byteBuf.retain(), data.isInbound(), data.isOutbound());
         }
 
@@ -723,6 +710,7 @@ public class SoContextService implements SoContext {
                     if (!this.active.get() || this.eventQueue.isEmpty() || !this.draining.compareAndSet(false, true)) {
                         return;
                     }
+
                     continue;
                 }
 

@@ -9,6 +9,7 @@ package net.hasor.neta.channel.routing;
 import java.util.Collection;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoPartitionDuplex;
+import net.hasor.neta.channel.SoEvent;
 
 /**
  * Partition control interface exposed by {@link ProtoPartitionBuilder} and backed by
@@ -38,12 +39,18 @@ public interface ProtoPartitionControl {
     /** Return the number of currently active partitions. */
     int partitionSize();
 
-    //
+    /**
+     * Deliver an event inside an existing partition without routing or creating a partition.
+     * Call from an owning pipeline callback; this does not schedule cross-thread delivery.
+     * The event stays inside the selected partition and its payload remains caller-owned.
+     * @return true if the partition exists and its handlers do not consume the event
+     */
+    boolean fireEvent(PartitionKey key, SoEvent event, boolean isRcv) throws Throwable;
 
-    /** Request closing the specified partition after the current owner round drains pending output. */
+    /** Request closing the specified partition in an owner round after its callbacks and framework-owned receive/send queues drain. */
     boolean requestClose(PartitionKey key);
 
-    /** Request closing all active partitions after the current owner round drains pending output. */
+    /** Request closing all active partitions in an owner round after their callbacks and framework-owned receive/send queues drain. */
     void requestCloseAll();
 
     /** Close and remove the specified partition immediately if it exists. */

@@ -9,6 +9,7 @@ package net.hasor.neta.channel;
 import java.net.SocketAddress;
 import java.util.function.Predicate;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+
 /**
  * Central service context that manages all {@link NetChannel} and {@link NetListen} instances.
  * <p>It is owned by {@link NetManager} and exposes a unified runtime entry point to channels,
@@ -49,6 +50,24 @@ public interface SoContext {
      * @return {@code true} if the channel is missing or closed
      */
     boolean isClose(long channelId);
+
+    /** Return true if transport input or the receive pipeline has ended, or the channel is missing or closed. */
+    default boolean isInputClosed(long channelId) {
+        SoChannel<?> channel = this.findChannel(channelId);
+        return channel == null || channel.isInputClosed();
+    }
+
+    /** Return true if output has ended, or the channel is missing or closed. */
+    default boolean isOutputClosed(long channelId) {
+        SoChannel<?> channel = this.findChannel(channelId);
+        return channel == null || channel.isOutputClosed();
+    }
+
+    /** Return true if the channel exists with exactly one direction closed. */
+    default boolean isHalfClosed(long channelId) {
+        SoChannel<?> channel = this.findChannel(channelId);
+        return channel != null && channel.isHalfClosed();
+    }
 
     /**
      * Find the channel object registered in the current context by channel ID.

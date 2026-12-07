@@ -11,8 +11,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.function.Release;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ProtoQueueSkipTest {
     @Test
@@ -35,6 +35,7 @@ public class ProtoQueueSkipTest {
                     assertEquals(skipped != 4, fixture.owner.hasQueue("pending"));
                 }
                 fixture.owner.clearAndRelease();
+
                 assertEquals(Arrays.asList(1, 2, 3), released);
                 assertEquals(8, fixture.owner.slotSize());
             }
@@ -42,7 +43,7 @@ public class ProtoQueueSkipTest {
     }
 
     @Test
-    public void everyReleaseObservesTheWholePrefixBeforeRemoval() {
+    public void everyReleaseObservesDetachedPrefixAndReservedCapacity() {
         for (boolean sub : new boolean[] { false, true }) {
             Fixture fixture = new Fixture(sub, 4);
             List<Integer> sizes = new ArrayList<>();
@@ -55,9 +56,10 @@ public class ProtoQueueSkipTest {
             };
             assertTrue(fixture.writer.offerMessage(Arrays.asList(value, value, value)));
             fixture.reader.skipMessage(3);
-            assertEquals(Arrays.asList(3, 3, 3), sizes);
+
+            assertEquals(Arrays.asList(0, 0, 0), sizes);
             assertEquals(Arrays.asList(1, 1, 1), slots);
-            assertEquals(Arrays.asList(value, value, value), heads);
+            assertEquals(Arrays.asList(null, null, null), heads);
             assertEquals(0, fixture.reader.queueSize());
             assertEquals(4, fixture.owner.slotSize());
         }
@@ -78,10 +80,11 @@ public class ProtoQueueSkipTest {
                 };
                 assertTrue(fixture.writer.offerMessage(first));
                 for (int i = 1; i < count; i++) {
-                    assertTrue(fixture.writer.offerMessage((Release) originalReleased::incrementAndGet));
+                    assertTrue(fixture.writer.offerMessage(originalReleased::incrementAndGet));
                 }
                 fixture.reader.skipMessage(count);
-                assertEquals(Arrays.asList(true), accepted);
+
+                assertEquals(List.of(true), accepted);
                 assertEquals(count, originalReleased.get());
                 assertEquals(0, appendedReleased.get());
                 assertEquals(1, fixture.reader.queueSize());
@@ -92,6 +95,7 @@ public class ProtoQueueSkipTest {
                     assertSame(fixture.reader, fixture.owner.queueView("pending"));
                 }
                 fixture.reader.skipMessage(1);
+
                 assertEquals(1, appendedReleased.get());
                 assertEquals(count + 1, fixture.owner.slotSize());
             }
@@ -105,11 +109,13 @@ public class ProtoQueueSkipTest {
             AtomicInteger rejectedReleased = new AtomicInteger();
             Release rejected = rejectedReleased::incrementAndGet;
             List<Boolean> accepted = new ArrayList<>();
-            assertTrue(fixture.writer.offerMessage((Release) () -> accepted.add(fixture.writer.offerMessage(rejected))));
+            assertTrue(fixture.writer.offerMessage(() -> accepted.add(fixture.writer.offerMessage(rejected))));
             fixture.reader.skipMessage(1);
-            assertEquals(Arrays.asList(false), accepted);
+
+            assertEquals(List.of(false), accepted);
             assertEquals(1, fixture.owner.slotSize());
             assertEquals(0, rejectedReleased.get());
+
             rejected.release();
             assertEquals(1, rejectedReleased.get());
         }
@@ -126,6 +132,7 @@ public class ProtoQueueSkipTest {
             };
             assertTrue(fixture.writer.offerMessage(Arrays.asList(failure, null, released::incrementAndGet)));
             fixture.reader.skipMessage(3);
+
             assertEquals(2, released.get());
             assertEquals(0, fixture.reader.queueSize());
             assertEquals(3, fixture.owner.slotSize());
@@ -141,19 +148,23 @@ public class ProtoQueueSkipTest {
         assertTrue(queue.subQueue("pending").offerMessage(value));
         ProtoRcvQueueView<Release> closed = queue.queueView("pending");
         closed.skipMessage(1);
+
         assertTrue(queue.subQueue("pending").offerMessage(value));
         assertTrue(queue.subQueue("sibling").offerMessage(value));
         ProtoRcvQueueView<Release> replacement = queue.queueView("pending");
         assertNotSame(closed, replacement);
         closed.skipMessage(Integer.MAX_VALUE);
+
         assertEquals(1, released.get());
         assertEquals(2, queue.slotSize());
         assertSame(value, replacement.peekMessage());
         assertSame(value, queue.queueView("sibling").peekMessage());
         replacement.skipMessage(1);
+
         assertFalse(queue.hasQueue("pending"));
         assertTrue(queue.hasQueue("sibling"));
         queue.clearAndRelease();
+
         assertEquals(3, released.get());
         assertEquals(4, queue.slotSize());
     }
@@ -163,7 +174,7 @@ public class ProtoQueueSkipTest {
         final ProtoRcvData<Release> reader;
         final ProtoSndData<Release> writer;
 
-        Fixture(boolean sub, int capacity) {
+        private Fixture(boolean sub, int capacity) {
             this.owner = new ProtoQueue<>(capacity);
             this.writer = sub ? this.owner.subQueue("pending") : this.owner;
             this.reader = sub ? this.owner.queueView("pending") : this.owner;

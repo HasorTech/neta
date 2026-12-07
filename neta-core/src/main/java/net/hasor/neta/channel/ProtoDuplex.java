@@ -8,6 +8,7 @@
 package net.hasor.neta.channel;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Bidirectional protocol node used inside {@link ProtoStackChain}.
  * <p>A duplexer can observe traffic in both directions. During receive processing
@@ -39,6 +40,11 @@ public interface ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
     /**
      * Called when a network event arrives. Return {@code true} to continue propagation or
      * {@code false} to consume the event.
+     * <p>Each node receives its own {@link SoInputCloseEvent} after its producer finishes.
+     * Use {@link SoInputCloseEvent#defer()} when buffered decoding or asynchronous work must
+     * finish before downstream EOF. Complete that Future, or publish SoInputCloseEvent through
+     * the receive context after producing the final output. The boolean return consumes the local
+     * notification; it does not acknowledge completion or suppress downstream lifecycle notifications.</p>
      */
     default boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
         return true;

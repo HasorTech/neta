@@ -6,16 +6,14 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.data;
-
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ReferenceHolder;
+import org.junit.jupiter.api.Test;
 
 /**
  * Extended tests for {@link ProtoQueue} covering edge cases not in ProtoQueueTest.
@@ -66,15 +64,15 @@ public class ProtoQueueExTest {
 
         List<String> peeked = q.peekMessage(2);
         assert peeked.size() == 2;
-        assert peeked.get(0).equals("a");
-        assert peeked.get(1).equals("b");
+        assert StringUtils.equals(peeked.get(0), "a");
+        assert StringUtils.equals(peeked.get(1), "b");
         // queue size unchanged
         assert q.queueSize() == 3;
 
         // peek again returns same items
         List<String> peeked2 = q.peekMessage(2);
         assert peeked2.size() == 2;
-        assert peeked2.get(0).equals("a");
+        assert StringUtils.equals(peeked2.get(0), "a");
     }
 
     @Test
@@ -108,7 +106,7 @@ public class ProtoQueueExTest {
         q.offerMessage("hello");
 
         String val = q.peekMessage();
-        assert "hello".equals(val);
+        assert StringUtils.equals("hello", val);
         assert q.queueSize() == 1;
     }
 
@@ -172,7 +170,7 @@ public class ProtoQueueExTest {
         q.offerMessage("abc");
 
         String val = q.takeMessage();
-        assert "abc".equals(val);
+        assert StringUtils.equals("abc", val);
         assert q.queueSize() == 0;
     }
 

@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * One logical write request carrying one or more {@link ByteBuf} fragments plus a completion
  * {@link Future} used to notify the caller when sending finishes.
@@ -17,6 +18,9 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * {@link ByteBuf} fragments and consume them sequentially through {@link #transferTo}. This avoids
  * extra copies when an application assembles multipart messages such as a fixed-length header plus
  * a variable-length payload.</p>
+ * <p>A single transport consumer transfers the data. Completion and queue purge may race that
+ * consumer: the first terminal result wins, and copying retains ownership until it returns.
+ * Future callbacks and resource release run outside the lifecycle lock.</p>
  * <p>On success, the {@link Future} completes with the associated {@link NetChannel}. On failure,
  * it completes with a subtype of {@link SoSndException}, making it convenient to register send
  * completion callbacks:</p>
@@ -31,11 +35,15 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @see SoSndContext
  */
 public class SoSndData {
-    private final long               dataSize;
-    private final Object[]           data;
-    private final Future<NetChannel> future;
-    private final NetChannel         result;
-    private int                      readIdx;
+    private final    long               dataSize;
+    private final    Object[]           data;
+    private final    Future<NetChannel> future;
+    private final    NetChannel         result;
+    private volatile int                readIdx;
+    private          int                completionState;
+    private          boolean            transferring;
+    private          Throwable          failure;
+    private          SoSndContext       queuedContext;
 
     SoSndData(long sendSize, Object[] data, Future<NetChannel> future, NetChannel result) {
         this.dataSize = sendSize;
@@ -43,6 +51,15 @@ public class SoSndData {
         this.future = future;
         this.result = result;
         this.readIdx = 0;
+    }
+
+    synchronized void queued(SoSndContext context) {
+        if (this.queuedContext != null || this.completionState != 0) {
+            throw new IllegalStateException("send data is already queued or completed");
+        }
+
+        context.dataQueued(this.dataSize);
+        this.queuedContext = context;
     }
 
     /**
@@ -55,32 +72,37 @@ public class SoSndData {
     /**
      * Return whether the current data packet still contains readable data.
      */
-    public boolean hasReadable() {
-        return this.readIdx < this.data.length;
+    public synchronized boolean hasReadable() {
+        return this.completionState == 0 && this.readIdx < this.data.length;
     }
 
     /**
      * Copy packet content into the destination buffer.
      */
     public int transferTo(ByteBuffer dst) {
-        if (!this.hasReadable()) {
+        if (!this.beginTransfer()) {
             return 0;
         }
 
-        int len = 0;
-        do {
-            Object raw = this.data[this.readIdx];
-            if (!(raw instanceof ByteBuf)) {
-                throw new ClassCastException("SoSndData element at index " + this.readIdx + " is " + (raw == null ? "null" : raw.getClass().getName()) + ", expected ByteBuf. Ensure the protocol pipeline encodes all data to ByteBuf.");
-            }
-            ByteBuf srcBuf = (ByteBuf) raw;
-            len += srcBuf.readBuffer(dst);
-            srcBuf.markReader();
-            if (srcBuf.readableBytes() == 0) {
-                this.readIdx++;
-            }
-        } while (this.hasReadable() && dst.hasRemaining());
-        return len;
+        try {
+            int len = 0;
+            do {
+                Object raw = this.data[this.readIdx];
+                if (!(raw instanceof ByteBuf srcBuf)) {
+                    throw new ClassCastException("SoSndData element at index " + this.readIdx + " is " + (raw == null ? "null" : raw.getClass().getName()) + ", expected ByteBuf. Ensure the protocol pipeline encodes all data to ByteBuf.");
+                }
+
+                len += srcBuf.readBuffer(dst);
+                srcBuf.markReader();
+                if (srcBuf.readableBytes() == 0) {
+                    this.readIdx++;
+                }
+            } while (this.hasReadable() && dst.hasRemaining());
+
+            return len;
+        } finally {
+            this.endTransfer();
+        }
     }
 
     /**
@@ -88,16 +110,16 @@ public class SoSndData {
      * Returns {@code null} when all fragments have been consumed.
      */
     public byte[] transferPull() {
-        if (!this.hasReadable()) {
+        if (!this.beginTransfer()) {
             return null;
         }
 
         try {
             Object raw = this.data[this.readIdx];
-            if (!(raw instanceof ByteBuf)) {
+            if (!(raw instanceof ByteBuf srcBuf)) {
                 throw new ClassCastException("SoSndData element at index " + this.readIdx + " is " + (raw == null ? "null" : raw.getClass().getName()) + ", expected ByteBuf. Ensure the protocol pipeline encodes all data to ByteBuf.");
             }
-            ByteBuf srcBuf = (ByteBuf) raw;
+
             byte[] bytes = srcBuf.asByteArray();
 
             srcBuf.skipReadableBytes(bytes.length);
@@ -105,15 +127,17 @@ public class SoSndData {
             return bytes;
         } finally {
             this.readIdx++;
+            this.endTransfer();
         }
     }
 
     /**
      * Return the next raw data element, usually a {@link ByteBuf}, without copying and advance the read cursor.
-     * Returns {@code null} when all elements have been consumed.
+     * Returns {@code null} when all elements have been consumed. The returned object is borrowed;
+     * it remains owned by this send request until completion or failure.
      */
     public Object transferTake() {
-        if (!this.hasReadable()) {
+        if (!this.beginTransfer()) {
             return null;
         }
 
@@ -121,6 +145,7 @@ public class SoSndData {
             return this.data[this.readIdx];
         } finally {
             this.readIdx++;
+            this.endTransfer();
         }
     }
 
@@ -128,13 +153,7 @@ public class SoSndData {
      * Mark sending as successful, complete the callback Future, and release all {@link ByteBuf} fragments.
      */
     public void completed() {
-        try {
-            this.future.completed(this.result);
-        } finally {
-            for (Object buf : this.data) {
-                SoUtils.release(buf);
-            }
-        }
+        this.finish(1, null);
     }
 
     /**
@@ -142,11 +161,65 @@ public class SoSndData {
      * @param e failure cause
      */
     public void failed(Throwable e) {
+        this.finish(2, e);
+    }
+
+    private synchronized boolean beginTransfer() {
+        if (!this.hasReadable()) {
+            return false;
+        }
+        if (this.transferring) {
+            throw new IllegalStateException("Concurrent send-data transfer");
+        }
+
+        this.transferring = true;
+        return true;
+    }
+
+    private void endTransfer() {
+        boolean complete;
+        synchronized (this) {
+            this.transferring = false;
+            complete = this.completionState != 0;
+        }
+        if (complete) {
+            this.completeAndRelease();
+        }
+    }
+
+    private void finish(int state, Throwable error) {
+        synchronized (this) {
+            if (this.completionState != 0) {
+                return;
+            }
+
+            this.completionState = state;
+            this.failure = error;
+            // Queue purge may race a copy, or be invoked reentrantly from it.
+            if (this.transferring) {
+                return;
+            }
+        }
+        this.completeAndRelease();
+    }
+
+    private void completeAndRelease() {
         try {
-            this.future.failed(e);
+            if (this.completionState == 1) {
+                this.future.completed(this.result);
+            } else {
+                this.future.failed(this.failure);
+            }
         } finally {
-            for (Object buf : this.data) {
-                SoUtils.release(buf);
+            try {
+                for (Object buf : this.data) {
+                    SoUtils.release(buf);
+                }
+            } finally {
+                // A transport may dequeue before completing a multi-fragment delivery.
+                if (this.queuedContext != null) {
+                    this.queuedContext.dataCompleted(this.dataSize);
+                }
             }
         }
     }

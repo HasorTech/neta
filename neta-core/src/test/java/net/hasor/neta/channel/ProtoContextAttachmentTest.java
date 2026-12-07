@@ -6,14 +6,22 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-import java.lang.reflect.Field;
-import java.util.Map;
+import java.io.InputStream;
+import java.lang.ref.Reference;
+import java.lang.ref.WeakReference;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ServiceLoader;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ProtoContextAttachmentTest {
     @Test
@@ -22,11 +30,13 @@ public class ProtoContextAttachmentTest {
             ProtoContextService root = fixture.root;
             ProtoContextService child = new ProtoContextService(root, 8, 8, null, null);
             ProtoContextService sibling = new ProtoContextService(root, 8, 8, null, null);
-            String first = new String("first");
+            String first = "first";
             root.context(String.class, first);
+
             assertSame(first, child.context(String.class));
             assertSame(first, child.context(String.class, first));
             root.context(String.class, "second");
+
             assertSame(first, child.context(String.class));
             assertEquals("second", sibling.context(String.class));
             assertNull(child.context(String.class, null));
@@ -35,6 +45,7 @@ public class ProtoContextAttachmentTest {
             root.context(String.class, "third");
             assertEquals("second", child.context(String.class));
             child.rootContext(String.class, "fourth");
+
             assertEquals("fourth", child.rootContext(String.class));
             assertEquals("second", child.context(String.class));
             child.context(String.class, null);
@@ -52,6 +63,7 @@ public class ProtoContextAttachmentTest {
             context.context(String.class, "text");
             context.context(Integer.class, 42);
             value.append("-changed");
+
             assertSame(value, context.context(StringBuilder.class, value));
             assertEquals("first-changed", context.context(StringBuilder.class).toString());
             assertEquals("text", context.context(String.class));
@@ -61,18 +73,21 @@ public class ProtoContextAttachmentTest {
                 assertNull(context.context(StringBuilder.class));
                 assertSame(value, context.context(StringBuilder.class, value));
             }
+
             assertThrows(NullPointerException.class, () -> context.context(null));
             assertThrows(NullPointerException.class, () -> context.context(null, null));
         }
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void concurrentRemovalAndUpdateDoNotResurrectOldBindings() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ExecutorService workers = Executors.newFixedThreadPool(3);
             try {
                 CountDownLatch start = new CountDownLatch(1);
                 Future<?>[] tasks = new Future<?>[3];
+
                 for (int worker = 0; worker < tasks.length; worker++) {
                     final int id = worker;
                     tasks[worker] = workers.submit(() -> {
@@ -89,6 +104,7 @@ public class ProtoContextAttachmentTest {
                                 assertEquals(observed.value ^ 0x5a5a5a5a, observed.check);
                             }
                         }
+
                         return null;
                     });
                 }
@@ -98,6 +114,7 @@ public class ProtoContextAttachmentTest {
                 }
                 fixture.root.context(Payload.class, null);
                 assertNull(fixture.root.context(Payload.class));
+
                 Payload last = new Payload(123);
                 fixture.root.context(Payload.class, last);
                 assertSame(last, fixture.root.context(Payload.class));
@@ -109,22 +126,66 @@ public class ProtoContextAttachmentTest {
     }
 
     @Test
-    public void removedAttachmentsDoNotRetainTheirTypeKeys() throws Exception {
+    public void removedAttachmentsDoNotRetainTheirTypeKeys(@TempDir Path pluginDirectory) throws Exception {
+        String providerName = AttachmentPlugin.class.getName();
+        String classEntry = providerName.replace('.', '/') + ".class";
+        Path classFile = pluginDirectory.resolve(classEntry);
+        Files.createDirectories(classFile.getParent());
+        try (InputStream bytes = getClass().getResourceAsStream("/" + classEntry)) {
+            assertNotNull(bytes);
+            Files.copy(bytes, classFile);
+        }
+        Path serviceFile = pluginDirectory.resolve("META-INF/services/" + Runnable.class.getName());
+        Files.createDirectories(serviceFile.getParent());
+        Files.writeString(serviceFile, providerName + "\n");
+
         try (Fixture fixture = new Fixture()) {
-            Field storageField = ProtoContextService.class.getDeclaredField("contextData");
-            storageField.setAccessible(true);
-            Map<?, ?> storage = (Map<?, ?>) storageField.get(fixture.root);
-            for (int i = 0; i < 1000; i++) {
-                Payload payload = new Payload(i);
-                fixture.root.context(Payload.class, payload);
-                assertTrue(storage.containsKey(Payload.class));
-                fixture.root.context(Payload.class, null);
-                assertFalse(storage.containsKey(Payload.class));
+            WeakReference<Class<?>> key = attachPlugin(fixture.root, pluginDirectory);
+            try {
+                System.gc();
+                detachPlugin(fixture.root, key);
+                for (int attempt = 0; attempt < 20 && !key.refersTo(null); attempt++) {
+                    System.gc();
+                    Thread.sleep(50);
+                }
+                assertTrue(key.refersTo(null), "the live protocol context retained a removed attachment type");
+            } finally {
+                Reference.reachabilityFence(fixture.root);
             }
         }
     }
 
-    @Test(timeout = 15000)
+    private static WeakReference<Class<?>> attachPlugin(ProtoContext context, Path directory) throws Exception {
+        try (URLClassLoader loader = new URLClassLoader(new URL[] { directory.toUri().toURL() }, ClassLoader.getPlatformClassLoader())) {
+            // Load an actual attachment from an isolated plugin class path so its type can unload.
+            Runnable value = ServiceLoader.load(Runnable.class, loader).iterator().next();
+            Class<?> type = value.getClass();
+            assertSame(loader, type.getClassLoader());
+            bindAttachment(context, type, value);
+            return new WeakReference<>(type);
+        }
+    }
+
+    private static <T> void bindAttachment(ProtoContext context, Class<T> type, Object attachment) {
+        assertSame(attachment, context.context(type, type.cast(attachment)));
+    }
+
+    private static void detachPlugin(ProtoContext context, WeakReference<Class<?>> key) {
+        Class<?> type = key.get();
+        assertNotNull(type, "the attached type must remain live until removed");
+        assertNotNull(context.context(type));
+        context.context(type, null);
+        assertNull(context.context(type));
+    }
+
+    public static final class AttachmentPlugin implements Runnable {
+        @Override
+        public void run() {
+        }
+    }
+
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void concurrentRemoveUpdateAndReadHistoriesAreLinearizable() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ExecutorService workers = Executors.newFixedThreadPool(2);
@@ -151,7 +212,7 @@ public class ProtoContextAttachmentTest {
                     first.get(5, TimeUnit.SECONDS);
                     second.get(5, TimeUnit.SECONDS);
                     history[4].run(fixture.root, clock);
-                    assertTrue("No legal sequential history in round " + round, linearizable(history, 0, initial));
+                    assertTrue(linearizable(history, 0, initial), "No legal sequential history in round " + round);
                 }
             } finally {
                 workers.shutdownNow();
@@ -160,7 +221,8 @@ public class ProtoContextAttachmentTest {
         }
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void twoRemoversWriterAndReaderHaveLinearizableHistories() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ExecutorService workers = Executors.newFixedThreadPool(4);
@@ -173,6 +235,7 @@ public class ProtoContextAttachmentTest {
                     CountDownLatch start = new CountDownLatch(1);
                     Operation[] history = { new Operation(Operation.WRITE, null), new Operation(Operation.WRITE, null), new Operation(Operation.WRITE, new Payload(round + 1)), new Operation(Operation.READ, null), new Operation(Operation.READ, null) };
                     Future<?>[] tasks = new Future<?>[4];
+
                     for (int worker = 0; worker < tasks.length; worker++) {
                         Operation operation = history[worker];
                         tasks[worker] = workers.submit(() -> {
@@ -182,13 +245,15 @@ public class ProtoContextAttachmentTest {
                             return null;
                         });
                     }
+
                     assertTrue(ready.await(5, TimeUnit.SECONDS));
+
                     start.countDown();
                     for (Future<?> task : tasks) {
                         task.get(5, TimeUnit.SECONDS);
                     }
                     history[4].run(fixture.root, clock);
-                    assertTrue("No legal two-remover history in round " + round, linearizable(history, 0, initial));
+                    assertTrue(linearizable(history, 0, initial), "No legal two-remover history in round " + round);
                 }
             } finally {
                 workers.shutdownNow();
@@ -197,7 +262,8 @@ public class ProtoContextAttachmentTest {
         }
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void mutableAttachmentIdentitySurvivesExternallySynchronizedUpdates() throws Exception {
         try (Fixture fixture = new Fixture()) {
             Payload value = new Payload(0);
@@ -228,12 +294,15 @@ public class ProtoContextAttachmentTest {
         if (selected == (1 << history.length) - 1) {
             return true;
         }
+
         for (int i = 0; i < history.length; i++) {
             if ((selected & (1 << i)) != 0) {
                 continue;
             }
+
             Operation operation = history[i];
             boolean predecessorMissing = false;
+
             for (int j = 0; j < history.length; j++) {
                 if ((selected & (1 << j)) == 0 && history[j].completed < operation.started) {
                     predecessorMissing = true;
@@ -243,11 +312,13 @@ public class ProtoContextAttachmentTest {
             if (predecessorMissing || (operation.kind == Operation.READ && operation.observed != value)) {
                 continue;
             }
+
             Payload nextValue = operation.kind == Operation.WRITE ? operation.value : value;
             if (linearizable(history, selected | (1 << i), nextValue)) {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -292,9 +363,9 @@ public class ProtoContextAttachmentTest {
         private final ProtoContextService root;
 
         private Fixture() throws Exception {
-            NetChannel channel = (NetChannel) this.manager.connectSync(new VrtSocketAddress(186), ctx -> {
-            }, VrtSoConfig.asServer());
-            this.root = channel.protoCtx;
+            ProtoContextCapture pipeline = new ProtoContextCapture();
+            this.manager.connectSync(new VrtSocketAddress(186), pipeline::capture, VrtSoConfig.asServer());
+            this.root = pipeline.service();
         }
 
         @Override

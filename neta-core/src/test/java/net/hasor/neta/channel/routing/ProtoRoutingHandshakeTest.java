@@ -6,17 +6,14 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.routing;
-
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Assert;
-import org.junit.Test;
-
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -49,27 +46,29 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         // onReceive(20) → size=2 → null
         // onReceive(30) → size=3 → "main"，三条数据一起 flush
         channel.receiveData(10);
+
         // step1: 路由未生效，selector 已调用 2 次，received 仍空
-        Assert.assertEquals(2, selectorSeenSizes.size());
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(2, selectorSeenSizes.size());
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(20);
+
         // step2: 路由未生效，selector 已调用 3 次，received 仍空
-        Assert.assertEquals(3, selectorSeenSizes.size());
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(3, selectorSeenSizes.size());
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(30);
         // step3: 路由生效，3 条积累数据一次性 flush
 
-        Assert.assertEquals(4, selectorSeenSizes.size());
-        Assert.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
-        Assert.assertEquals(1, (int) selectorSeenSizes.get(1));
-        Assert.assertEquals(2, (int) selectorSeenSizes.get(2));
-        Assert.assertEquals(3, (int) selectorSeenSizes.get(3));
-        Assert.assertEquals(3, received.size());
-        Assert.assertEquals(10, received.get(0));
-        Assert.assertEquals(20, received.get(1));
-        Assert.assertEquals(30, received.get(2));
+        Assertions.assertEquals(4, selectorSeenSizes.size());
+        Assertions.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
+        Assertions.assertEquals(1, (int) selectorSeenSizes.get(1));
+        Assertions.assertEquals(2, (int) selectorSeenSizes.get(2));
+        Assertions.assertEquals(3, (int) selectorSeenSizes.get(3));
+        Assertions.assertEquals(3, received.size());
+        Assertions.assertEquals(10, received.get(0));
+        Assertions.assertEquals(20, received.get(1));
+        Assertions.assertEquals(30, received.get(2));
     }
 
     /** peek 不消费，始终返回 null，数据无限积累，不向下流转 */
@@ -98,24 +97,26 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         // onReceive(2) → size=2 → null
         // onReceive(3) → size=3 → null
         channel.receiveData(1);
+
         // step1: 路由未生效，selector 已调用 2 次，received 仍空
-        Assert.assertEquals(2, selectorSeenSizes.size());
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(2, selectorSeenSizes.size());
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(2);
+
         // step2: 路由未生效，selector 已调用 3 次，received 仍空
-        Assert.assertEquals(3, selectorSeenSizes.size());
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(3, selectorSeenSizes.size());
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(3);
         // step3: selector 仍返回 null，路由始终未生效，received 仍空
 
-        Assert.assertEquals(4, selectorSeenSizes.size());
-        Assert.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
-        Assert.assertEquals(1, (int) selectorSeenSizes.get(1));
-        Assert.assertEquals(2, (int) selectorSeenSizes.get(2));
-        Assert.assertEquals(3, (int) selectorSeenSizes.get(3));
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(4, selectorSeenSizes.size());
+        Assertions.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
+        Assertions.assertEquals(1, (int) selectorSeenSizes.get(1));
+        Assertions.assertEquals(2, (int) selectorSeenSizes.get(2));
+        Assertions.assertEquals(3, (int) selectorSeenSizes.get(3));
+        Assertions.assertTrue(received.isEmpty());
     }
 
     /** 握手阶段每次消费全部数据并丢弃，消费 3 次后激活路由，之后数据正常流转 */
@@ -150,39 +151,43 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         // onReceive(40) → fast-path，不再调用 selector → branch
         // onReceive(50) → fast-path → branch
         channel.receiveData(10);
+
         // step1: 握手包已消费，路由未生效，count=1，received 仍空
-        Assert.assertEquals(2, selectorSeenSizes.size());
-        Assert.assertEquals(1, handshakeCount[0]);
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(2, selectorSeenSizes.size());
+        Assertions.assertEquals(1, handshakeCount[0]);
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(20);
+
         // step2: 握手包已消费，路由未生效，count=2，received 仍空
-        Assert.assertEquals(3, selectorSeenSizes.size());
-        Assert.assertEquals(2, handshakeCount[0]);
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(3, selectorSeenSizes.size());
+        Assertions.assertEquals(2, handshakeCount[0]);
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(30);
+
         // step3: 握手包已消费，路由锁定，但 30 被 selector 丢弃，received 仍空
-        Assert.assertEquals(4, selectorSeenSizes.size());
-        Assert.assertEquals(3, handshakeCount[0]);
-        Assert.assertTrue(received.isEmpty());
+        Assertions.assertEquals(4, selectorSeenSizes.size());
+        Assertions.assertEquals(3, handshakeCount[0]);
+        Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(40);
+
         // step4: fast-path，40 流入分支
-        Assert.assertEquals(1, received.size());
-        Assert.assertEquals(40, received.get(0));
+        Assertions.assertEquals(1, received.size());
+        Assertions.assertEquals(40, received.get(0));
 
         channel.receiveData(50);
 
         // selector 仅被调用 4 次（onActive + 3 次握手），路由锁定后不再调用
-        Assert.assertEquals(4, selectorSeenSizes.size());
-        Assert.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
-        Assert.assertEquals(1, (int) selectorSeenSizes.get(1));
-        Assert.assertEquals(1, (int) selectorSeenSizes.get(2)); // 上一次已清空，所以还是 1
-        Assert.assertEquals(1, (int) selectorSeenSizes.get(3));
+        Assertions.assertEquals(4, selectorSeenSizes.size());
+        Assertions.assertEquals(0, (int) selectorSeenSizes.get(0)); // onActive probe
+        Assertions.assertEquals(1, (int) selectorSeenSizes.get(1));
+        Assertions.assertEquals(1, (int) selectorSeenSizes.get(2)); // 上一次已清空，所以还是 1
+        Assertions.assertEquals(1, (int) selectorSeenSizes.get(3));
         // 握手包（10/20/30）已被 selector 消费，不进 received；只有 40/50 流到分支
-        Assert.assertEquals(2, received.size());
-        Assert.assertEquals(40, received.get(0));
-        Assert.assertEquals(50, received.get(1));
+        Assertions.assertEquals(2, received.size());
+        Assertions.assertEquals(40, received.get(0));
+        Assertions.assertEquals(50, received.get(1));
     }
 }

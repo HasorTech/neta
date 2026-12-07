@@ -41,7 +41,10 @@ public class ProtoConfig {
         return this.rcvSlotSize;
     }
 
-    /** Set the inbound queue capacity, where {@code -1} means unbounded. */
+    /**
+     * Set the inbound queue capacity, where {@code -1} means unbounded.
+     * TCP starts the next read when the first receive queue has a slot for the input.
+     */
     public void setRcvSlotSize(int rcvSlotSize) {
         this.rcvSlotSize = rcvSlotSize;
     }

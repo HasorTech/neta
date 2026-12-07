@@ -7,20 +7,24 @@
  */
 package net.hasor.neta.channel;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
+import net.hasor.cobble.CollectionUtils;
+
 final class ProtoRecoveryState {
-    static final int                 RECOVERY_RCV = 1;
-    static final int                 RECOVERY_SND = 1 << 1;
-    private      String              recoveryOwnerId;
-    private      String              recoveryBranchName;
-    private      boolean             pendingRcvRecoveryGlobal;
-    private      boolean             pendingSndRecoveryGlobal;
-    private      boolean             activeRcvRecoveryGlobal;
-    private      boolean             activeSndRecoveryGlobal;
-    private      Map<String, String> pendingRcvRecoveryBranches;
-    private      Map<String, String> pendingSndRecoveryBranches;
-    private      Map<String, String> activeRcvRecoveryBranches;
-    private      Map<String, String> activeSndRecoveryBranches;
+    static final int                      RECOVERY_RCV = 1;
+    static final int                      RECOVERY_SND = 1 << 1;
+    private      String                   recoveryOwnerId;
+    private      String                   recoveryBranchName;
+    private      boolean                  pendingRcvRecoveryGlobal;
+    private      boolean                  pendingSndRecoveryGlobal;
+    private      boolean                  activeRcvRecoveryGlobal;
+    private      boolean                  activeSndRecoveryGlobal;
+    private      Map<String, Set<String>> pendingRcvRecoveryBranches;
+    private      Map<String, Set<String>> pendingSndRecoveryBranches;
+    private      Map<String, Set<String>> activeRcvRecoveryBranches;
+    private      Map<String, Set<String>> activeSndRecoveryBranches;
 
     void setupSource(String ownerId, String branchName) {
         this.recoveryOwnerId = ownerId;
@@ -33,7 +37,7 @@ final class ProtoRecoveryState {
             return;
         }
 
-        this.branches(isRcv, false).put(sourceState.recoveryOwnerId, sourceState.recoveryBranchName);
+        this.branches(isRcv, false).computeIfAbsent(sourceState.recoveryOwnerId, key -> new LinkedHashSet<>()).add(sourceState.recoveryBranchName);
     }
 
     int beginRecovery() {
@@ -45,10 +49,12 @@ final class ProtoRecoveryState {
         this.clearActiveDirectionRecovery(false);
     }
 
-    //
-
     boolean hasRecovery() {
         return this.hasDirectionRecovery(true) || this.hasDirectionRecovery(false);
+    }
+
+    boolean isRecoveringReceive() {
+        return this.activeRcvRecoveryGlobal || CollectionUtils.isNotEmpty(this.activeRcvRecoveryBranches);
     }
 
     boolean hasRecovery(boolean isRcv, String ownerId, String branchName) {
@@ -56,39 +62,44 @@ final class ProtoRecoveryState {
             return this.hasRecoveryGlobal(isRcv) || this.activeRecoveryGlobal(isRcv);
         }
 
-        Map<String, String> pendingBranches = this.branchesOrNull(isRcv, false);
-        String pendingBranch = pendingBranches != null ? pendingBranches.get(ownerId) : null;
-        if (branchName.equals(pendingBranch)) {
+        Map<String, Set<String>> pendingBranches = this.branchesOrNull(isRcv, false);
+        Set<String> pendingBranch = pendingBranches != null ? pendingBranches.get(ownerId) : null;
+        if (pendingBranch != null && pendingBranch.contains(branchName)) {
             return true;
         }
 
-        Map<String, String> activeBranches = this.branchesOrNull(isRcv, true);
-        String activeBranch = activeBranches != null ? activeBranches.get(ownerId) : null;
-        return branchName.equals(activeBranch);
+        Map<String, Set<String>> activeBranches = this.branchesOrNull(isRcv, true);
+        Set<String> activeBranch = activeBranches != null ? activeBranches.get(ownerId) : null;
+        return activeBranch != null && activeBranch.contains(branchName);
+    }
+
+    boolean hasRecovery(boolean isRcv, String ownerId) {
+        Map<String, Set<String>> pending = this.branchesOrNull(isRcv, false);
+        Map<String, Set<String>> active = this.branchesOrNull(isRcv, true);
+        return pending != null && pending.containsKey(ownerId) || active != null && active.containsKey(ownerId);
     }
 
     String activeRecovery(boolean isRcv, String ownerId) {
-        Map<String, String> activeBranches = this.branchesOrNull(isRcv, true);
-        return activeBranches != null ? activeBranches.get(ownerId) : null;
+        Map<String, Set<String>> activeBranches = this.branchesOrNull(isRcv, true);
+        Set<String> branches = activeBranches != null ? activeBranches.get(ownerId) : null;
+        return CollectionUtils.isEmpty(branches) ? null : branches.iterator().next();
     }
 
-    //
-
     private boolean hasDirectionRecovery(boolean isRcv) {
-        Map<String, String> pendingBranches = this.branchesOrNull(isRcv, false);
-        return this.hasRecoveryGlobal(isRcv) || pendingBranches != null && !pendingBranches.isEmpty();
+        Map<String, Set<String>> pendingBranches = this.branchesOrNull(isRcv, false);
+        return this.hasRecoveryGlobal(isRcv) || CollectionUtils.isNotEmpty(pendingBranches);
     }
 
     private int beginDirectionRecovery(boolean isRcv) {
-        Map<String, String> pendingBranches = this.branchesOrNull(isRcv, false);
-        Map<String, String> activeBranches = this.branchesOrNull(isRcv, true);
+        Map<String, Set<String>> pendingBranches = this.branchesOrNull(isRcv, false);
+        Map<String, Set<String>> activeBranches = this.branchesOrNull(isRcv, true);
 
         this.setActiveRecoveryGlobal(isRcv, this.hasRecoveryGlobal(isRcv));
         this.setPendingRecoveryGlobal(isRcv, false);
         if (activeBranches != null) {
             activeBranches.clear();
         }
-        if (pendingBranches != null && !pendingBranches.isEmpty()) {
+        if (CollectionUtils.isNotEmpty(pendingBranches)) {
             if (activeBranches == null) {
                 activeBranches = this.branches(isRcv, true);
             }
@@ -96,10 +107,11 @@ final class ProtoRecoveryState {
             pendingBranches.clear();
         }
 
-        boolean hasActiveRecovery = this.activeRecoveryGlobal(isRcv) || activeBranches != null && !activeBranches.isEmpty();
+        boolean hasActiveRecovery = this.activeRecoveryGlobal(isRcv) || CollectionUtils.isNotEmpty(activeBranches);
         if (!hasActiveRecovery) {
             return 0;
         }
+
         return isRcv ? RECOVERY_RCV : RECOVERY_SND;
     }
 
@@ -140,7 +152,7 @@ final class ProtoRecoveryState {
         }
     }
 
-    private Map<String, String> branches(boolean isRcv, boolean active) {
+    private Map<String, Set<String>> branches(boolean isRcv, boolean active) {
         if (isRcv) {
             if (active) {
                 if (this.activeRcvRecoveryBranches == null) {
@@ -168,7 +180,7 @@ final class ProtoRecoveryState {
         }
     }
 
-    private Map<String, String> branchesOrNull(boolean isRcv, boolean active) {
+    private Map<String, Set<String>> branchesOrNull(boolean isRcv, boolean active) {
         if (isRcv) {
             return active ? this.activeRcvRecoveryBranches : this.pendingRcvRecoveryBranches;
         } else {
