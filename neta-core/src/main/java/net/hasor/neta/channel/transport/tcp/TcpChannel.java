@@ -6,65 +6,36 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.tcp;
-import java.io.IOException;
-import java.nio.channels.NotYetConnectedException;
-import net.hasor.cobble.io.IOUtils;
-import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
+
 /**
  * Application-facing TCP {@link NetChannel} implementation.
- * <p>This class binds one {@link TcpAsyncChannel} together with its dedicated
- * {@link TcpRcvCompletionHandler} and {@link TcpSndCompletionHandler}, and exposes the standard
- * Neta channel API to protocol handlers and subscribers.
- * <p>It does not implement the low-level transport mechanics itself. Instead, it owns the handler
- * pair and closes them together when the channel is closed.
+ * <p>Connects the protocol pipeline's read admission to the TCP transport.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
 public class TcpChannel extends NetChannel {
-    private static final Logger           logger = Logger.getLogger(TcpChannel.class);
-    private final TcpRcvCompletionHandler readHandler;
-    private final TcpSndCompletionHandler writeHandler;
-
-    TcpChannel(long channelId, NetMonitor monitor, NetListen forListen, ProtoInitializer initializer, TcpAsyncChannel asyncChannel, SoContextService context//
-            , TcpRcvCompletionHandler readHandler, TcpSndCompletionHandler writeHandler) throws IOException {
-        super(channelId, monitor, forListen, initializer, asyncChannel, context);
-        this.readHandler = readHandler;
-        this.writeHandler = writeHandler;
-
-        // Set the direct reference for the fast receive path and bypass ConcurrentHashMap lookup.
-        this.readHandler.setNetChannel(this);
-
-        this.onClose(c -> {
-            IOUtils.closeQuietly(this.readHandler);
-            IOUtils.closeQuietly(this.writeHandler);
-        });
+    TcpChannel(NetMonitor monitor, NetListen forListen, ProtoInitializer initializer, TcpAsyncChannel asyncChannel, SoContextService context) {
+        super(asyncChannel.getChannelId(), monitor, forListen, initializer, asyncChannel, context);
     }
 
-    TcpRcvCompletionHandler getReadHandler() {
-        return this.readHandler;
+    @Override
+    protected void checkPendingRead() {
+        ((TcpAsyncChannel) this.getAsyncChannel()).resumeReading();
     }
 
-    TcpSndCompletionHandler getWriteHandler() {
-        return this.writeHandler;
+    @Override
+    protected int gracefulPeerDrainMillis() {
+        // Keep input open long enough for the peer to observe FIN and return its EOF.
+        return 1000;
     }
 
     /**
-     * Return whether the read side has been shut down.
-     * @return true if the read side is shut down
+     * Return whether the channel has stopped admitting new TCP reads.
+     * An already admitted read may still be in progress.
      */
     public boolean isShutdownInput() {
-        return ((TcpAsyncChannel) this.asyncChannel).isShutdownInput();
+        return this.isInputAdmissionClosed();
     }
 
-    /**
-     * Shut down the read side of the connection without closing the entire channel.
-     */
-    public void shutdownInput() {
-        try {
-            ((TcpAsyncChannel) this.asyncChannel).shutdownInput();
-        } catch (NotYetConnectedException | IOException e) {
-            logger.warn("channel(" + this.getChannelId() + ") shutdownInput, failed " + e.getMessage(), e);
-        }
-    }
 }

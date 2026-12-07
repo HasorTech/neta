@@ -6,15 +6,14 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.tcp;
-import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.channels.AsynchronousCloseException;
-import java.nio.channels.AsynchronousServerSocketChannel;
 import java.nio.channels.AsynchronousSocketChannel;
 import java.nio.channels.CompletionHandler;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
+
 /**
  * Completion handler for accepting inbound TCP connections.
  * <p>This handler creates a new {@link TcpChannel} for each accepted socket, applies configuration,
@@ -37,7 +36,7 @@ import net.hasor.neta.channel.*;
  *          │                   ├── create TcpAsyncChannel
  *          │                   ├── create TcpChannel
  *          │                   ├── initChannel(...)
- *          │                   └── start getReadHandler().read()
+ *          │                   └── start transport reading
  *          └── close socket and return
  * </pre>
  * <p><b>Failure handling:</b> if accept fails or channel initialization throws an exception, the
@@ -46,10 +45,10 @@ import net.hasor.neta.channel.*;
  * @version 2025-08-06
  */
 class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocketChannel, SoContext> {
-    private static final Logger                   logger = Logger.getLogger(TcpAcceptCompletionHandler.class);
-    private final NetListen                       forListen;
-    private final AsynchronousServerSocketChannel channel;
-    private final TcpSoConfig                     soConfig;
+    private static final Logger                logger = Logger.getLogger(TcpAcceptCompletionHandler.class);
+    private final        NetListen             forListen;
+    private final        TcpAsyncServerChannel channel;
+    private final        TcpSoConfig           soConfig;
 
     /**
      * Create an accept-completion handler.
@@ -57,7 +56,7 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
      * @param channel the server listen channel
      * @param soConfig the TCP configuration
      */
-    TcpAcceptCompletionHandler(NetListen forListen, AsynchronousServerSocketChannel channel, TcpSoConfig soConfig) {
+    TcpAcceptCompletionHandler(NetListen forListen, TcpAsyncServerChannel channel, TcpSoConfig soConfig) {
         this.forListen = forListen;
         this.channel = channel;
         this.soConfig = soConfig;
@@ -70,6 +69,14 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
      */
     @Override
     public void completed(AsynchronousSocketChannel result, SoContext attachment) {
+        try {
+            this.acceptConnection(result, attachment);
+        } finally {
+            this.channel.acceptFinished();
+        }
+    }
+
+    private void acceptConnection(AsynchronousSocketChannel result, SoContext attachment) {
         if (this.forListen.isClose()) {
             this.printLog("ERROR: AcceptFailed, listen is closed.");
             IOUtils.closeQuietly(result);
@@ -77,7 +84,13 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
         }
 
         // Re-arm the next accept in advance.
-        this.channel.accept(attachment, this);
+        try {
+            this.channel.accept(attachment, this);
+        } catch (Throwable e) {
+            IOUtils.closeQuietly(result);
+            this.failAccept(e);
+            return;
+        }
 
         if (this.forListen.isSuspend()) {
             IOUtils.closeQuietly(result);
@@ -92,13 +105,16 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
 
         // Create the framework-level channel.
         TcpChannel channel;
+        TcpAsyncChannel accepted = null;
+
         try {
             long channelId = ((SoContextService) attachment).nextID();
             SocketAddress remoteAddr = result.getRemoteAddress();
             TcpSoConfigUtils.configSocket(this.soConfig, result);
-            channel = this.newChannel(this.forListen, new TcpAsyncChannel(channelId, result, this.forListen.getContext(), remoteAddr, this.soConfig));
+            accepted = this.channel.accepted(channelId, result, remoteAddr);
+            channel = accepted.newChannel(this.forListen, this.forListen.getInitializer());
         } catch (Throwable e) {
-            IOUtils.closeQuietly(result);
+            IOUtils.closeQuietly(accepted == null ? result : accepted);
             logger.error("ERROR: AcceptFailed, " + e.getMessage(), e);
             return;
         }
@@ -107,13 +123,18 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
         try {
             ((SoContextService) attachment).initChannel(channel, true);
             if (!channel.isShutdownInput()) {
+                TcpAsyncChannel transport = accepted;
                 ((SoContextService) attachment).submitSoTask(new SoDelayTask(0), this).onFinal(f -> {
-                    channel.getReadHandler().read();
+                    transport.startReading();
                 });
             }
         } catch (Throwable e) {
             SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
-            ((SoContextService) attachment).notifyConnectChannelException(channel.getChannelId(), true, ee);
+            try {
+                ((SoContextService) attachment).notifyConnectChannelException(channel.getChannelId(), true, ee);
+            } finally {
+                channel.closeNow();
+            }
         }
     }
 
@@ -124,6 +145,14 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
      */
     @Override
     public void failed(Throwable e, SoContext context) {
+        try {
+            this.failAccept(e);
+        } finally {
+            this.channel.acceptFinished();
+        }
+    }
+
+    private void failAccept(Throwable e) {
         if (e instanceof AsynchronousCloseException && this.forListen.isClose()) {
             return;
         }
@@ -164,27 +193,5 @@ class TcpAcceptCompletionHandler implements CompletionHandler<AsynchronousSocket
             } catch (Exception ignored) {
             }
         }
-    }
-
-    /**
-     * Create the framework-level channel object for an accepted underlying channel.
-     * @param forListen the source listener
-     * @param realChannel the underlying asynchronous channel
-     * @return the newly created framework channel
-     * @throws IOException if an I/O error occurs during creation
-     */
-    protected TcpChannel newChannel(NetListen forListen, TcpAsyncChannel realChannel) throws IOException {
-        SoContext context = forListen.getContext();
-        NetMonitor monitor = new NetMonitor();
-        return new TcpChannel(                                             //
-                realChannel.getChannelId(),                                //
-                monitor,                                                   //
-                forListen,                                                 //
-                forListen.getInitializer(),                                //
-                realChannel,                                               //
-                (SoContextService) context,                                //
-                new TcpRcvCompletionHandler(realChannel, context, monitor),//
-                new TcpSndCompletionHandler(realChannel, context, monitor) //
-        );
     }
 }

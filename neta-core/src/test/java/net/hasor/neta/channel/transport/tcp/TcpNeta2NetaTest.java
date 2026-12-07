@@ -6,18 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.tcp;
-
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.codec.HandlerUtils;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -52,8 +50,8 @@ public class TcpNeta2NetaTest extends AbstractSoTest {
             ThreadUtils.sleep(100);
         }
 
-        assert serverRcvData.get(0).equals("Hello Server, this message form client.");
-        assert clientRcvData.get(0).equals("Hello Client, this message form server.");
+        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message form client.");
+        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message form server.");
 
         neta.shutdown();
     }

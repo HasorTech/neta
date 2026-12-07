@@ -6,14 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.tcp;
-
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import org.junit.Test;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
@@ -22,6 +18,7 @@ import net.hasor.neta.channel.AbstractSoTest;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHelper;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -68,7 +65,7 @@ public class TcpNeta2JvmTest extends AbstractSoTest {
         future.await();
 
         assert future.isDone();
-        assert future.getCause().getMessage().equals("Connection refused");
+        assert StringUtils.equals(future.getCause().getMessage(), "Connection refused");
         neta.shutdown();
     }
 }

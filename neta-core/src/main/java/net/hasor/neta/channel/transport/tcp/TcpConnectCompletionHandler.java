@@ -8,12 +8,15 @@
 package net.hasor.neta.channel.transport.tcp;
 import java.net.SocketAddress;
 import java.nio.channels.CompletionHandler;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.channel.AsyncChannel;
 import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoConnectException;
 import net.hasor.neta.channel.SoContextService;
+
 /**
  * Completion handler for TCP client connection completion.
  * <p>When the connection succeeds, it initializes the channel, starts the read flow, and completes
@@ -26,7 +29,7 @@ import net.hasor.neta.channel.SoContextService;
  *       ┌────────────┼───────────────────────────────┐
  *       ▼            ▼                               ▼
  *   context closed   read local/remote addresses     initChannel(...)
- *       └── close channel and return                  ├── start getReadHandler().read()
+ *       └── fail and close channel                    ├── start transport reading
  *                    ▼                                └── future.completed(channel)
  *             exception during initialization
  *                    └── failed(e, ctx)
@@ -39,20 +42,22 @@ import net.hasor.neta.channel.SoContextService;
  * @version : 2023-09-24
  */
 class TcpConnectCompletionHandler implements CompletionHandler<Void, SoContextService> {
-    private static final Logger      logger = Logger.getLogger(TcpConnectCompletionHandler.class);
-    private final TcpChannel         channel;
-    private final AsyncChannel       asyncChannel;
-    private final Future<NetChannel> future;
+    private static final Logger             logger   = Logger.getLogger(TcpConnectCompletionHandler.class);
+    private              TcpChannel         channel;
+    private final        TcpAsyncChannel    asyncChannel;
+    private final        ProtoInitializer   initializer;
+    private final        Future<NetChannel> future;
+    private final        AtomicBoolean      finished = new AtomicBoolean();
 
     /**
      * Create a connect-completion handler.
-     * @param channel the corresponding TCP channel
      * @param asyncChannel the underlying asynchronous channel
+     * @param initializer the protocol initializer to run after connecting
      * @param future the future used to return the connection result
      */
-    TcpConnectCompletionHandler(TcpChannel channel, AsyncChannel asyncChannel, Future<NetChannel> future) {
-        this.channel = channel;
+    TcpConnectCompletionHandler(TcpAsyncChannel asyncChannel, ProtoInitializer initializer, Future<NetChannel> future) {
         this.asyncChannel = asyncChannel;
+        this.initializer = initializer;
         this.future = future;
     }
 
@@ -63,30 +68,52 @@ class TcpConnectCompletionHandler implements CompletionHandler<Void, SoContextSe
      */
     @Override
     public void completed(Void result, SoContextService context) {
-        // Exit immediately when the context is already closed.
+        if (!this.finished.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            this.completeConnection(context);
+        } finally {
+            this.asyncChannel.connectFinished();
+        }
+    }
+
+    private void completeConnection(SoContextService context) {
+        if (this.future.isDone()) {
+            IOUtils.closeQuietly(this.asyncChannel);
+            return;
+        }
         if (context.isClose()) {
-            logger.error("ERROR: Connect Failed, context is closed.");
-            this.channel.close();
+            this.failConnection(new SoConnectException("context is closed"), context);
             return;
         }
 
         try {
+            this.channel = this.asyncChannel.newChannel(null, this.initializer);
+            if (this.future.isDone()) {
+                this.channel.closeNow();
+                return;
+            }
+
             SocketAddress localAddress = this.asyncChannel.getLocalAddress();
             SocketAddress remoteAddress = this.asyncChannel.getRemoteAddress();
             logger.info("connected(" + this.channel.getChannelId() + ") L:" + localAddress + " -> R:" + remoteAddress);
 
             // Initialize the channel.
             ((SoContextService) this.channel.getContext()).initChannel(this.channel, true);
-
-            // Start the read flow.
-            if (!this.channel.isShutdownInput()) {
-                this.channel.getReadHandler().read();
+            if (this.channel.isClose()) {
+                throw new SoConnectException("channel closed during connection initialization");
             }
 
-            this.future.completed(this.channel);
+            // Start the read flow.
+            this.asyncChannel.startReading();
+
+            if (!this.future.completed(this.channel)) {
+                this.channel.closeNow();
+            }
         } catch (Throwable e) {
             logger.error("ERROR: Connect finish, but onActive failed.");
-            this.failed(e, context);
+            this.failConnection(e, context);
         }
     }
 
@@ -97,9 +124,34 @@ class TcpConnectCompletionHandler implements CompletionHandler<Void, SoContextSe
      */
     @Override
     public void failed(Throwable e, SoContextService context) {
+        if (!this.finished.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            this.failConnection(e, context);
+        } finally {
+            this.asyncChannel.connectFinished();
+        }
+    }
+
+    private void failConnection(Throwable e, SoContextService context) {
         logger.error("ERROR: Connect failed, " + e.getMessage());
         SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
-        context.notifyConnectChannelException(this.channel.getChannelId(), true, ee);
-        this.future.failed(e);
+        try {
+            if (this.channel != null && context.findChannel(this.channel.getChannelId()) == this.channel) {
+                context.notifyConnectChannelException(this.channel.getChannelId(), true, ee);
+            }
+        } finally {
+            try {
+                // A failed connect or rolled-back initializer is not in the context's registry.
+                if (this.channel != null) {
+                    this.channel.closeNow();
+                } else {
+                    IOUtils.closeQuietly(this.asyncChannel);
+                }
+            } finally {
+                this.future.failed(e);
+            }
+        }
     }
 }

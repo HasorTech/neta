@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel.transport.tcp;
 import net.hasor.neta.channel.SoConfig;
+
 /**
  * Configuration holder for TCP socket options.
  * <p>This type extends the base {@link net.hasor.neta.channel.SoConfig} with TCP-specific tuning
@@ -33,6 +34,7 @@ import net.hasor.neta.channel.SoConfig;
  *   <tr><th>Field</th><th>Socket Option</th><th>Default</th><th>Notes</th></tr>
  *   <tr><td>swapRcvBuf</td><td>n/a</td><td>65536</td><td>internal swap buffer size (bytes)</td></tr>
  *   <tr><td>swapSndBuf</td><td>n/a</td><td>65536</td><td>internal swap buffer size (bytes)</td></tr>
+ *   <tr><td>soNoDelay</td><td>TCP_NODELAY</td><td>null (system default)</td><td>disable Nagle buffering</td></tr>
  *   <tr><td>soKeepAlive</td><td>SO_KEEPALIVE</td><td>null (system default)</td><td>enable TCP keep-alive</td></tr>
  *   <tr><td>soKeepIdleSec</td><td>TCP_KEEPIDLE</td><td>null</td><td>idle seconds before the first probe</td></tr>
  *   <tr><td>soKeepIntervalSec</td><td>TCP_KEEPINTERVAL</td><td>null</td><td>seconds between probes</td></tr>
@@ -48,6 +50,7 @@ public class TcpSoConfig extends SoConfig {
     private int swapRcvBuf = 64 * 1024;
     private int swapSndBuf = 64 * 1024;
 
+    private Boolean soNoDelay         = null; // TCP_NODELAY.
     private Boolean soKeepAlive       = null; // SO_KEEPALIVE.
     private Integer soKeepIdleSec     = null; // TCP_KEEPIDLE in seconds.
     private Integer soKeepIntervalSec = null; // TCP_KEEPINTERVAL in seconds.
@@ -90,6 +93,22 @@ public class TcpSoConfig extends SoConfig {
      */
     public void setSwapSndBuf(int swapSndBuf) {
         this.swapSndBuf = swapSndBuf;
+    }
+
+    /**
+     * Return the TCP_NODELAY setting.
+     * @return whether Nagle buffering is disabled, or null to preserve the socket default
+     */
+    public Boolean getSoNoDelay() {
+        return this.soNoDelay;
+    }
+
+    /**
+     * Set TCP_NODELAY on both outbound and accepted TCP connections.
+     * @param soNoDelay true for immediate small writes, false for Nagle buffering, null to leave unchanged
+     */
+    public void setSoNoDelay(Boolean soNoDelay) {
+        this.soNoDelay = soNoDelay;
     }
 
     /**

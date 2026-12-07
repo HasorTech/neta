@@ -6,15 +6,16 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.tcp;
-
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-
-import org.junit.Test;
-
 import net.hasor.cobble.RandomUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.function.Callable;
@@ -22,12 +23,13 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  */
-public class SoShutdownTest extends AbstractSoTest {
+public class TcpShutdownInputTest extends AbstractSoTest {
 
     // shutdownInput with accept.
     @Test
@@ -42,7 +44,9 @@ public class SoShutdownTest extends AbstractSoTest {
 
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
-                rcvAnyThing.set(true);
+                if (rcvUp.hasMore()) {
+                    rcvAnyThing.set(true);
+                }
                 return ProtoStatus.Next;
             }
 
@@ -87,16 +91,32 @@ public class SoShutdownTest extends AbstractSoTest {
     // in onMessage shutdownInput using Decoder
     @Test
     public void rcvLocalShutdownInputTest_02() throws Throwable {
-        AtomicBoolean rcvAnyThing = new AtomicBoolean();
+        AtomicInteger receivedBytes = new AtomicInteger();
         AtomicReference<Throwable> rcvError = new AtomicReference<>();
+        Queue<ByteBuf> retained = new ConcurrentLinkedQueue<>();
+        CompletableFuture<TcpChannel> accepted = new CompletableFuture<>();
+        CompletableFuture<Void> received = new CompletableFuture<>();
+        byte[] beforeShutdown = new byte[64];
         ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+            @Override
+            public void onActive(ProtoContext context) {
+                accepted.complete((TcpChannel) context.getChannel());
+            }
+
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
                 while (rcvUp.hasMore()) {
                     ByteBuf data = rcvUp.takeMessage();
-                    data.skipReadableBytes(data.readableBytes());
-                    data.markReader();
-                    rcvAnyThing.set(true);
+                    try {
+                        retained.add(data.retain());
+                        receivedBytes.addAndGet(data.readableBytes());
+                    } finally {
+                        data.release();
+                    }
+                }
+                if (receivedBytes.get() >= beforeShutdown.length) {
+                    ((TcpChannel) context.getChannel()).shutdownInput();
+                    received.complete(null);
                 }
                 return ProtoStatus.Next;
             }
@@ -104,48 +124,46 @@ public class SoShutdownTest extends AbstractSoTest {
             @Override
             public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) {
                 rcvError.set(e);
+                received.completeExceptionally(e);
                 return ProtoStatus.Next;
             }
         }).build();
 
-        // start listen
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
-        TcpSoConfig tcpConf = tcpConfig(8, 30);
-
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, initializer, tcpConf);
-
-        // start client
-        Socket client = new Socket("127.0.0.1", safePort);
-        whiteHole(client);
-        ThreadUtils.sleep(300);
-
-        //
-        listen.waitAnyAccept();
-        TcpChannel channel = (TcpChannel) listen.findChannel(2);
-        channel.shutdownInput();
-        assert channel.isShutdownInput();
-        ThreadUtils.sleep(300);
-
-        assert rcvAnyThing.get();
-        assert rcvError.get() == null || rcvError.get() instanceof SoInputCloseException;
 
         try {
-            OutputStream out = client.getOutputStream();
-            out.write(RandomUtils.nextBytes(4096));
-            out.flush();
-        } catch (Exception ignored) {
-            // The peer may observe the local input shutdown now or after the kernel buffers drain.
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, tcpConfig(8, 30));
+            try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
+                client.setSoTimeout(5000);
+                TcpChannel channel = accepted.get(5, TimeUnit.SECONDS);
+                client.getOutputStream().write(beforeShutdown);
+                client.getOutputStream().flush();
+                received.get(5, TimeUnit.SECONDS);
+                org.junit.jupiter.api.Assertions.assertTrue(channel.isShutdownInput());
+                try {
+                    client.getOutputStream().write(new byte[64]);
+                    client.getOutputStream().flush();
+                } catch (java.io.IOException expected) {
+                    // The kernel can report peer input shutdown immediately or after draining writes.
+                }
+                byte[] afterShutdown = new byte[] { 9, 8, 7, 6 };
+                channel.sendData(ByteBuf.wrap(afterShutdown)).get(5, TimeUnit.SECONDS);
+
+                org.junit.jupiter.api.Assertions.assertArrayEquals(afterShutdown, client.getInputStream().readNBytes(afterShutdown.length), "input shutdown must preserve the output half");
+                org.junit.jupiter.api.Assertions.assertEquals(beforeShutdown.length, receivedBytes.get());
+                org.junit.jupiter.api.Assertions.assertTrue(rcvError.get() == null || rcvError.get() instanceof SoInputCloseException);
+                org.junit.jupiter.api.Assertions.assertFalse(channel.isClose());
+                for (ByteBuf data : retained)
+                    org.junit.jupiter.api.Assertions.assertEquals(1, data.refCnt(), "only the observer reference remains");
+            }
+        } finally {
+            try {
+                server.shutdown();
+            } finally {
+                for (ByteBuf data : retained)
+                    data.release();
+            }
         }
-
-        //
-        assert !channel.isClose();
-        assert channel.isShutdownInput();
-        assert !client.isClosed();
-        assert client.isConnected();
-
-        server.shutdown();
     }
 
     // in onMessage shutdownInput using Encoder
@@ -158,9 +176,13 @@ public class SoShutdownTest extends AbstractSoTest {
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
                 while (rcvUp.hasMore()) {
                     ByteBuf data = rcvUp.takeMessage();
-                    data.skipReadableBytes(data.readableBytes());
-                    data.markReader();
-                    rcvAnyThing.set(true);
+                    try {
+                        if (rcvUp.hasMore()) {
+                            rcvAnyThing.set(true);
+                        }
+                    } finally {
+                        data.release();
+                    }
                 }
                 return ProtoStatus.Next;
             }
@@ -218,7 +240,7 @@ public class SoShutdownTest extends AbstractSoTest {
     //            return ProtoHelper.builder().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
     //                @Override
     //                public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
-    //                    rcvAnyThing.set(true);
+    //                    if (rcvUp.hasMore()) rcvAnyThing.set(true);
     //                    return ProtoStatus.Next;
     //                }
     //
@@ -281,14 +303,18 @@ public class SoShutdownTest extends AbstractSoTest {
         listen.waitAnyAccept();
         NetChannel channel = listen.findChannel(2);
 
-        // Will be considered to remotely close the link
+        // The peer ends only its output; the server can still send a final response.
         client.shutdownOutput();
         assert !client.isClosed();
 
         ThreadUtils.sleep(300);
-        assert channel.isClose();
-        assert listen.findChannel(2) == null;
+        assert channel.isHalfClosed();
+        assert channel.isInputClosed();
+        assert listen.findChannel(2) == channel;
+        channel.shutdownOutput().get(3, java.util.concurrent.TimeUnit.SECONDS);
         assert client.getInputStream().read() == -1;
+        channel.close().get(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert listen.findChannel(2) == null;
 
         server.shutdown();
     }

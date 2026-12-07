@@ -10,8 +10,11 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.AsynchronousServerSocketChannel;
+import java.nio.channels.AsynchronousSocketChannel;
+import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
+
 /**
  * TCP server-side transport implementation based on {@link AsynchronousServerSocketChannel}.
  * <p>This class binds the listening socket, creates the framework-level {@link TcpNetListen}, and
@@ -35,12 +38,14 @@ import net.hasor.neta.channel.*;
  * @version 2025-08-06
  */
 class TcpAsyncServerChannel implements AsyncServerChannel {
-    private static final Logger                   logger = Logger.getLogger(TcpAsyncServerChannel.class);
-    private final long                            channelId;
-    private final AsynchronousServerSocketChannel channel;
-    private final SoContextService                context;
-    private final InetSocketAddress               listenAddr;
-    private final TcpSoConfig                     soConfig;
+    private static final Logger                          logger = Logger.getLogger(TcpAsyncServerChannel.class);
+    private final        long                            channelId;
+    private final        AsynchronousServerSocketChannel channel;
+    private final        SoContextService                context;
+    private final        InetSocketAddress               listenAddr;
+    private final        TcpSoConfig                     soConfig;
+    private final        TcpProvider                     provider;
+    private final        TcpResource                     resource;
 
     /**
      * Create a TCP asynchronous server channel.
@@ -50,12 +55,14 @@ class TcpAsyncServerChannel implements AsyncServerChannel {
      * @param listenAddr the listen address
      * @param soConfig the channel configuration
      */
-    TcpAsyncServerChannel(long channelId, AsynchronousServerSocketChannel channel, SoContext context, SocketAddress listenAddr, SoConfig soConfig) {
+    TcpAsyncServerChannel(long channelId, AsynchronousServerSocketChannel channel, SoContext context, SocketAddress listenAddr, SoConfig soConfig, TcpProvider provider, TcpResource resource) {
         this.channelId = channelId;
         this.channel = channel;
         this.context = (SoContextService) context;
         this.listenAddr = (InetSocketAddress) listenAddr;
         this.soConfig = (TcpSoConfig) soConfig;
+        this.provider = provider;
+        this.resource = resource;
     }
 
     /**
@@ -95,20 +102,14 @@ class TcpAsyncServerChannel implements AsyncServerChannel {
     public NetListen bind(ProtoInitializer initializer) throws IOException {
         // Create the listen handle.
         TcpSoConfigUtils.configListen(this.soConfig, this.channel);
-        NetListen listen = new TcpNetListen( //
-                this.channelId,           //
-                this.listenAddr,          //
-                this.listenAddr.getPort(),//
-                this,                     //
-                initializer,              //
-                this.context,             //
-                this.soConfig);
+        TcpNetListen listen = new TcpNetListen(this.listenAddr, this, initializer, this.context);
 
         // Initialize and start the accept flow.
         try {
             this.context.initChannel(listen, false);
             this.channel.bind(this.listenAddr, 0);
-            this.channel.accept(context, new TcpAcceptCompletionHandler(listen, this.channel, this.soConfig));
+            listen.boundTo((InetSocketAddress) this.channel.getLocalAddress());
+            this.accept(context, new TcpAcceptCompletionHandler(listen, this, this.soConfig));
         } catch (Throwable e) {
             SoBindException ee = e instanceof SoBindException ? (SoBindException) e : new SoBindException(e.getMessage(), e);
             this.context.notifyBindChannelException(this.channelId, ee);
@@ -126,6 +127,30 @@ class TcpAsyncServerChannel implements AsyncServerChannel {
         if (this.context.getConfig().isPrintLog()) {
             logger.info("tcpListen(" + this.getChannelId() + ") close.");
         }
-        this.channel.close();
+        this.resource.close();
+    }
+
+    void accept(SoContext context, TcpAcceptCompletionHandler handler) throws IOException {
+        this.resource.retain();
+        try {
+            this.channel.accept(context, handler);
+        } catch (RuntimeException | Error e) {
+            this.resource.release();
+            throw e;
+        }
+    }
+
+    void acceptFinished() {
+        this.resource.release();
+    }
+
+    TcpAsyncChannel accepted(long channelId, AsynchronousSocketChannel socket, SocketAddress remote) throws IOException {
+        TcpResource accepted = this.provider.register(socket);
+        try {
+            return new TcpAsyncChannel(channelId, socket, this.context, remote, this.soConfig, accepted);
+        } catch (IOException | RuntimeException | Error e) {
+            IOUtils.closeQuietly(accepted);
+            throw e;
+        }
     }
 }

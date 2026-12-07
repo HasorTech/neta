@@ -9,10 +9,10 @@ package net.hasor.neta.channel.transport.tcp;
 import java.io.IOException;
 import java.net.SocketOption;
 import java.net.StandardSocketOptions;
-import java.nio.channels.AsynchronousSocketChannel;
 import java.nio.channels.NetworkChannel;
-import java.util.Set;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Helper utility that applies settings from {@link TcpSoConfig} to
  * {@link java.nio.channels.AsynchronousSocketChannel} and
@@ -21,39 +21,15 @@ import net.hasor.cobble.logging.Logger;
  * @version : 2023-09-24
  * @see TcpSoConfig
  */
-class TcpSoConfigUtils {
+final class TcpSoConfigUtils {
     private static final Logger                logger       = Logger.getLogger(TcpSoConfigUtils.class);
     private static final SocketOption<Integer> SO_SNDBUF    = StandardSocketOptions.SO_SNDBUF;
     private static final SocketOption<Integer> SO_RCVBUF    = StandardSocketOptions.SO_RCVBUF;
     private static final SocketOption<Boolean> SO_REUSEADDR = StandardSocketOptions.SO_REUSEADDR;
+    private static final SocketOption<Boolean> TCP_NODELAY  = StandardSocketOptions.TCP_NODELAY;
     private static final SocketOption<Boolean> SO_KEEPALIVE = StandardSocketOptions.SO_KEEPALIVE;
-    private static final SocketOption<Integer> TCP_KEEPIDLE;
-    private static final SocketOption<Integer> TCP_KEEPINTERVAL;
-    private static final SocketOption<Integer> TCP_KEEPCOUNT;
 
-    static {
-        SocketOption<Integer> tcpKeepIdleTmp = null;
-        SocketOption<Integer> tcpKeepIntervalTmp = null;
-        SocketOption<Integer> tcpKeepCountTmp = null;
-
-        try (AsynchronousSocketChannel c = AsynchronousSocketChannel.open()) {
-            Set<SocketOption<?>> options = c.supportedOptions();
-            for (SocketOption<?> opt : options) {
-                if (opt.name().equals("TCP_KEEPIDLE")) {
-                    tcpKeepIdleTmp = (SocketOption<Integer>) opt;
-                } else if (opt.name().equals("TCP_KEEPINTERVAL")) {
-                    tcpKeepIntervalTmp = (SocketOption<Integer>) opt;
-                } else if (opt.name().equals("TCP_KEEPCOUNT")) {
-                    tcpKeepCountTmp = (SocketOption<Integer>) opt;
-                }
-            }
-        } catch (IOException e) {
-            logger.warn("your jdk does not support TCP_KEEPIDLE,TCP_KEEPINTERVAL,TCP_KEEPCOUNT.");
-        } finally {
-            TCP_KEEPIDLE = tcpKeepIdleTmp;
-            TCP_KEEPINTERVAL = tcpKeepIntervalTmp;
-            TCP_KEEPCOUNT = tcpKeepCountTmp;
-        }
+    private TcpSoConfigUtils() {
     }
 
     private static void configRcvSnd(TcpSoConfig config, NetworkChannel channel) throws IOException {
@@ -97,16 +73,30 @@ class TcpSoConfigUtils {
     public static void configSocket(TcpSoConfig config, NetworkChannel channel) throws IOException {
         configRcvSnd(config, channel);
 
+        if (config.getSoNoDelay() != null) {
+            channel.setOption(TCP_NODELAY, config.getSoNoDelay());
+        }
+
         if (Boolean.TRUE.equals(config.getSoKeepAlive())) {
             channel.setOption(SO_KEEPALIVE, true);
-            if (config.getSoKeepIdleSec() != null && TCP_KEEPIDLE != null) {
-                channel.setOption(TCP_KEEPIDLE, config.getSoKeepIdleSec());
+            if (config.getSoKeepIdleSec() != null) {
+                setKeepAliveOption(channel, "TCP_KEEPIDLE", config.getSoKeepIdleSec());
             }
-            if (config.getSoKeepIntervalSec() != null && TCP_KEEPINTERVAL != null) {
-                channel.setOption(TCP_KEEPINTERVAL, config.getSoKeepIntervalSec());
+            if (config.getSoKeepIntervalSec() != null) {
+                setKeepAliveOption(channel, "TCP_KEEPINTERVAL", config.getSoKeepIntervalSec());
             }
-            if (config.getSoKeepCount() != null && TCP_KEEPCOUNT != null) {
-                channel.setOption(TCP_KEEPCOUNT, config.getSoKeepCount());
+            if (config.getSoKeepCount() != null) {
+                setKeepAliveOption(channel, "TCP_KEEPCOUNT", config.getSoKeepCount());
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setKeepAliveOption(NetworkChannel channel, String name, Integer value) throws IOException {
+        for (SocketOption<?> option : channel.supportedOptions()) {
+            if (StringUtils.equalsIgnoreCase(option.name(), name) && option.type() == Integer.class) {
+                channel.setOption((SocketOption<Integer>) option, value);
+                return;
             }
         }
     }

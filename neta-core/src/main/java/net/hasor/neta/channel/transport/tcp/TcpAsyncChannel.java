@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
+import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
+
 /**
  * Asynchronous channel adapter around a single {@link AsynchronousSocketChannel}.
  * <p>This type is used for both outbound client connections and connections accepted by
@@ -34,14 +36,18 @@ import net.hasor.neta.channel.*;
  * @version 2025-08-06
  */
 class TcpAsyncChannel implements AsyncChannel {
-    private static final Logger             logger = Logger.getLogger(TcpAsyncChannel.class);
-    private final long                      channelId;
-    private final AsynchronousSocketChannel channel;
-    private final SocketAddress             localAddress;
-    private final SocketAddress             remoteAddress;
-    private final AtomicBoolean             shutdownInputSignal;
-    private final SoContextService          context;
-    private final TcpSoConfig               soConfig;
+    private static final Logger                    logger = Logger.getLogger(TcpAsyncChannel.class);
+    private final        long                      channelId;
+    private final        AsynchronousSocketChannel channel;
+    private volatile     SocketAddress             localAddress;
+    private final        SocketAddress             remoteAddress;
+    private final        AtomicBoolean             shutdownInputSignal;
+    private final        SoContextService          context;
+    private final        TcpSoConfig               soConfig;
+    private final        TcpResource               resource;
+    private volatile     TcpRcvCompletionHandler   readHandler;
+    private volatile     TcpSndCompletionHandler   writeHandler;
+    private volatile     boolean                   outputShutdown;
 
     /**
      * Create a TCP asynchronous channel adapter.
@@ -50,9 +56,10 @@ class TcpAsyncChannel implements AsyncChannel {
      * @param context the runtime context
      * @param remoteAddress the remote address
      * @param soConfig the channel configuration
+     * @param resource the provider-owned socket and buffer lifetime
      * @throws IOException if an I/O error occurs while initializing address information
      */
-    TcpAsyncChannel(long channelId, AsynchronousSocketChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig) throws IOException {
+    TcpAsyncChannel(long channelId, AsynchronousSocketChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig, TcpResource resource) throws IOException {
         this.channelId = channelId;
         this.channel = channel;
         this.localAddress = channel.getLocalAddress();
@@ -60,6 +67,7 @@ class TcpAsyncChannel implements AsyncChannel {
         this.shutdownInputSignal = new AtomicBoolean(false);
         this.context = (SoContextService) context;
         this.soConfig = (TcpSoConfig) soConfig;
+        this.resource = resource;
     }
 
     /**
@@ -111,20 +119,58 @@ class TcpAsyncChannel implements AsyncChannel {
      * Return whether the read side has been shut down.
      * @return true if the read side is shut down
      */
-    public boolean isShutdownInput() {
+    boolean isReadShutdownRequested() {
         return this.shutdownInputSignal.get();
+    }
+
+    @Override
+    public boolean isInputShutdown() {
+        return this.readHandler != null && this.readHandler.isInputShutdown();
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return this.outputShutdown;
+    }
+
+    @Override
+    public boolean supportsInputShutdown() {
+        return true;
     }
 
     /**
      * Shut down the input side of the current channel.
      * @throws IOException if an I/O error occurs during shutdown
      */
-    public void shutdownInput() throws IOException {
+    @Override
+    public Future<Void> shutdownInput() throws IOException {
+        return this.readHandler.shutdownInput();
+    }
+
+    void shutdownNativeInput() throws IOException {
         if (this.shutdownInputSignal.compareAndSet(false, true)) {
             if (this.context.getConfig().isPrintLog()) {
                 logger.info("channel(" + this.getChannelId() + ") shutdownInput.");
             }
-            this.channel.shutdownInput();
+            try {
+                this.channel.shutdownInput();
+            } catch (IOException | RuntimeException e) {
+                this.shutdownInputSignal.set(false);
+                throw e;
+            }
+        }
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        return true;
+    }
+
+    @Override
+    public synchronized void shutdownOutput() throws IOException {
+        if (!this.outputShutdown) {
+            this.channel.shutdownOutput();
+            this.outputShutdown = true;
         }
     }
 
@@ -134,11 +180,10 @@ class TcpAsyncChannel implements AsyncChannel {
      */
     @Override
     public void close() throws IOException {
-        if (this.channel.isOpen()) {
-            if (this.context.getConfig().isPrintLog()) {
-                logger.info("tcpChannel(" + this.getChannelId() + ") close.");
-            }
-            IOUtils.closeQuietly(this.channel);
+        try {
+            this.resource.close();
+        } finally {
+            IOUtils.closeQuietly(this.readHandler);
         }
     }
 
@@ -151,30 +196,69 @@ class TcpAsyncChannel implements AsyncChannel {
     @Override
     public void connectTo(ProtoInitializer initializer, Future<NetChannel> future) throws Throwable {
         TcpSoConfigUtils.configSocket(this.soConfig, this.channel);
-        TcpAsyncChannel asyncChannel = new TcpAsyncChannel(this.channelId, this.channel, this.context, this.remoteAddress, this.soConfig);
-        TcpChannel channel = this.newChannel(asyncChannel, initializer);
-        this.channel.connect(this.remoteAddress, this.context, new TcpConnectCompletionHandler(channel, asyncChannel, future));
+        this.resource.retain();
+        TcpConnectCompletionHandler handler = new TcpConnectCompletionHandler(this, initializer, future);
+        try {
+            this.channel.connect(this.remoteAddress, this.context, handler);
+        } catch (Throwable e) {
+            handler.failed(e, this.context);
+        }
+    }
+
+    void connectFinished() {
+        this.resource.release();
+    }
+
+    TcpIoBuffer newIoBuffer(ByteBuffer buffer) {
+        try {
+            return this.resource.newIoBuffer(buffer);
+        } catch (IOException e) {
+            if (ByteBufUtils.CLEANER != null) {
+                ByteBufUtils.CLEANER.freeDirectBuffer(buffer);
+            }
+            throw new IllegalStateException("TCP channel closed before buffer allocation", e);
+        }
     }
 
     /**
      * Create a framework-level TCP channel for the underlying asynchronous channel.
-     * @param realChannel the underlying asynchronous channel
+     * @param forListen the listener for an accepted socket, or null for an outgoing connection
      * @param initializer the protocol initializer
      * @return the newly created TCP channel
      * @throws IOException if an I/O error occurs during creation
      */
-    protected TcpChannel newChannel(TcpAsyncChannel realChannel, ProtoInitializer initializer) throws IOException {
+    TcpChannel newChannel(NetListen forListen, ProtoInitializer initializer) throws IOException {
+        if (forListen == null) {
+            // A client socket acquires its local address when the connect operation completes.
+            this.localAddress = this.channel.getLocalAddress();
+        }
+
         NetMonitor monitor = new NetMonitor();
-        return new TcpChannel(                                                  //
-                realChannel.getChannelId(),                                     //
-                monitor,                                                        //
-                null,                                                           //
-                initializer,                                                    //
-                realChannel,                                                    //
-                this.context,                                                   //
-                new TcpRcvCompletionHandler(realChannel, this.context, monitor),//
-                new TcpSndCompletionHandler(realChannel, this.context, monitor) //
-        );
+        TcpRcvCompletionHandler readHandler = new TcpRcvCompletionHandler(this, this.context, monitor);
+        TcpSndCompletionHandler writeHandler = null;
+        try {
+            writeHandler = new TcpSndCompletionHandler(this, this.context, monitor);
+            this.readHandler = readHandler;
+            this.writeHandler = writeHandler;
+            TcpChannel netChannel = new TcpChannel(monitor, forListen, initializer, this, this.context);
+            readHandler.setNetChannel(netChannel);
+            return netChannel;
+        } catch (RuntimeException | Error e) {
+            IOUtils.closeQuietly(readHandler);
+            IOUtils.closeQuietly(writeHandler);
+            throw e;
+        }
+    }
+
+    void startReading() {
+        this.readHandler.read();
+    }
+
+    void resumeReading() {
+        TcpRcvCompletionHandler handler = this.readHandler;
+        if (handler != null) {
+            handler.readIfReady();
+        }
     }
 
     /**
@@ -184,7 +268,7 @@ class TcpAsyncChannel implements AsyncChannel {
      */
     @Override
     public void write(NetChannel channel, SoSndContext wContext) {
-        ((TcpChannel) channel).getWriteHandler().doWrite(wContext);
+        this.writeHandler.doWrite(wContext);
     }
 
     /**
