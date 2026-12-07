@@ -6,15 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-
+import net.hasor.neta.codec.http.multipart.FileUpload;
 import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;
-import net.hasor.neta.codec.http.multipart.FileUpload;
 
 /**
  * Example servlet demonstrating multipart/form-data file upload handling.
@@ -58,6 +56,7 @@ public class FileUploadServlet extends HttpServlet {
             if (part.filename() != null) {
                 continue; // skip file parts
             }
+
             if (!firstField) {
                 json.append(",\n");
             }
@@ -74,6 +73,7 @@ public class FileUploadServlet extends HttpServlet {
             if (part.filename() == null) {
                 continue; // skip non-file parts
             }
+
             if (!firstFile) {
                 json.append(",\n");
             }

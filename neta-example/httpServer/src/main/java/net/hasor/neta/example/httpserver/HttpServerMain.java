@@ -6,14 +6,15 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
-
-import net.hasor.neta.codec.http.cors.CorsConfig;
+import java.util.Locale;
+import net.hasor.cobble.JsseUtils;
+import net.hasor.cobble.StringUtils;
+import net.hasor.nhttp.server.cors.CorsConfig;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslProtocol;
 import net.hasor.neta.codec.ssl.SslUtils;
@@ -64,7 +65,7 @@ public class HttpServerMain {
         if (certs.caCreated) {
             System.out.println();
             System.out.println("  *** Chrome HTTPS Setup (one-time) ***");
-            String os = System.getProperty("os.name", "").toLowerCase();
+            String os = StringUtils.lowerCase(System.getProperty("os.name", ""), Locale.ROOT);
             if (os.contains("mac")) {
                 System.out.println("  Trust the CA certificate in macOS Keychain:");
                 System.out.println("    security add-trusted-cert -r trustRoot \\");
@@ -90,9 +91,9 @@ public class HttpServerMain {
             privateKey = SslUtils.toPrivateKey(in, null);
         }
 
-        // Build KeyStore and KeyManagerFactory directly
+        // The HTTPS listener takes its identity from this in-memory key store.
         KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
-        SslUtils.loadKeyStore(keyStore, certChain, privateKey, new char[0]);
+        JsseUtils.loadKeyStore(keyStore, certChain, privateKey, new char[0]);
 
         SslConfig sslConfig = new SslConfig();
         sslConfig.setKeyStore(keyStore);

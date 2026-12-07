@@ -7,9 +7,10 @@
  */
 package com.example.demo;
 import java.net.InetSocketAddress;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.handler.codec.LineBasedFrameHandler;
-import net.hasor.neta.handler.codec.string.StringHandler;
+import net.hasor.neta.codec.LineBasedFrameHandler;
+import net.hasor.neta.codec.string.StringDuplex;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -18,31 +19,26 @@ import net.hasor.neta.handler.codec.string.StringHandler;
 public class AioEchoServer {
 
     public static void main(String[] args) throws Throwable {
-        // telnet protocol stack
         ProtoInitializer initializer = ctx -> {
-            //split according to \r\n, max line is 4K
+            // Keep the LF or CRLF delimiter in the echoed frame.
             ctx.addLastDecoder("max length", new LineBasedFrameHandler(4096, false));
-            // encoder/decoder string
-            ctx.addLast("string", new StringHandler());
+            ctx.addLast("string", new StringDuplex());
         };
 
-        // telnet server
         NetManager socket = new NetManager();
         socket.bind(new InetSocketAddress(5567), initializer, SoConfig.TCP());
 
-        // echo any message to client
         String CTRL_C = new String(new byte[] { -17, -65, -67, -17, -65, -67, -17, -65, -67, -17, -65, -67, 6 });
         socket.subscribe(PlayLoad::isInbound, playload -> {
             NetChannel channel = (NetChannel) playload.getSource();
             String str = (String) playload.getData();
-            if (CTRL_C.equals(str)) {
+            if (StringUtils.equals(CTRL_C, str)) {
                 channel.sendData("bye.\n").onFinal(f -> channel.close());
             } else {
                 channel.sendData("echo " + str + "\n");
             }
         });
 
-        // wait.
         System.in.read();
     }
 }

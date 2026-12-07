@@ -6,11 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;
@@ -21,8 +20,8 @@ import net.hasor.nhttp.server.ServletResponse;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class ProtocolInfoServlet extends HttpServlet {
-    private final int httpPort;
-    private final int httpsPort;
+    private final int     httpPort;
+    private final int     httpsPort;
     private final boolean http2Enabled;
     private final boolean http3Enabled;
 
@@ -44,34 +43,17 @@ public class ProtocolInfoServlet extends HttpServlet {
         String fwdFor = request.getHeader("X-Forwarded-For");
 
         String protocol = request.getProtocol();
-        String scheme = (fwdProto != null && !fwdProto.isEmpty()) ? fwdProto : request.getScheme();
+        String scheme = (StringUtils.isNotEmpty(fwdProto)) ? fwdProto : request.getScheme();
         String method = request.getMethod();
-        String host = (fwdHost != null && !fwdHost.isEmpty()) ? fwdHost : request.getHost();
+        String host = (StringUtils.isNotEmpty(fwdHost)) ? fwdHost : request.getHost();
         String uri = request.getRequestURI();
-        String remoteAddr = (fwdFor != null && !fwdFor.isEmpty()) ? fwdFor : String.valueOf(request.getRemoteAddress());
-        boolean secure = "https".equalsIgnoreCase(scheme);
+        String remoteAddr = (StringUtils.isNotEmpty(fwdFor)) ? fwdFor : String.valueOf(request.getRemoteAddress());
+        boolean secure = StringUtils.equalsIgnoreCase("https", scheme);
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
 
-        String json = "{\n"
-            + "  \"protocol\": \"" + escapeJson(protocol) + "\",\n"
-            + "  \"scheme\": \"" + escapeJson(scheme) + "\",\n"
-            + "  \"method\": \"" + escapeJson(method) + "\",\n"
-            + "  \"host\": \"" + escapeJson(host) + "\",\n"
-            + "  \"uri\": \"" + escapeJson(uri) + "\",\n"
-            + "  \"secure\": " + secure + ",\n"
-            + "  \"remoteAddress\": \"" + escapeJson(remoteAddr) + "\",\n"
-            + "  \"serverTime\": \"" + timestamp + "\",\n"
-            + "  \"serverConfig\": {\n"
-            + "    \"http2Enabled\": " + this.http2Enabled + ",\n"
-            + "    \"http3Enabled\": " + this.http3Enabled + "\n"
-            + "  },\n"
-            + "  \"serverProtocols\": {\n"
-            + "    \"http1.1\": { \"port\": " + this.httpPort + ", \"transport\": \"TCP\" },\n"
-            + "    \"h2c\": { \"port\": " + this.httpPort + ", \"transport\": \"TCP (Prior Knowledge)\" },\n"
-            + "    \"h2\": { \"port\": " + this.httpsPort + ", \"transport\": \"TCP+TLS+ALPN\" },\n"
-            + "    \"h3\": { \"enabled\": false, \"transport\": \"Temporarily unavailable\" }\n"
-            + "  }\n"
-            + "}";
+        String json =
+                "{\n" + "  \"protocol\": \"" + escapeJson(protocol) + "\",\n" + "  \"scheme\": \"" + escapeJson(scheme) + "\",\n" + "  \"method\": \"" + escapeJson(method) + "\",\n" + "  \"host\": \"" + escapeJson(host) + "\",\n" + "  \"uri\": \"" + escapeJson(uri) + "\",\n" + "  \"secure\": " + secure + ",\n" + "  \"remoteAddress\": \"" + escapeJson(remoteAddr) + "\",\n" + "  \"serverTime\": \"" + timestamp + "\",\n" + "  \"serverConfig\": {\n" + "    \"http2Enabled\": " + this.http2Enabled + ",\n" + "    \"http3Enabled\": " + this.http3Enabled + "\n" + "  },\n" + "  \"serverProtocols\": {\n"
+                        + "    \"http1.1\": { \"port\": " + this.httpPort + ", \"transport\": \"TCP\" },\n" + "    \"h2c\": { \"port\": " + this.httpPort + ", \"transport\": \"TCP (Prior Knowledge)\" },\n" + "    \"h2\": { \"port\": " + this.httpsPort + ", \"transport\": \"TCP+TLS+ALPN\" },\n" + "    \"h3\": { \"enabled\": false, \"transport\": \"Temporarily unavailable\" }\n" + "  }\n" + "}";
 
         response.write(json);
     }

@@ -4,7 +4,9 @@
     function loadProtocolInfo() {
         var infoUrl = '/api/info';
         fetch(infoUrl)
-            .then(function (res) { return res.json(); })
+            .then(function (res) {
+                return res.json();
+            })
             .then(function (data) {
                 setText('info-protocol', data.protocol || 'N/A');
                 setText('info-scheme', data.scheme || 'N/A');
@@ -23,7 +25,9 @@
 
     function setText(id, value) {
         var el = document.getElementById(id);
-        if (el) el.textContent = value;
+        if (el) {
+            el.textContent = value;
+        }
     }
 
     function updateProtocolCards(data) {
@@ -34,9 +38,13 @@
 
     function toggleCard(id, enabled) {
         var card = document.getElementById(id);
-        if (!card) return;
+        if (!card) {
+            return;
+        }
         var badge = card.querySelector('.badge');
-        if (!badge) return;
+        if (!badge) {
+            return;
+        }
         if (enabled) {
             badge.textContent = 'Active';
             badge.className = 'badge badge-active';

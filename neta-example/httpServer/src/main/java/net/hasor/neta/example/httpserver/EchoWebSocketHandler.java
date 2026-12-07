@@ -6,9 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.IOException;
-
 import net.hasor.nhttp.server.WebSocketHandler;
 import net.hasor.nhttp.server.WebSocketSession;
 

@@ -6,11 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-
 import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;

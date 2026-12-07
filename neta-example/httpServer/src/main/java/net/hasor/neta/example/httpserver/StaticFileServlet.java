@@ -6,17 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.example.httpserver;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
-
+import net.hasor.cobble.StringUtils;
+import net.hasor.neta.codec.http.HttpHeaderNames;
+import net.hasor.neta.codec.http.HttpHeaderValues;
 import net.hasor.nhttp.server.HttpServlet;
 import net.hasor.nhttp.server.ServletRequest;
 import net.hasor.nhttp.server.ServletResponse;
-import net.hasor.neta.codec.http.HttpHeaderNames;
-import net.hasor.neta.codec.http.HttpHeaderValues;
 
 /**
  * A simple static file servlet that serves resources from the classpath.
@@ -71,7 +71,7 @@ public class StaticFileServlet extends HttpServlet {
         String path = request.getRequestPath();
 
         // Default to index.html for root path
-        if ("/".equals(path) || path.isEmpty()) {
+        if (StringUtils.equals("/", path) || StringUtils.isEmpty(path)) {
             path = "/index.html";
         }
 
@@ -126,7 +126,7 @@ public class StaticFileServlet extends HttpServlet {
     private String getContentType(String path) {
         int dotIndex = path.lastIndexOf('.');
         if (dotIndex >= 0) {
-            String ext = path.substring(dotIndex).toLowerCase();
+            String ext = StringUtils.lowerCase(path.substring(dotIndex), Locale.ROOT);
             String mime = MIME_TYPES.get(ext);
             if (mime != null) {
                 return mime;

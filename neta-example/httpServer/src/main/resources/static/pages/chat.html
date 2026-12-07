@@ -139,92 +139,94 @@
     </style>
 </head>
 <body>
-    <header>
-        <div class="container">
-            <h1>💬 WebSocket Echo Chat</h1>
-            <p class="subtitle">Real-time echo chat powered by Neta WebSocket</p>
+<header>
+    <div class="container">
+        <h1>💬 WebSocket Echo Chat</h1>
+        <p class="subtitle">Real-time echo chat powered by Neta WebSocket</p>
+    </div>
+</header>
+
+<main class="container">
+    <section class="panel">
+        <h2>Chat</h2>
+
+        <!-- Status Bar -->
+        <div class="status-bar">
+            <span class="status-dot disconnected" id="status-dot"></span>
+            <span class="status-text" id="status-text">Disconnected</span>
+            <div style="flex:1"></div>
+            <div class="btn-group">
+                <button class="btn-sm" id="btn-connect" onclick="wsConnect()">Connect</button>
+                <button class="btn-sm btn-danger" id="btn-disconnect" onclick="wsDisconnect()" disabled>Disconnect</button>
+                <button class="btn-sm" onclick="clearMessages()">Clear</button>
+            </div>
         </div>
-    </header>
 
-    <main class="container">
-        <section class="panel">
-            <h2>Chat</h2>
-
-            <!-- Status Bar -->
-            <div class="status-bar">
-                <span class="status-dot disconnected" id="status-dot"></span>
-                <span class="status-text" id="status-text">Disconnected</span>
-                <div style="flex:1"></div>
-                <div class="btn-group">
-                    <button class="btn-sm" id="btn-connect" onclick="wsConnect()">Connect</button>
-                    <button class="btn-sm btn-danger" id="btn-disconnect" onclick="wsDisconnect()" disabled>Disconnect</button>
-                    <button class="btn-sm" onclick="clearMessages()">Clear</button>
-                </div>
+        <!-- Chat Area -->
+        <div class="chat-container">
+            <div class="chat-messages" id="chat-messages"></div>
+            <div class="chat-input-row">
+                <input type="text" class="chat-input" id="chat-input"
+                       placeholder="Type a message and press Enter..."
+                       onkeydown="if (event.key === 'Enter') {
+                               sendMessage();
+                           }"
+                       disabled>
+                <button class="btn" id="btn-send" onclick="sendMessage()" disabled>Send</button>
             </div>
-
-            <!-- Chat Area -->
-            <div class="chat-container">
-                <div class="chat-messages" id="chat-messages"></div>
-                <div class="chat-input-row">
-                    <input type="text" class="chat-input" id="chat-input"
-                           placeholder="Type a message and press Enter..."
-                           onkeydown="if(event.key==='Enter') sendMessage()"
-                           disabled>
-                    <button class="btn" id="btn-send" onclick="sendMessage()" disabled>Send</button>
-                </div>
-            </div>
-        </section>
-
-        <!-- Info -->
-        <section class="panel">
-            <h2>How It Works</h2>
-            <div class="info-grid">
-                <div class="info-item">
-                    <span class="info-label">Protocol</span>
-                    <span class="info-value">WebSocket (RFC 6455)</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Endpoint</span>
-                    <span class="info-value" id="ws-endpoint">/ws/echo</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Mode</span>
-                    <span class="info-value">Echo (server replies same message)</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Upgrade</span>
-                    <span class="info-value">HTTP → WebSocket</span>
-                </div>
-            </div>
-        </section>
-
-        <!-- Navigation -->
-        <section class="panel">
-            <h2>Navigation</h2>
-            <div class="link-grid">
-                <a href="/" class="link-card">
-                    <span class="link-icon">🏠</span>
-                    <span>Home</span>
-                </a>
-                <a href="/pages/about.html" class="link-card">
-                    <span class="link-icon">ℹ️</span>
-                    <span>About</span>
-                </a>
-                <a href="/pages/protocols.html" class="link-card">
-                    <span class="link-icon">📋</span>
-                    <span>Protocol Details</span>
-                </a>
-            </div>
-        </section>
-    </main>
-
-    <footer>
-        <div class="container">
-            <p>Powered by <strong>Neta Framework</strong> — High-performance async network application framework for Java AIO</p>
         </div>
-    </footer>
+    </section>
 
-    <script>
+    <!-- Info -->
+    <section class="panel">
+        <h2>How It Works</h2>
+        <div class="info-grid">
+            <div class="info-item">
+                <span class="info-label">Protocol</span>
+                <span class="info-value">WebSocket (RFC 6455)</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">Endpoint</span>
+                <span class="info-value" id="ws-endpoint">/ws/echo</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">Mode</span>
+                <span class="info-value">Echo (server replies same message)</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">Upgrade</span>
+                <span class="info-value">HTTP → WebSocket</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- Navigation -->
+    <section class="panel">
+        <h2>Navigation</h2>
+        <div class="link-grid">
+            <a href="/" class="link-card">
+                <span class="link-icon">🏠</span>
+                <span>Home</span>
+            </a>
+            <a href="/pages/about.html" class="link-card">
+                <span class="link-icon">ℹ️</span>
+                <span>About</span>
+            </a>
+            <a href="/pages/protocols.html" class="link-card">
+                <span class="link-icon">📋</span>
+                <span>Protocol Details</span>
+            </a>
+        </div>
+    </section>
+</main>
+
+<footer>
+    <div class="container">
+        <p>Powered by <strong>Neta Framework</strong> — High-performance async network application framework for Java AIO</p>
+    </div>
+</footer>
+
+<script>
     (function () {
         'use strict';
 
@@ -328,7 +330,9 @@
 
         window.sendMessage = function () {
             var text = inputEl.value.trim();
-            if (!text) return;
+            if (!text) {
+                return;
+            }
             if (!ws || ws.readyState !== WebSocket.OPEN) {
                 appendMessage('Not connected!', 'error');
                 return;
@@ -345,6 +349,6 @@
         };
 
     })();
-    </script>
+</script>
 </body>
 </html>

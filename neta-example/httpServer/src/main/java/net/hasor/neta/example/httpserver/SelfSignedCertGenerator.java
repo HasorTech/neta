@@ -54,10 +54,10 @@ public class SelfSignedCertGenerator {
         public final File    caFile;    // root CA certificate (PEM)
         public final boolean caCreated; // true if CA was newly created (first run)
 
-        CertFiles(File certFile, File keyFile, File caFile, boolean caCreated) {
-            this.certFile = certFile;
-            this.keyFile = keyFile;
-            this.caFile = caFile;
+        private CertFiles(boolean caCreated) {
+            this.certFile = new File(SSL_DIR, "server.crt");
+            this.keyFile = new File(SSL_DIR, "server.pem");
+            this.caFile = CA_CERT_FILE;
             this.caCreated = caCreated;
         }
     }
@@ -72,11 +72,11 @@ public class SelfSignedCertGenerator {
      * @throws Exception if certificate generation fails
      */
     public static CertFiles generate(String hostname) throws Exception {
-        File certFile = new File(SSL_DIR, "server.crt");
-        File keyFile = new File(SSL_DIR, "server.pem");
-        if (certFile.exists() && keyFile.exists() && CA_CERT_FILE.exists()) {
-            return new CertFiles(certFile, keyFile, CA_CERT_FILE, false);
+        CertFiles files = new CertFiles(false);
+        if (files.certFile.exists() && files.keyFile.exists() && files.caFile.exists()) {
+            return files;
         }
+
         return renew(hostname);
     }
 
@@ -159,21 +159,20 @@ public class SelfSignedCertGenerator {
         X509CertificateHolder serverCertHolder = serverBuilder.build(serverSigner);
 
         // --- Step 3: Write server cert chain and private key alongside CA ---
-        File certFile = new File(SSL_DIR, "server.crt");
-        File keyFile = new File(SSL_DIR, "server.pem");
+        CertFiles files = new CertFiles(caCreated);
 
         // Server cert chain: server cert + CA cert (leaf first)
-        try (Writer writer = new FileWriter(certFile); JcaPEMWriter pemWriter = new JcaPEMWriter(writer)) {
+        try (Writer writer = new FileWriter(files.certFile); JcaPEMWriter pemWriter = new JcaPEMWriter(writer)) {
             pemWriter.writeObject(serverCertHolder);
             pemWriter.writeObject(caCertHolder);
         }
 
         // Server private key
-        try (Writer writer = new FileWriter(keyFile); JcaPEMWriter pemWriter = new JcaPEMWriter(writer)) {
+        try (Writer writer = new FileWriter(files.keyFile); JcaPEMWriter pemWriter = new JcaPEMWriter(writer)) {
             pemWriter.writeObject(serverKeyPair.getPrivate());
         }
 
-        return new CertFiles(certFile, keyFile, CA_CERT_FILE, caCreated);
+        return files;
     }
 
     /** Reads a PEM-encoded private key (supports both PKCS#1 and PKCS#8 formats) */
