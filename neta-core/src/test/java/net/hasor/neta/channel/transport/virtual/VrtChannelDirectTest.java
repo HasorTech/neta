@@ -6,22 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.virtual;
-
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoHelper;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.ProtoStatus;
-import net.hasor.neta.channel.SubscribeMode;
+import net.hasor.cobble.ObjectUtils;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import org.junit.jupiter.api.Test;
 
 /**
  * Tests for the direct-drive test API on {@link VrtChannel}:
@@ -44,6 +35,7 @@ public class VrtChannelDirectTest {
         }).build();
 
         NetManager neta = new NetManager();
+
         try {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), proto, VrtSoConfig.asDefault());
 
@@ -53,7 +45,7 @@ public class VrtChannelDirectTest {
 
             Object[] out = channel.receiveDataAndReturning("Hello Direct");
             assert out.length == 1;
-            assert "Echo Hello Direct".equals(out[0]);
+            assert ObjectUtils.equals("Echo Hello Direct", out[0]);
             assert subRcv.isEmpty();
         } finally {
             neta.shutdown();
@@ -72,6 +64,7 @@ public class VrtChannelDirectTest {
             }
         }).build();
         NetManager neta = new NetManager();
+
         try {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), proto, VrtSoConfig.asDefault());
             Object[] out = channel.receiveDataAndReturning("pass");
@@ -86,6 +79,7 @@ public class VrtChannelDirectTest {
     public void sendDataAndReturning_passthrough() throws Throwable {
         ProtoInitializer proto = ProtoHelper.typed(String.class, String.class).build();
         NetManager neta = new NetManager();
+
         try {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(3), proto, VrtSoConfig.asDefault());
 
@@ -94,7 +88,7 @@ public class VrtChannelDirectTest {
 
             Object[] out = channel.sendDataAndReturning("Hello Send");
             assert out.length == 1;
-            assert "Hello Send".equals(out[0]);
+            assert ObjectUtils.equals("Hello Send", out[0]);
             assert subRcv.isEmpty();
         } finally {
             neta.shutdown();
@@ -118,11 +112,12 @@ public class VrtChannelDirectTest {
         }).build();
 
         NetManager neta = new NetManager();
+
         try {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(4), proto, VrtSoConfig.asDefault());
             Object[] out = channel.sendDataAndReturning("Payload");
             assert out.length == 1;
-            assert "Encoded Payload".equals(out[0]);
+            assert ObjectUtils.equals("Encoded Payload", out[0]);
         } finally {
             neta.shutdown();
         }

@@ -22,6 +22,7 @@ import net.hasor.cobble.NumberUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+
 /**
  * Route outbound payloads between linked virtual channels.
  * <p>This type is the core in-memory transport bus in the virtual package. It subscribes to
@@ -60,13 +61,13 @@ public class VrtTransfer {
         RANDOM = new Random(System.currentTimeMillis());
     }
 
-    private final NetManager                       manager;
-    private final Map<Long, List<VrtTransferLink>> distributeMap;
-    private final SubscribeHolder                  subscribeHolder;
-    private final boolean                          asynchronous;
-    private final AtomicBoolean                    closed;
-    private volatile int                           batchSize;
-    private volatile int                           lossRate;
+    private final    NetManager                       manager;
+    private final    Map<Long, List<VrtTransferLink>> distributeMap;
+    private final    SubscribeHolder                  subscribeHolder;
+    private final    boolean                          asynchronous;
+    private final    AtomicBoolean                    closed;
+    private volatile int                              batchSize;
+    private volatile int                              lossRate;
 
     /**
      * Create a synchronous virtual transport object.
@@ -107,8 +108,7 @@ public class VrtTransfer {
                 Object data = playLoad.getData();
                 if (data == null) {
                     dst.offerMessage((Object) null);
-                } else if (data instanceof ByteBuf) {
-                    ByteBuf byteBuf = (ByteBuf) data;
+                } else if (data instanceof ByteBuf byteBuf) {
                     try {
                         dst.offerMessage(byteBuf.copy());
                     } finally {

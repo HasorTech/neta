@@ -6,15 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.virtual;
-
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -49,7 +47,7 @@ public class VrtTransferTest {
         client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> rcv.add((String) d.getData()));
 
         client.sendData("Hello Vrt");
-        assert rcv.get(0).equals("Echo Hello Vrt");
+        assert StringUtils.equals(rcv.get(0), "Echo Hello Vrt");
 
         neta.shutdown();
     }
@@ -86,7 +84,7 @@ public class VrtTransferTest {
         client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> rcv.add((String) d.getData()));
 
         client.sendData("Hello Vrt");
-        assert rcv.get(0).equals("Echo Hello Vrt");
+        assert StringUtils.equals(rcv.get(0), "Echo Hello Vrt");
 
         neta.shutdown();
     }

@@ -7,7 +7,9 @@
  */
 package net.hasor.neta.channel.transport.virtual;
 import java.io.IOException;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.channel.*;
+
 /**
  * Application-facing virtual channel object.
  * <p>This type is the channel instance exposed to protocol handlers after a virtual client connect
@@ -57,7 +59,7 @@ public class VrtChannel extends AbstractVrtChannel {
      * @throws Throwable thrown when pipeline execution fails
      */
     public Object[] receiveDataAndReturning(Object... object) throws Throwable {
-        if (object == null || object.length == 0) {
+        if (ArrayUtils.isEmpty(object)) {
             return EMPTY_OBJECTS;
         } else {
             return this.receiveDataDirect(object);
@@ -73,7 +75,7 @@ public class VrtChannel extends AbstractVrtChannel {
      * @throws Throwable thrown when pipeline execution fails
      */
     public Object[] sendDataAndReturning(Object... object) throws Throwable {
-        if (object == null || object.length == 0) {
+        if (ArrayUtils.isEmpty(object)) {
             return EMPTY_OBJECTS;
         } else {
             return this.sendDataDirect(object);

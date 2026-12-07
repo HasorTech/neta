@@ -10,8 +10,10 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
+
 /**
  * In-process implementation of the low-level virtual transport channel.
  * <p>This type is the low-level adapter used by {@link VrtProvider} for connect-mode clients and
@@ -38,7 +40,7 @@ import net.hasor.neta.channel.*;
  *       promotes the exposed {@link VrtChannel} to {@link VrtMode#Client} only when a target server
  *       is resolved; otherwise the configured mode is kept.</li>
  *   <li><b>Close semantics:</b> {@link #close()} is a hard local close. It only flips the open state
- *       and notifies the context; there is no half-close handshake.</li>
+ *       and notifies the context; directional shutdown is local and does not imply EOF on shared virtual links.</li>
  * </ul>
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
@@ -47,14 +49,17 @@ import net.hasor.neta.channel.*;
  * @see VrtTransfer
  */
 class VrtAsyncChannel implements AsyncChannel {
-    private static final Logger         logger = Logger.getLogger(VrtAsyncChannel.class);
-    private final long                  channelId;
-    private final VrtSocketAddress      bindAddr;
-    private final VrtSocketAddress      targetAddr;
-    private final VrtAsyncServerChannel target;
-    private final SoContextService      context;
-    private final VrtSoConfig           soConfig;
-    private final AtomicBoolean         closeFlag;
+    private static final Logger                logger  = Logger.getLogger(VrtAsyncChannel.class);
+    private final        long                  channelId;
+    private final        VrtSocketAddress      bindAddr;
+    private final        VrtSocketAddress      targetAddr;
+    private final        VrtAsyncServerChannel target;
+    private final        SoContextService      context;
+    private final        VrtSoConfig           soConfig;
+    private final        AtomicBoolean         closeFlag;
+    private final        AtomicBoolean         writing = new AtomicBoolean();
+    private volatile     boolean               inputShutdown;
+    private volatile     boolean               outputShutdown;
 
     /**
      * Create a virtual asynchronous channel.
@@ -119,6 +124,38 @@ class VrtAsyncChannel implements AsyncChannel {
         return !this.closeFlag.get();
     }
 
+    @Override
+    public boolean supportsInputShutdown() {
+        return true;
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        return true;
+    }
+
+    @Override
+    public Future<Void> shutdownInput() {
+        this.inputShutdown = true;
+        return Futures.buildCompleted(null);
+    }
+
+    @Override
+    public boolean isInputShutdown() {
+        return this.inputShutdown;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return this.outputShutdown;
+    }
+
+    @Override
+    public void shutdownOutput() {
+        // Shared links may have other producers; only this transport stops sending.
+        this.outputShutdown = true;
+    }
+
     /**
      * Close the current virtual asynchronous channel.
      * @throws IOException if an I/O error occurs while closing
@@ -141,13 +178,10 @@ class VrtAsyncChannel implements AsyncChannel {
         // Create the channel.
         VrtChannel channel;
         try {
+            VrtMode mode = this.target != null ? VrtMode.Client : this.soConfig.getVrtMode();
+            channel = new VrtChannel(this.channelId, new NetMonitor(), null, mode, initializer, this, this.context);
             if (this.target != null) {
-                VrtMode useMode = VrtMode.Client;
-                channel = new VrtChannel(this.channelId, new NetMonitor(), null, useMode, initializer, this, this.context);
                 this.target.acceptLink(channel);
-            } else {
-                VrtMode useMode = this.soConfig.getVrtMode();
-                channel = new VrtChannel(this.channelId, new NetMonitor(), null, useMode, initializer, this, this.context);
             }
         } catch (Throwable e) {
             logger.error("ERROR: Connect failed, " + e.getMessage());
@@ -173,15 +207,27 @@ class VrtAsyncChannel implements AsyncChannel {
      * @param wContext the send context
      */
     @Override
-    public synchronized void write(NetChannel channel, SoSndContext wContext) {
-        while (!wContext.isEmpty()) {
-            this.writeOne(channel, wContext.popData(), wContext);
+    public void write(NetChannel channel, SoSndContext wContext) {
+        if (!this.writing.compareAndSet(false, true)) {
+            return;
         }
+
+        do {
+            try {
+                SoSndData next;
+                while ((next = wContext.popData()) != null) {
+                    // Inline replies can enqueue more sends; finish this batch before starting them.
+                    this.writeOne(channel, next, wContext);
+                }
+            } finally {
+                this.writing.set(false);
+            }
+        } while (!wContext.isEmpty() && this.writing.compareAndSet(false, true));
     }
 
     private void writeOne(NetChannel channel, SoSndData sndData, SoSndContext queuedContext) {
         VrtChannel vrtChannel = (VrtChannel) channel;
-        if (!this.isOpen()) {
+        if (!this.isOpen() || this.outputShutdown) {
             SoUnfinishedSndException err = new SoUnfinishedSndException("channel is closed.");
             this.context.notifySndChannelException(channel.getChannelId(), true, err);
             sndData.failed(err);

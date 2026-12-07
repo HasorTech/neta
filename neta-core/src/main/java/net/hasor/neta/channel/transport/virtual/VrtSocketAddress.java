@@ -8,6 +8,7 @@
 package net.hasor.neta.channel.transport.virtual;
 import java.net.SocketAddress;
 import net.hasor.cobble.ObjectUtils;
+
 /**
  * Address object used by the virtual transport.
  * <p>This address is not an IP/port tuple. It is a simple integer endpoint identifier.
@@ -71,10 +72,10 @@ public class VrtSocketAddress extends SocketAddress {
         if (obj == this) {
             return true;
         }
-        if (obj instanceof VrtSocketAddress) {
-            VrtSocketAddress that = (VrtSocketAddress) obj;
+        if (obj instanceof VrtSocketAddress that) {
             return this.address == that.address;
         }
+
         return false;
     }
 

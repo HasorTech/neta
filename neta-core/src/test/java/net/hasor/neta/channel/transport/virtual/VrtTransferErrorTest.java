@@ -6,14 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.virtual;
-
 import java.net.SocketException;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -37,7 +35,7 @@ public class VrtTransferErrorTest {
             transfer.linkTo(channel1, channel2, VrtTransfer.direct());
             assert false;
         } catch (SocketException e) {
-            assert e.getMessage().equals("link " + channel1.getChannelId() + " -> " + channel2.getChannelId() + " already exists");
+            assert StringUtils.equals(e.getMessage(), "link " + channel1.getChannelId() + " -> " + channel2.getChannelId() + " already exists");
         }
 
         neta.shutdown();
@@ -58,7 +56,7 @@ public class VrtTransferErrorTest {
             transfer.linkTo(channel1, channel2, VrtTransfer.direct());
             assert false;
         } catch (SocketException e) {
-            assert e.getMessage().equals("channels need same NetaManager");
+            assert StringUtils.equals(e.getMessage(), "channels need same NetaManager");
         }
 
         neta1.shutdown();
@@ -80,7 +78,7 @@ public class VrtTransferErrorTest {
             transfer.linkTo(channel1, channel2, VrtTransfer.direct());
             assert false;
         } catch (SocketException e) {
-            assert e.getMessage().equals("channels and VrtTransfer need same NetaManager.");
+            assert StringUtils.equals(e.getMessage(), "channels and VrtTransfer need same NetaManager.");
         }
 
         neta1.shutdown();
@@ -100,7 +98,7 @@ public class VrtTransferErrorTest {
             transfer.linkTo(channel, channel, VrtTransfer.direct());
             assert false;
         } catch (SocketException e) {
-            assert e.getMessage().equals("cannot create self link");
+            assert StringUtils.equals(e.getMessage(), "cannot create self link");
         }
 
         neta.shutdown();
