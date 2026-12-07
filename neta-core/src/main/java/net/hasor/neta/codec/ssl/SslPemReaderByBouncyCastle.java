@@ -6,7 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl;
-import java.io.*;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.Provider;
@@ -42,30 +44,18 @@ import org.bouncycastle.pkcs.PKCSException;
  * @see SslUtils
  */
 class SslPemReaderByBouncyCastle {
-    private static final String BC_PROVIDER  = "org.bouncycastle.jce.provider.BouncyCastleProvider";
-    private static final String BC_PEMPARSER = "org.bouncycastle.openssl.PEMParser";
-    private static final Logger logger       = Logger.getLogger(SslPemReaderByBouncyCastle.class);
-
+    private static final    String    BC_PROVIDER  = "org.bouncycastle.jce.provider.BouncyCastleProvider";
+    private static final    String    BC_PEMPARSER = "org.bouncycastle.openssl.PEMParser";
+    private static final    Logger    logger       = Logger.getLogger(SslPemReaderByBouncyCastle.class);
     private static volatile Throwable unavailabilityCause;
     private static volatile Provider  bcProvider;
     private static volatile boolean   attemptedLoading;
 
-    public static boolean hasAttemptedLoading() {
-        return attemptedLoading;
-    }
-
     public static boolean isAvailable() {
-        if (!hasAttemptedLoading()) {
+        if (!attemptedLoading) {
             tryLoading();
         }
         return unavailabilityCause == null;
-    }
-
-    /**
-     * @return the cause if unavailable. {@code null} if available.
-     */
-    public static Throwable unavailabilityCause() {
-        return unavailabilityCause;
     }
 
     private static void tryLoading() {
@@ -90,44 +80,19 @@ class SslPemReaderByBouncyCastle {
     /**
      * Generates a new {@link PrivateKey}.
      * @param keyInputStream an input stream for a PKCS#1 or PKCS#8 private key in PEM format.
-     * @param keyPassword the password of the {@code keyFile}.
+     * @param keyPassword the password for the private key.
      * {@code null} if it's not password-protected.
      * @return generated {@link PrivateKey}.
      */
     public static PrivateKey getPrivateKey(InputStream keyInputStream, String keyPassword) {
         if (!isAvailable()) {
             if (logger.isDebugEnabled()) {
-                logger.error("Bouncy castle provider is unavailable.", unavailabilityCause());
+                logger.error("Bouncy castle provider is unavailable.", unavailabilityCause);
             }
             return null;
         }
         try {
             PEMParser parser = newParser(keyInputStream);
-            return getPrivateKey(parser, keyPassword);
-        } catch (Exception e) {
-            if (logger.isDebugEnabled()) {
-                logger.error("Unable to extract private key", e);
-            }
-            return null;
-        }
-    }
-
-    /**
-     * Generates a new {@link PrivateKey}.
-     * @param keyFile a PKCS#1 or PKCS#8 private key file in PEM format.
-     * @param keyPassword the password of the {@code keyFile}.
-     * {@code null} if it's not password-protected.
-     * @return generated {@link PrivateKey}.
-     */
-    public static PrivateKey getPrivateKey(File keyFile, String keyPassword) {
-        if (!isAvailable()) {
-            if (logger.isDebugEnabled()) {
-                logger.error("Bouncy castle provider is unavailable.", unavailabilityCause());
-            }
-            return null;
-        }
-        try {
-            PEMParser parser = newParser(keyFile);
             return getPrivateKey(parser, keyPassword);
         } catch (Exception e) {
             if (logger.isDebugEnabled()) {
@@ -147,6 +112,7 @@ class SslPemReaderByBouncyCastle {
             PrivateKey pk = null;
 
             Object object = pemParser.readObject();
+
             while (object != null && pk == null) {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Parsed PEM object of type " + object.getClass().getName() + " and assume " + "key is " + (keyPassword == null ? "not " : "") + "encrypted");
@@ -202,10 +168,6 @@ class SslPemReaderByBouncyCastle {
                 }
             }
         }
-    }
-
-    private static PEMParser newParser(File keyFile) throws FileNotFoundException {
-        return new PEMParser(new FileReader(keyFile));
     }
 
     private static PEMParser newParser(InputStream keyInputStream) {

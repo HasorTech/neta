@@ -17,7 +17,7 @@
 //import net.hasor.neta.handler.EmbeddedChannel;
 //import net.hasor.neta.handler.EmbeddedSoContext;
 //import net.hasor.neta.handler.EmbeddedTransfer;
-//import org.junit.Test;
+//import org.junit.jupiter.api.Test;
 //
 /// **
 // * @author 赵永春 (zyc@hasor.net)

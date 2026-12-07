@@ -10,13 +10,17 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.net.ssl.*;
 import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.JsseUtils;
+import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.SoChannel;
+
 /**
  * JDK JSSE-backed {@link SslContext} implementation.
  * <p>Uses the JDK's built-in {@code TLS} {@link javax.net.ssl.SSLContext} provider
@@ -49,13 +53,13 @@ import net.hasor.neta.channel.SoChannel;
  * @see SslUtils
  */
 public class JdkSslContext extends SslContextBasic {
-    protected static final String    PROTOCOL = "TLS";
-    private static final Logger      logger   = Logger.getLogger(JdkSslContext.class);
-    private static final String[]    DEFAULT_PROTOCOLS;
-    private static final Set<String> SUPPORTED_CIPHERS;
-    private static final String[]    DEFAULT_CIPHERS;
-    private static final String[]    DEFAULT_CIPHERS_NON_TLSV13;
-    private static final Set<String> SUPPORTED_CIPHERS_NON_TLSV13;
+    protected static final String      PROTOCOL = "TLS";
+    private static final   Logger      logger   = Logger.getLogger(JdkSslContext.class);
+    private static final   String[]    DEFAULT_PROTOCOLS;
+    private static final   Set<String> SUPPORTED_CIPHERS;
+    private static final   String[]    DEFAULT_CIPHERS;
+    private static final   String[]    DEFAULT_CIPHERS_NON_TLSV13;
+    private static final   Set<String> SUPPORTED_CIPHERS_NON_TLSV13;
 
     static {
         SSLContext context;
@@ -101,6 +105,7 @@ public class JdkSslContext extends SslContextBasic {
         if (!protocols.isEmpty()) {
             return protocols.toArray(ArrayUtils.EMPTY_STRING_ARRAY);
         }
+
         return engine.getEnabledProtocols();
     }
 
@@ -108,6 +113,7 @@ public class JdkSslContext extends SslContextBasic {
         // Choose the sensible default list of cipher suites.
         final String[] supportedCiphers = engine.getSupportedCipherSuites();
         Set<String> supportedCiphersSet = new LinkedHashSet<>(supportedCiphers.length);
+
         for (String supportedCipher : supportedCiphers) {
             supportedCiphersSet.add(supportedCipher);
             // IBM's J9 JVM utilizes a custom naming scheme for ciphers and only returns ciphers with the "SSL_"
@@ -129,6 +135,7 @@ public class JdkSslContext extends SslContextBasic {
                 }
             }
         }
+
         return supportedCiphersSet;
     }
 
@@ -158,7 +165,7 @@ public class JdkSslContext extends SslContextBasic {
 
     private static boolean isTlsV13Supported(String[] protocols) {
         for (String protocol : protocols) {
-            if (SslProtocol.TLS_v1_3.equals(protocol)) {
+            if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol)) {
                 return true;
             }
         }
@@ -184,20 +191,8 @@ public class JdkSslContext extends SslContextBasic {
                 newCiphers.add(c);
             }
         }
-        return newCiphers.toArray(new String[0]);
-    }
 
-    @Override
-    public String getApplicationProtocol() {
-        SSLEngine unwrap = this.getEngine().unwrap();
-        if (unwrap != null && JdkAlpnSslUtils.supportsAlpn()) {
-            String appProtocol = JdkAlpnSslUtils.getApplicationProtocol(unwrap);
-            if (appProtocol != null && !appProtocol.isEmpty()) {
-                return appProtocol;
-            }
-        }
-        // fallback to configured default when negotiation didn't produce a result
-        return this.sslConfig.resolveDefaultProtocol();
+        return newCiphers.toArray(new String[0]);
     }
 
     @Override
@@ -208,11 +203,11 @@ public class JdkSslContext extends SslContextBasic {
             return context;
         }
 
-        KeyStore ks = this.createKeyStore();
-        KeyManagerFactory kmf = this.createKeyManagerFactory(ks);
-        TrustManagerFactory tmf = this.getTrustManagers(ks);
+        KeyStore ks = SslCertHelper.createKeyStore(this.sslConfig);
+        KeyManagerFactory kmf = SslCertHelper.createKeyManagerFactory(this.sslConfig, ks);
+        TrustManagerFactory tmf = SslCertHelper.createTrustManagerFactory(this.sslConfig, ks);
 
-        List<String> family = Arrays.stream(protocol).map(s -> {
+        List<String> family = Arrays.stream(protocol == null ? DEFAULT_PROTOCOLS : protocol).map(s -> {
             if (StringUtils.startsWith(s, "SSL")) {
                 return "SSL";
             } else if (StringUtils.startsWith(s, "TLS")) {
@@ -221,6 +216,7 @@ public class JdkSslContext extends SslContextBasic {
             if (StringUtils.startsWith(s, "DTLS")) {
                 return "DTLS";
             }
+
             return s;
         }).distinct().collect(Collectors.toList());
         if (family.size() > 1) {
@@ -291,26 +287,36 @@ public class JdkSslContext extends SslContextBasic {
 
         // SNI (Server Name Indication)
         if (this.isClient()) {
+            SSLParameters params = sslEngine.getSSLParameters();
+            if (this.sslConfig.getEndpointAlgorithm() != null) {
+                params.setEndpointIdentificationAlgorithm(this.sslConfig.getEndpointAlgorithm());
+            }
+
             // Client mode: send server_name in ClientHello SNI extension
             String sniHost = this.sslConfig.getSniHostName();
-            if (sniHost == null || sniHost.isEmpty()) {
+            if (StringUtils.isEmpty(sniHost)) {
                 // Fallback: use SSLEngine's peer host (typically set at SSLEngine creation time)
                 sniHost = sslEngine.getPeerHost();
             }
-            if (sniHost != null && !sniHost.isEmpty()) {
-                SSLParameters params = sslEngine.getSSLParameters();
+
+            if (StringUtils.isNotEmpty(sniHost) && !JsseUtils.isIpHost(sniHost)) {
+                sniHost = StringUtils.removeEnd(NetworkUtils.toDNSAscii(sniHost), ".");
                 params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
-                sslEngine.setSSLParameters(params);
                 if (printLog) {
                     logger.info("ssl(" + this.channelId + ") SNI server_name = " + sniHost);
                 }
+            } else {
+                params.setServerNames(Collections.emptyList());
             }
+
+            sslEngine.setSSLParameters(params);
         } else {
             // Server mode: optionally set SNI matchers for virtual hosting
             String expectedSni = this.sslConfig.getSniHostName();
-            if (expectedSni != null && !expectedSni.isEmpty()) {
+            if (StringUtils.isNotEmpty(expectedSni)) {
+                expectedSni = StringUtils.removeEnd(NetworkUtils.toDNSAscii(expectedSni), ".");
                 SSLParameters params = sslEngine.getSSLParameters();
-                params.setSNIMatchers(Collections.singleton(SNIHostName.createSNIMatcher(expectedSni.replace(".", "\\\\."))));
+                params.setSNIMatchers(Collections.singleton(SNIHostName.createSNIMatcher(Pattern.quote(expectedSni))));
                 sslEngine.setSSLParameters(params);
                 if (printLog) {
                     logger.info("ssl(" + this.channelId + ") SNI matcher = " + expectedSni);
@@ -324,10 +330,7 @@ public class JdkSslContext extends SslContextBasic {
         JdkAlpnSslUtils.setApplicationProtocols(sslEngine, appProtocol);
         if (this.isServer()) {
             // Use unified negotiation: selector -> defaultAppProtocol -> intersection -> null
-            JdkAlpnSslUtils.setHandshakeApplicationProtocolSelector(sslEngine, (engine, peerProtocols) -> {
-                SoChannel<?> channel = this.soContext.findChannel(this.channelId);
-                return this.sslConfig.negotiateAlpn(channel, peerProtocols);
-            });
+            JdkAlpnSslUtils.setHandshakeApplicationProtocolSelector(sslEngine, (engine, peerProtocols) -> this.sslConfig.negotiateAlpn(this.getChannel(), peerProtocols));
         }
 
         return sslEngine;

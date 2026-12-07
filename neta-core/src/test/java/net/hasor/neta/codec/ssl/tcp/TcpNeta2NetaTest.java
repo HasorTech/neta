@@ -6,15 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl.tcp;
-
-import static net.hasor.neta.codec.AbstractSoTest.*;
-
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetChannel;
@@ -24,6 +19,8 @@ import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import net.hasor.neta.codec.ssl.*;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.codec.AbstractSoTest.*;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -95,8 +92,8 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         while (serverRcvData.isEmpty() || clientRcvData.isEmpty()) {
             ThreadUtils.sleep(100);
         }
-        assert serverRcvData.get(0).equals("Hello Server, this message form client.");
-        assert clientRcvData.get(0).equals("Hello Client, this message form server.");
+        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message form client.");
+        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message form server.");
         neta.shutdown();
     }
 }

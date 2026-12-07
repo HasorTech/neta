@@ -10,6 +10,7 @@ import java.security.KeyStore;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
+import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoHandler;
@@ -26,10 +27,10 @@ public class SoSslUtils {
     public static SSLContext sslContext(String sslProtocol) throws Exception {
         char[] password = "123456".toCharArray();
         KeyStore jsk = KeyStore.getInstance("JKS");
-        SslUtils.loadKeyStore(jsk, ResourcesUtils.getResourceAsStream("ssl/jks/keystore.jks"), password);
+        JsseUtils.loadKeyStore(jsk, ResourcesUtils.getResourceAsStream("ssl/jks/keystore.jks"), password);
         //KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
         //kmf.init(jsk,password);
-        KeyManagerFactory kmf = SslUtils.buildKeyManagerFactory(jsk, password, null);
+        KeyManagerFactory kmf = JsseUtils.buildKeyManagerFactory(jsk, password, null);
 
         // SSL Server
         SSLContext sslContext = SSLContext.getInstance(sslProtocol);

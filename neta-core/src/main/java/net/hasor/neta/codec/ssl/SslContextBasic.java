@@ -7,40 +7,23 @@
  */
 package net.hasor.neta.codec.ssl;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
-import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.util.List;
 import javax.net.ssl.*;
+import net.hasor.cobble.JsseUtils;
+import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
-import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.SoChannel;
-import net.hasor.neta.channel.SoContext;
-import net.hasor.neta.channel.data.ProtoRcvQueue;
-import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
- * Base implementation shared by concrete TLS context variants.
- * <p>This class combines the channel-facing {@link SslContext} API with three operational pieces:
- * the provider-specific {@link javax.net.ssl.SSLContext}, the lazy {@link SslEngineWrap}, and the
- * per-channel {@link SslHandle} state machine.
- * <p><b>Lifecycle:</b>
- * <pre>
- *   constructor
- *       -> resolve/create SSLContext (or reuse user-supplied one)
- *       -> build SslEngineWrap factory
- *       -> build SslHandle
- *   first RCV/SND pass
- *       -> SslHandle.tryHandshake(...)
- *       -> SslEngineWrap.beginHandshake()
- *       -> NotHandshaking -> Handshaking -> Finish
- *   steady state
- *       -> handRcv()/handSnd() delegate encrypted traffic to SslHandle
- *   TLS shutdown
- *       -> signal close_notify if requested
- *       -> sslEnable becomes false after TLS close handling completes
- * </pre>
+ * Holds channel configuration, the provider SSL context and negotiated-session queries.
+ * <p>{@link SslHandle} owns TLS execution: handshake and transfer state, plaintext switching,
+ * backpressure recovery, failure handling and resource disposal. {@link SslDuplex} sends
+ * pipeline callbacks directly to that handle. This context exposes session queries and
+ * application-requested TLS mode changes.
  * <p><b>Subclass responsibility:</b> concrete subclasses (for example {@link JdkSslContext})
  * must implement:
  * <ul>
@@ -56,39 +39,61 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @see SslConfig
  */
 public abstract class SslContextBasic implements SslContext {
-    protected static final Logger logger = Logger.getLogger(SslContextBasic.class);
-    protected final SoChannel<?>  channel;
+    private final   SoChannel<?>  channel;
     protected final long          channelId;
-    protected final String        stackName;
     protected final ProtoContext  protoCtx;
-    protected final SoContext     soContext;
     //
-    protected final SslConfig   sslConfig;
-    private final boolean       clientMode;
-    private final SSLContext    sslContext;
-    private final SslEngineWrap sslEngine;
-    private final SslHandle     sslHandler;
-    protected volatile boolean  sslEnable;
+    protected final SslConfig     sslConfig;
+    private final   boolean       clientMode;
+    private final   SSLContext    sslContext;
+    private final   SslEngineWrap sslEngine;
+    private final   SslHandle     sslHandler;
 
-    public SslContextBasic(SoChannel<?> channel, String stackName, SslConfig config, ProtoContext protoCtx, boolean clientMode) throws Exception {
+    protected SslContextBasic(SoChannel<?> channel, String stackName, SslConfig config, ProtoContext protoCtx, boolean clientMode) throws Exception {
         this.channel = channel;
         this.channelId = channel.getChannelId();
-        this.stackName = stackName;
         this.protoCtx = protoCtx;
-        this.soContext = protoCtx.getSoContext();
         this.clientMode = clientMode;
 
         this.sslConfig = config;
-        this.sslEnable = true;
         this.sslContext = this.createSSLContext(this.sslConfig.getProtocols());
-        this.sslEngine = new SslEngineWrap(this.channelId, config, () -> this.configSslEngine(this.sslContext, this.sslContext.createSSLEngine()));
-        this.sslHandler = new SslHandle(this.channelId, protoCtx, this, this.sslEngine, () -> {
-            this.sslEnable = false;
-        });
+        this.sslEngine = new SslEngineWrap(this.channelId, () -> this.configSslEngine(this.sslContext, this.createEngine()));
+        this.sslHandler = new SslHandle(this.channelId, protoCtx, this, this.sslEngine);
     }
 
-    protected SslEngineWrap getEngine() {
-        return this.sslEngine;
+    /** The per-channel runtime used by {@link SslDuplex} for pipeline callbacks. */
+    SslHandle getHandle() {
+        return this.sslHandler;
+    }
+
+    private SSLEngine createEngine() {
+        if (!this.clientMode) {
+            return this.sslContext.createSSLEngine();
+        }
+
+        String host = this.sslConfig.getPeerHost();
+        int port = -1;
+        if (this.channel.getRemoteAddr() instanceof InetSocketAddress remote) {
+            port = remote.getPort();
+            if (StringUtils.isEmpty(host)) {
+                host = remote.getHostString();
+            }
+        }
+
+        if (StringUtils.isEmpty(host)) {
+            return this.sslContext.createSSLEngine();
+        }
+
+        if (!JsseUtils.isIpHost(host)) {
+            host = NetworkUtils.toDNSAscii(host);
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        } else {
+            host = StringUtils.removeEnd(host, ".");
+        }
+
+        return this.sslContext.createSSLEngine(host, port);
     }
 
     @Override
@@ -108,7 +113,58 @@ public abstract class SslContextBasic implements SslContext {
 
     @Override
     public boolean isReady() {
-        return this.sslEnable && this.sslHandler.getHandshake() == SslHandshakeStatus.Finish;
+        return this.sslHandler.isReady();
+    }
+
+    @Override
+    public String getProtocol() {
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine == null) {
+            return null;
+        }
+
+        String protocol = engine.getSession().getProtocol();
+        return StringUtils.equalsIgnoreCase("NONE", protocol) ? null : protocol;
+    }
+
+    /**
+     * Returns the cipher suite of an established TLS session.
+     * @return the negotiated JSSE cipher suite, or {@code null} before TLS is ready
+     */
+    public String getCipherSuite() {
+        SSLEngine engine = this.sslEngine.unwrap();
+        return engine != null && this.isReady() ? engine.getSession().getCipherSuite() : null;
+    }
+
+    @Override
+    public Certificate[] getPeerCertificates() throws SSLPeerUnverifiedException {
+        if (!this.isReady()) {
+            throw new SSLPeerUnverifiedException("TLS session is not ready");
+        } else {
+            return this.sslEngine.unwrap().getSession().getPeerCertificates().clone();
+        }
+    }
+
+    @Override
+    public Certificate[] getLocalCertificates() {
+        if (!this.isReady()) {
+            return new Certificate[0];
+        } else {
+            Certificate[] certificates = this.sslEngine.unwrap().getSession().getLocalCertificates();
+            return certificates == null ? new Certificate[0] : certificates.clone();
+        }
+    }
+
+    @Override
+    public String getApplicationProtocol() {
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine != null && JdkAlpnSslUtils.supportsAlpn()) {
+            String appProtocol = JdkAlpnSslUtils.getApplicationProtocol(engine);
+            if (StringUtils.isNotEmpty(appProtocol)) {
+                return appProtocol;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -130,6 +186,7 @@ public abstract class SslContextBasic implements SslContext {
             if (session == null) {
                 session = engine.getSession();
             }
+
             if (session instanceof ExtendedSSLSession) {
                 List<SNIServerName> serverNames = ((ExtendedSSLSession) session).getRequestedServerNames();
                 if (serverNames != null) {
@@ -146,6 +203,7 @@ public abstract class SslContextBasic implements SslContext {
         if (StringUtils.isNotBlank(configured)) {
             return configured;
         }
+
         return null;
     }
 
@@ -154,91 +212,19 @@ public abstract class SslContextBasic implements SslContext {
         return this.sslConfig;
     }
 
-    /** create KeyStore */
-    protected KeyStore createKeyStore() throws GeneralSecurityException {
-        return SslCertHelper.createKeyStore(this.sslConfig);
-    }
-
-    /** create KeyManagerFactory */
-    protected KeyManagerFactory createKeyManagerFactory(KeyStore keyStore) throws GeneralSecurityException, IOException {
-        return SslCertHelper.createKeyManagerFactory(this.sslConfig, keyStore);
-    }
-
-    /** create TrustManagerFactory */
-    protected TrustManagerFactory getTrustManagers(KeyStore keyStore) throws GeneralSecurityException, IOException {
-        return SslCertHelper.createTrustManagerFactory(this.sslConfig, keyStore);
-    }
-
     /** create SSLContext */
     protected abstract SSLContext createSSLContext(String[] protocol) throws GeneralSecurityException, IOException;
 
     /** create SSLEngine */
     protected abstract SSLEngine configSslEngine(SSLContext sslContext, SSLEngine engine) throws IOException;
 
-    /** Receiving SSL data */
-    public ProtoStatus handRcv(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        if (this.sslEnable) {
-            if (!sndDown.hasSlot()) {
-                if (this.protoCtx.getConfig().isPrintLog()) {
-                    logger.info("sslRcv(" + this.channelId + ") rcvDown or sndDown Buffer is full.");
-                }
-                return ProtoStatus.Next;
-            }
-
-            if (this.sslHandler.tryHandshake(true, rcvUp, rcvDown, sndUp, sndDown)) {
-                this.sslHandler.handlerRcv(rcvUp, rcvDown, sndUp, sndDown);
-            }
-            return ProtoStatus.Next;
-        } else {
-            rcvDown.offerMessage(rcvUp.takeMessage(Math.min(rcvUp.queueSize(), rcvDown.slotSize())));
-            sndDown.offerMessage(sndUp.takeMessage(Math.min(sndUp.queueSize(), sndDown.slotSize())));
-            return ProtoStatus.Next;
-        }
-    }
-
-    /** Sending SSL data */
-    public ProtoStatus handSnd(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        if (this.sslEnable) {
-            if (!sndDown.hasSlot()) {
-                if (this.protoCtx.getConfig().isPrintLog()) {
-                    logger.info("sslSnd(" + this.channelId + ") rcvDown or sndDown Buffer is full.");
-                }
-                return ProtoStatus.Next;
-            }
-
-            boolean hsReady = this.sslHandler.tryHandshake(false, rcvUp, rcvDown, sndUp, sndDown);
-            if (hsReady) {
-                this.sslHandler.handlerSnd(rcvUp, rcvDown, sndUp, sndDown);
-            }
-            return ProtoStatus.Next;
-        } else {
-            rcvDown.offerMessage(rcvUp.takeMessage(Math.min(rcvUp.queueSize(), rcvDown.slotSize())));
-            sndDown.offerMessage(sndUp.takeMessage(Math.min(sndUp.queueSize(), sndDown.slotSize())));
-            return ProtoStatus.Next;
-        }
-    }
-
     @Override
     public void closeSSL() {
-        if (!this.sslEnable) {
-            return;
-        }
-        if (!this.sslEngine.isOutboundDone()) {
-            this.sslHandler.signalCloseNotify();
-            this.protoCtx.flush();
-        }
-        this.sslEnable = false;
+        this.sslHandler.closeSSL();
     }
 
     @Override
     public void openSSL() {
-        this.sslEnable = true;
-    }
-
-    /** Signal the {@link SslHandle} to produce a TLS {@code close_notify} alert */
-    void signalCloseNotify() {
-        if (this.sslEnable) {
-            this.sslHandler.signalCloseNotify();
-        }
+        this.sslHandler.openSSL();
     }
 }

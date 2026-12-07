@@ -8,6 +8,7 @@
 package net.hasor.neta.codec;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 final class CodecHandlerUtils {
     private CodecHandlerUtils() {
     }

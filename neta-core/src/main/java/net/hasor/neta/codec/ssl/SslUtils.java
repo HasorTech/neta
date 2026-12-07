@@ -9,7 +9,10 @@ package net.hasor.neta.codec.ssl;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.*;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.Provider;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -17,32 +20,31 @@ import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Collections;
 import java.util.LinkedHashSet;
-import java.util.Objects;
 import java.util.Set;
 import javax.crypto.Cipher;
 import javax.crypto.EncryptedPrivateKeyInfo;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.TrustManagerFactory;
 import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufInputStream;
 import net.hasor.neta.channel.NetChannel;
+
 /**
  * Shared static utilities for the SSL/TLS support package.
  * <p>The responsibilities in this class are narrower than a full runtime context. It mainly provides:
  * <ul>
  *   <li>default cipher-suite tables and TLS 1.3 capability detection,</li>
- *   <li>helpers to build {@link KeyManagerFactory} and {@link TrustManagerFactory},</li>
- *   <li>parsers that turn PEM/JKS certificate material into JCA objects, and</li>
+ *   <li>parsers that turn PEM certificate and private-key material into JCA objects, and</li>
  *   <li>lookup helpers for retrieving {@link SslContext} from a channel's root or routed pipeline path.</li>
  * </ul>
+ * <p>Common endpoint verification and key-store/manager setup are provided by {@link JsseUtils}.
  * <p><b>PEM &amp; key loading:</b> static methods parse X.509 certificates and private keys from input streams.
  * Encrypted private keys may optionally be handled through {@link SslPemReaderByBouncyCastle} when that
  * dependency is available.
@@ -52,12 +54,12 @@ import net.hasor.neta.channel.NetChannel;
  * @see SslPemReaderByBouncyCastle
  */
 public class SslUtils {
-    public static final String[] DEFAULT_CIPHER_SUITES;
-    public static final String[] DEFAULT_TLSV13_CIPHER_SUITES;
-    public static final String[] TLSV13_CIPHER_SUITES = { "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA" };
-    private static final Logger  logger               = Logger.getLogger(SslUtils.class);
-    private static final boolean TLSV1_3_JDK_SUPPORTED;
-    private static final boolean TLSV1_3_JDK_DEFAULT_ENABLED;
+    public static final  String[] DEFAULT_CIPHER_SUITES;
+    public static final  String[] DEFAULT_TLSV13_CIPHER_SUITES;
+    public static final  String[] TLSV13_CIPHER_SUITES = { "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384" };
+    private static final Logger   logger               = Logger.getLogger(SslUtils.class);
+    private static final boolean  TLSV1_3_JDK_SUPPORTED;
+    private static final boolean  TLSV1_3_JDK_DEFAULT_ENABLED;
 
     static {
         TLSV1_3_JDK_SUPPORTED = isTLSv13SupportedByJDK0(null);
@@ -99,6 +101,7 @@ public class SslUtils {
         } else {
             context = SSLContext.getInstance("TLS", provider);
         }
+
         context.init(null, new TrustManager[0], null);
         return context;
     }
@@ -125,54 +128,7 @@ public class SslUtils {
         }
     }
 
-    public static KeyManagerFactory buildKeyManagerFactory(KeyStore keyStore, char[] passwordChars, KeyManagerFactory kmf) throws GeneralSecurityException, IOException {
-        // Set up key manager factory to use our key store
-        if (kmf == null) {
-            String keyAlgorithm = KeyManagerFactory.getDefaultAlgorithm();
-            kmf = KeyManagerFactory.getInstance(keyAlgorithm);
-        }
-        kmf.init(keyStore, passwordChars);
-        return kmf;
-    }
-
-    public static TrustManagerFactory buildTrustManagerFactory(KeyStore keyStore, TrustManagerFactory tmf) throws GeneralSecurityException, IOException {
-        // Set up trust manager factory to use our key store.
-        if (tmf == null) {
-            String keyAlgorithm = TrustManagerFactory.getDefaultAlgorithm();
-            tmf = TrustManagerFactory.getInstance(keyAlgorithm);
-        }
-        tmf.init(keyStore);
-
-        return tmf;
-    }
-
-    /**
-     * Generates a new {@link KeyStore}.
-     * @param certChain a X.509 certificate chain
-     * @param key a PKCS#8 private key
-     * @param passwordChars the password of the {@code keyFile}. {@code null} if it's not password-protected.
-     */
-    public static void loadKeyStore(KeyStore keyStore, X509Certificate[] certChain, PrivateKey key, char[] passwordChars) throws GeneralSecurityException, IOException {
-        Objects.requireNonNull(certChain, "required certChain");
-        Objects.requireNonNull(key, "required key");
-        keyStore.load(null, null);
-
-        int i = 1;
-        for (X509Certificate cert : certChain) {
-            keyStore.setCertificateEntry(("CRT_" + i), cert);
-            i++;
-        }
-        keyStore.setKeyEntry("key", key, passwordChars, certChain);
-    }
-
-    /**
-     * Generates a new {@link KeyStore}.
-     * @param jksInputStream a JKS file InputStream
-     * @param passwordChars the password of the {@code keyFile}. {@code null} if it's not password-protected.
-     */
-    public static void loadKeyStore(KeyStore keyStore, InputStream jksInputStream, char[] passwordChars) throws GeneralSecurityException, IOException {
-        keyStore.load(jksInputStream, passwordChars);
-    }
+    // Certificate and private key loading
 
     /** Read the certificate chain in a CER file */
     public static X509Certificate[] toX509Certificates(InputStream cerInputStream) throws CertificateException {
@@ -218,6 +174,7 @@ public class SslUtils {
             if (pk != null) {
                 return pk;
             }
+
             // BouncyCastle could not read the key. Reset the input stream in case the input position changed.
             pemInputStream.reset();
         }

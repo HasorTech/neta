@@ -14,6 +14,7 @@ import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Splits queued {@link ByteBuf} data into frames terminated by {@code '\n'} or {@code "\r\n"}.
  * <p>
@@ -37,7 +38,7 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
     /** Maximum length of a frame we're willing to decode, Throws an exception when maxLength is exceeded */
     private final int     maxLength;
     private final boolean stripDelimiter;
-    private ByteBuf       pendingLine;
+    private       ByteBuf pendingLine;
 
     /**
      * Creates a new decoder/encoder.
@@ -74,6 +75,7 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
             if (!dst.offerMessage(this.pendingLine)) {
                 return ProtoStatus.Stop;
             }
+
             this.pendingLine = null;
             hasAny = true;
         }
@@ -82,6 +84,7 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
             if (!dst.hasSlot()) {
                 return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
             }
+
             List<ByteBuf> peekArray = src.peekMessage(src.queueSize());
             ByteBuf line = this.expectLine(context, src, peekArray);
 
@@ -95,6 +98,7 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
                 break;
             }
         }
+
         return ProtoStatus.Next;
     }
 

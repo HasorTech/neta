@@ -9,6 +9,7 @@ package net.hasor.neta.codec;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
@@ -27,12 +28,13 @@ public class HandlerUtils {
      */
     public static ProtoStatus doDecoder1(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<String> dst) {
         List<ByteBuf> bufArray = src.peekMessage(src.queueSize());
-        if (bufArray == null || bufArray.size() == 0) {
+        if (CollectionUtils.isEmpty(bufArray)) {
             return ProtoStatus.Next;
         }
 
         List<ByteBuf> temp = new ArrayList<>();
         boolean hasLine = false;
+
         for (ByteBuf buf : bufArray) {
             temp.add(buf);
             if (buf.hasLine()) {
@@ -46,6 +48,7 @@ public class HandlerUtils {
 
         ByteBuf tmpBuf = ByteBufUtils.DEFAULT_ALLOCATOR.buffer();
         int lastIndex = temp.size() - 1;
+
         for (int i = 0; i < temp.size(); i++) {
             ByteBuf buf = temp.get(i);
 
@@ -90,6 +93,7 @@ public class HandlerUtils {
                 }
             }
         } while (message != null);
+
         return ProtoStatus.Next;
     }
 

@@ -44,6 +44,7 @@ public class AbstractSoTest {
         NetConfig config = new NetConfig();
         config.setPrintLog(true);
         config.setBufAllocator(ByteBufUtils.DEFAULT_ALLOCATOR);
+
         config.setThreadFactory((loader, nameTemplate) -> ThreadUtils.threadFactory(loader, nameTemplate, true));
         config.setIoThreads(2);
         config.setTaskThreads(2);
@@ -54,8 +55,10 @@ public class AbstractSoTest {
         TcpSoConfig tcpConf = SoConfig.TCP();
         tcpConf.setSwapRcvBuf(rcvSize);
         tcpConf.setSwapSndBuf(sndSize);
+
         tcpConf.setSoReadTimeoutMs(1000);
         tcpConf.setSoWriteTimeoutMs(1000);
+
         tcpConf.setSoKeepAlive(true);
         tcpConf.setSoKeepIntervalSec(10);
         tcpConf.setSoKeepIdleSec(10);
@@ -66,6 +69,7 @@ public class AbstractSoTest {
         UdpSoConfig udpConf = SoConfig.UDP();
         udpConf.setSoRcvBuf(rcvSize);
         udpConf.setSoSndBuf(sndSize);
+
         udpConf.setSoReadTimeoutMs(1000);
         udpConf.setSoWriteTimeoutMs(1000);
         return udpConf;

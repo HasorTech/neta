@@ -6,18 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl;
-
 import java.util.ArrayDeque;
 import java.util.Queue;
-
-import org.junit.Test;
-
+import net.hasor.cobble.ObjectUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtListen;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -63,15 +62,15 @@ public class SslAlpnTest extends AbstractSslTest {
             SslContext serverSSL = server.findProtoContext(SslContext.class);
             SslContext clientSSL = client.findProtoContext(SslContext.class);
             ThreadUtils.sleep(1000);
-            assert serverSSL.getApplicationProtocol().equals("HTTPS");
-            assert clientSSL.getApplicationProtocol().equals("HTTPS");
+            assert StringUtils.equals(serverSSL.getApplicationProtocol(), "HTTPS");
+            assert StringUtils.equals(clientSSL.getApplicationProtocol(), "HTTPS");
 
             //
             client.sendData("Hello Server, this message form client.\n");
             server.sendData("Hello Client, this message form server.\n");
             ThreadUtils.sleep(1000);
-            assert clientRcvData.poll().equals("Hello Client, this message form server.");
-            assert serverRcvData.poll().equals("Hello Server, this message form client.");
+            assert ObjectUtils.equals(clientRcvData.poll(), "Hello Client, this message form server.");
+            assert ObjectUtils.equals(serverRcvData.poll(), "Hello Server, this message form client.");
         });
     }
 }

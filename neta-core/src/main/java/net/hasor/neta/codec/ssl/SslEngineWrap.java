@@ -14,6 +14,7 @@ import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLException;
 import net.hasor.cobble.function.ESupplier;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Lightweight wrapper around {@link SSLEngine} used by {@link SslHandle}.
  * <p>The actual engine is created lazily when {@link #beginHandshake()} is
@@ -31,20 +32,14 @@ import net.hasor.cobble.logging.Logger;
  * @see SSLEngine
  */
 class SslEngineWrap {
-    private static final Logger                     logger = Logger.getLogger(SslHandle.class);
-    private final long                              channelID;
-    private final SslConfig                         sslConfig;
-    private final ESupplier<SSLEngine, IOException> sslEngineFactory;
-    private SSLEngine                               sslEngine;
+    private static final Logger                            logger = Logger.getLogger(SslHandle.class);
+    private final        long                              channelID;
+    private final        ESupplier<SSLEngine, IOException> sslEngineFactory;
+    private              SSLEngine                         sslEngine;
 
-    public SslEngineWrap(long channelID, SslConfig sslConfig, ESupplier<SSLEngine, IOException> factory) {
+    public SslEngineWrap(long channelID, ESupplier<SSLEngine, IOException> factory) {
         this.channelID = channelID;
-        this.sslConfig = sslConfig;
         this.sslEngineFactory = factory;
-    }
-
-    public SslConfig getConfig() {
-        return this.sslConfig;
     }
 
     public HandshakeStatus getHandshakeStatus() {
@@ -108,8 +103,15 @@ class SslEngineWrap {
             this.closeInbound();
         }
 
-        this.sslEngine = this.sslEngineFactory.eGet();
-        this.sslEngine.beginHandshake();
+        try {
+            this.sslEngine = this.sslEngineFactory.eGet();
+            this.sslEngine.beginHandshake();
+        } catch (SSLException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            // Configuration failures must enter the same terminal cleanup as handshake failures.
+            throw new SSLException("Unable to initialize TLS engine", e);
+        }
     }
 
     public Runnable getTask() {
@@ -117,6 +119,7 @@ class SslEngineWrap {
             if (this.sslEngine == null) {
                 return;
             }
+
             Runnable runnable;
             while ((runnable = this.sslEngine.getDelegatedTask()) != null) {
                 runnable.run();

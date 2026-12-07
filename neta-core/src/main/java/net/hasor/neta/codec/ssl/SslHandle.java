@@ -8,46 +8,37 @@
 package net.hasor.neta.codec.ssl;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLEngineResult.Status;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
+import net.hasor.cobble.JsseUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufUtils;
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.SoContextService;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
- * Per-channel TLS state machine built on top of {@link SslEngineWrap}.
- * <p>This class is the operational core behind {@link SslDuplex}. It owns the temporary packet
- * buffers, drives {@link javax.net.ssl.SSLEngine#wrap(ByteBuffer, ByteBuffer)} and
- * {@link javax.net.ssl.SSLEngine#unwrap(ByteBuffer, ByteBuffer)}, advances the handshake, and emits
- * the SSL-specific network events seen by upper handlers.
- * <p><b>Data path:</b>
+ * Manages one channel's TLS handshake, encryption and decryption for {@link SslDuplex}.
+ * <p>Temporary buffers hold bytes between queue transfers and engine calls:
  * <pre>
  *   inbound:  rcvUp ByteBuf -> inNetData -> unwrap() -> inAppData -> rcvDown
  *   outbound: sndUp ByteBuf -> outAppData -> wrap()  -> outNetData -> sndDown
  * </pre>
- * <p><b>State:</b>
- * <pre>
- *   NotHandshaking -> Handshaking -> Finish -> Closed
- * </pre>
- * <ul>
- *   <li>{@link SslHandshakeStatus#NotHandshaking}: no SSLEngine has been started yet.</li>
- *   <li>{@link SslHandshakeStatus#Handshaking}: handshake traffic is being exchanged.</li>
- *   <li>{@link SslHandshakeStatus#Finish}: normal encrypted traffic can flow.</li>
- *   <li>{@link SslHandshakeStatus#Closed}: TLS has been shut down, typically after
- *       {@code close_notify} or fatal close handling.</li>
- * </ul>
- * <p><b>Events:</b> successful handshake completion fires {@link SslHandshakeEvent}; receiving a
- * peer {@code close_notify} during normal receive processing fires {@link SslCloseNotifyEvent}.
- * <p><b>close_notify:</b> {@code closeNotifyPending} means a local TLS shutdown alert should be emitted
- * on the next send pass. Once that alert has been wrapped and the engine closes, the supplied close
- * callback disables SSL for the owning context; it does not itself close the transport channel.
+ * <p>Initial handshakes and renegotiation publish {@link SslHandshakeEvent} with
+ * {@link SslHandshakePhaseEnum#START}, then {@link SslHandshakePhaseEnum#COMPLETE} after
+ * successful completion and endpoint identity checks. TLS 1.3 post-handshake work does not
+ * start another event pair. Receiving a peer {@code close_notify} in {@link #handlerRcv}
+ * publishes {@link SslCloseNotifyEvent}.
+ * <p>This handle also owns mode switches, deferred input failures and buffer lifetime.
+ * Transport closure is managed by the owning channel.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-10-18
  * @see SslEngineWrap
@@ -55,42 +46,193 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @see SslContextBasic
  */
 class SslHandle {
-    private static final Logger     logger = Logger.getLogger(SslHandle.class);
-    private static final ByteBuffer EMPTY  = ByteBuffer.allocate(0);
+    private static final Logger             logger = Logger.getLogger(SslHandle.class);
+    private static final ByteBuffer         EMPTY  = ByteBuffer.allocate(0);
     //
-    private final long             channelID;
-    private final ProtoContext     protoCtx;
-    private final SoContextService soContext;
-    private final SslContext       sslContext;
-    private final SslEngineWrap    engine;
-    private final ByteBufAllocator bufAllocator;
-    private final Runnable         closeCallBack;
+    private final        long               channelID;
+    private final        ProtoContext       protoCtx;
+    private final        SslContext         sslContext;
+    private final        SslEngineWrap      engine;
+    private final        ByteBufAllocator   bufAllocator;
     //
-    private volatile SslHandshakeStatus handshake;
-    private ByteBuffer                  inNetData;
-    private ByteBuffer                  inAppData;
-    private ByteBuffer                  outNetData;
-    private ByteBuffer                  outAppData;
-    private volatile boolean            closeNotifyPending;
+    private volatile     SslStateEnum       state  = SslStateEnum.TLS;
+    private volatile     SslHandshakeStatus handshake;
+    private              SSLException       pendingInputFailure;
+    private              int                operationDepth;
+    private              boolean            initialHandshake;
+    private              ByteBuffer         inNetData;
+    private              ByteBuffer         inAppData;
+    private              ByteBuffer         outNetData;
+    private              ByteBuffer         outAppData;
+    // Number of messages at the head of sndUp that must finish TLS processing before close_notify.
+    private              int                tlsMessageCount;
+    private volatile     boolean            closeNotifyPending;
+    private volatile     boolean            inputClosed;
+    private              SoInputCloseEvent  inputEndEvent;
 
-    public SslHandle(long channelID, ProtoContext protoCtx, SslContext sslContext, SslEngineWrap engine, Runnable closeCallBack) {
+    public SslHandle(long channelID, ProtoContext protoCtx, SslContext sslContext, SslEngineWrap engine) {
         this.channelID = channelID;
         this.protoCtx = protoCtx;
-        this.soContext = (SoContextService) protoCtx.getSoContext();
         this.sslContext = sslContext;
         this.engine = engine;
         this.bufAllocator = protoCtx.getSoContext().getByteBufAllocator();
         this.handshake = SslHandshakeStatus.NotHandshaking;
-        this.closeCallBack = closeCallBack;
     }
 
-    /** channelID */
-    public long getChannelID() {
-        return this.channelID;
+    public boolean isReady() {
+        return this.state == SslStateEnum.TLS && this.handshake == SslHandshakeStatus.Finish && !this.inputClosed;
     }
 
-    public SslHandshakeStatus getHandshake() {
-        return this.handshake;
+    // --------------------------------------------------------------------------------------------
+    // Pipeline entry points and execution lifetime
+    // --------------------------------------------------------------------------------------------
+
+    public ProtoStatus processMessage(boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        if (this.state == SslStateEnum.DISPOSED) {
+            return ProtoStatus.Next;
+        }
+
+        this.operationDepth++;
+        try {
+            return isRcv ? (this.inputEndEvent != null ? this.drainInput(rcvUp, rcvDown, sndUp, sndDown) : this.handRcv(rcvUp, rcvDown, sndUp, sndDown)) : this.handSnd(rcvUp, rcvDown, sndUp, sndDown);
+        } catch (SSLException failure) {
+            return this.failAndClose(isRcv, failure, sndUp, sndDown);
+        } finally {
+            this.endOperation();
+        }
+    }
+
+    public void endInput(SoInputCloseEvent event) {
+        this.inputEndEvent = event;
+        event.defer();
+    }
+
+    private void finishInput() throws IOException {
+        try {
+            this.protoCtx.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
+        } catch (Throwable failure) {
+            throw new SSLException("Could not publish TLS input closure", failure);
+        }
+    }
+
+    private void endOperation() {
+        if (--this.operationDepth == 0 && this.state == SslStateEnum.DISPOSED) {
+            this.releaseResources();
+        }
+    }
+
+    private ProtoStatus handRcv(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        if (this.state == SslStateEnum.FAILED) {
+            rcvUp.skipMessage(rcvUp.queueSize());
+            sndUp.skipMessage(sndUp.queueSize());
+            return ProtoStatus.Next;
+        }
+
+        if (this.inputClosed) {
+            if (this.state == SslStateEnum.PLAINTEXT_REQUESTED) {
+                this.forwardPlaintextInput(rcvUp, rcvDown);
+                return ProtoStatus.Next;
+            }
+
+            rcvUp.skipMessage(rcvUp.queueSize());
+            this.finishInput();
+            return ProtoStatus.Next;
+        }
+
+        if (!sndDown.hasSlot()) {
+            if (this.protoCtx.getConfig().isPrintLog()) {
+                logger.info("sslRcv(" + this.channelID + ") rcvDown or sndDown Buffer is full.");
+            }
+            return ProtoStatus.Next;
+        }
+
+        if (this.tryHandshake(true, rcvUp, rcvDown, sndUp, sndDown)) {
+            this.handlerRcv(rcvUp, rcvDown, sndUp, sndDown);
+        }
+
+        if (this.inputClosed && !this.hasPendingInput()) {
+            if (this.state == SslStateEnum.PLAINTEXT_REQUESTED) {
+                this.forwardPlaintextInput(rcvUp, rcvDown);
+            } else {
+                this.discardInput(rcvUp);
+                this.finishInput();
+                return ProtoStatus.Next;
+            }
+        }
+        return ProtoStatus.Next;
+    }
+
+    private ProtoStatus handSnd(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        if (this.state == SslStateEnum.FAILED) {
+            sndUp.skipMessage(sndUp.queueSize());
+            return ProtoStatus.Next;
+        }
+        if (this.pendingInputFailure != null) {
+            return ProtoStatus.Next;
+        }
+
+        if (this.state == SslStateEnum.PLAINTEXT_REQUESTED) {
+            if (!this.flushCloseNotify(sndUp, sndDown) || !this.inputClosed) {
+                return ProtoStatus.Next;
+            }
+
+            sndDown.offerMessage(sndUp.takeMessage(Math.min(sndUp.queueSize(), sndDown.slotSize())));
+            return ProtoStatus.Next;
+        }
+
+        if (!sndDown.hasSlot()) {
+            if (this.protoCtx.getConfig().isPrintLog()) {
+                logger.info("sslSnd(" + this.channelID + ") rcvDown or sndDown Buffer is full.");
+            }
+            return ProtoStatus.Next;
+        }
+
+        if (this.tryHandshake(false, rcvUp, rcvDown, sndUp, sndDown)) {
+            this.handlerSnd(rcvUp, rcvDown, sndUp, sndDown);
+        }
+        return ProtoStatus.Next;
+    }
+
+    private ProtoStatus drainInput(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        if (this.state == SslStateEnum.FAILED) {
+            rcvUp.skipMessage(rcvUp.queueSize());
+            // Fatal TLS termination is not an authenticated end of the plaintext stream.
+            return ProtoStatus.Next;
+        }
+        if (this.pendingInputFailure != null) {
+            if (rcvDown.slotSize() < rcvDown.getCapacity()) {
+                return ProtoStatus.Next;
+            }
+            throw this.pendingInputFailure;
+        }
+
+        try {
+            ProtoStatus status = this.handRcv(rcvUp, rcvDown, sndUp, sndDown);
+            if (this.inputClosed && this.state != SslStateEnum.PLAINTEXT_REQUESTED && !this.hasPendingInput()) {
+                return status;
+            }
+
+            if (!rcvDown.hasSlot() || !sndDown.hasSlot() || this.hasPendingInput()) {
+                return ProtoStatus.Next;
+            }
+
+            if (!this.inputClosed) {
+                this.closeInput();
+            }
+
+            if (!rcvUp.hasMore()) {
+                this.finishInput();
+            }
+            return ProtoStatus.Next;
+        } catch (SSLException failure) {
+            // Deliver already decrypted records before the fatal EOF retires the pipeline.
+            if (rcvDown.slotSize() == rcvDown.getCapacity()) {
+                throw failure;
+            }
+
+            this.pendingInputFailure = failure;
+            return ProtoStatus.Next;
+        }
     }
 
     private int queueToBuffer(ProtoRcvQueue<ByteBuf> src, ByteBuffer dst) {
@@ -105,32 +247,130 @@ class SslHandle {
                 src.skipMessage(1);
             }
         }
+
         return total;
     }
 
+    private int fillPlaintextBuffer(ProtoRcvQueue<ByteBuf> src) {
+        this.consumePlaintext(src, 0);
+        int start = this.outAppData.position();
+        int messageLimit = this.closeNotifyPending ? Math.min(this.tlsMessageCount, src.queueSize()) : src.queueSize();
+        if (messageLimit == 0 || !this.outAppData.hasRemaining()) {
+            return 0;
+        }
+
+        ByteBuf first = src.peekMessage();
+        if (messageLimit == 1 || first.readableBytes() >= this.outAppData.capacity()) {
+            int length = Math.min(first.readableBytes() - start, this.outAppData.remaining());
+            first.getBuffer(start, this.outAppData, length);
+            this.tlsMessageCount = Math.max(this.tlsMessageCount, 1);
+            return length;
+        }
+
+        // Buffered bytes still belong to the queue's readable prefix. Skip that prefix when
+        // appending more data; only consumePlaintext advances the original messages.
+        int offset = start;
+        List<ByteBuf> messages = src.peekMessage(Math.min(messageLimit, 16));
+
+        for (int index = 0; index < messageLimit && this.outAppData.hasRemaining(); index++) {
+            if (index == messages.size()) {
+                // Grow the peek window only as needed to fill this buffer, even on unbounded queues.
+                int nextSize = (int) Math.min(messageLimit, (long) messages.size() * 2);
+                messages = src.peekMessage(nextSize);
+            }
+
+            ByteBuf data = messages.get(index);
+            int readable = data.readableBytes();
+            if (offset >= readable) {
+                offset -= readable;
+                continue;
+            }
+
+            int length = Math.min(readable - offset, this.outAppData.remaining());
+            data.getBuffer(offset, this.outAppData, length);
+            this.tlsMessageCount = Math.max(this.tlsMessageCount, index + 1);
+            offset = 0;
+        }
+
+        return this.outAppData.position() - start;
+    }
+
+    private void consumePlaintext(ProtoRcvQueue<ByteBuf> src, int length) {
+        while (src.hasMore()) {
+            ByteBuf data = src.peekMessage();
+            if (length == 0 && data.readableBytes() > 0) {
+                break;
+            }
+
+            int consumed = Math.min(length, data.readableBytes());
+            data.skipReadableBytes(consumed);
+            data.markReader();
+            length -= consumed;
+            if (data.readableBytes() == 0) {
+                this.tlsMessageCount = Math.max(0, this.tlsMessageCount - 1);
+                src.skipMessage(1);
+            }
+        }
+    }
+
     private int bufferToQueue(ByteBuffer src, ProtoSndQueue<ByteBuf> dst) {
-        int length = src.limit();
+        int length = src.remaining();
         if (length > 0) {
+            if (!dst.hasSlot()) {
+                return 0;
+            }
+
+            int position = src.position();
             ByteBuf byteBuf = this.bufAllocator.buffer(length);
-            byteBuf.write(src);
-            byteBuf.markWriter();
-            dst.offerMessage(byteBuf);
+            boolean accepted = false;
+
+            try {
+                byteBuf.write(src);
+                byteBuf.markWriter();
+                accepted = dst.offerMessage(byteBuf);
+                return accepted ? length : 0;
+            } finally {
+                if (!accepted) {
+                    src.position(position);
+                    byteBuf.release();
+                }
+            }
         }
         return length;
     }
 
     // --------------------------------------------------------------------------------------------
     //
-    // handshake
+    // Handshake
     //
     // --------------------------------------------------------------------------------------------
 
-    public boolean tryHandshake(boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+    private boolean tryHandshake(boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
         if (this.handshake == SslHandshakeStatus.Finish) {
-            return true; // The handshake has been successful, and the SSL data decryption/encryption is processed
+            HandshakeStatus status = this.engine.getHandshakeStatus();
+            if (status == HandshakeStatus.NOT_HANDSHAKING || status == HandshakeStatus.FINISHED) {
+                return true;
+            }
+
+            if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown, false);
+                return this.handshake == SslHandshakeStatus.Finish;
+            }
+
+            if (!this.beginRenegotiation(status, sndUp)) {
+                return true;
+            }
         }
 
-        // start handshake
+        if (this.handshake == SslHandshakeStatus.Closed) {
+            // Closed TLS state cannot accept ciphertext or encrypt queued application data.
+            rcvUp.skipMessage(rcvUp.queueSize());
+            sndUp.skipMessage(sndUp.queueSize());
+            return false;
+        }
+
+        this.consumePlaintext(sndUp, 0);
+
         if (this.handshake == SslHandshakeStatus.NotHandshaking) {
             logger.info("sslHandshake(" + this.channelID + ") begin.");
             this.engine.beginHandshake();
@@ -139,12 +379,19 @@ class SslHandle {
             this.outAppData = this.resizingBuffer(null, this.engine.getApplicationBufferSize());
             this.outNetData = this.resizingBuffer(null, this.engine.getPacketBufferSize());
             this.handshake = SslHandshakeStatus.Handshaking;
+            if (!this.publishHandshakeStart(true, sndUp)) {
+                return false;
+            }
         }
 
-        // handshake requests
+        if (this.closeNotifyPending) {
+            this.flushCloseNotify(sndUp, sndDown);
+            return false;
+        }
+
         if (this.handshake == SslHandshakeStatus.Handshaking) {
             try {
-                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown);
+                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown, true);
             } catch (IOException e) {
                 String type = isRcv ? "rcv" : "snd";
                 if (this.protoCtx.getConfig().isPrintLog()) {
@@ -152,24 +399,58 @@ class SslHandle {
                 } else {
                     logger.error("sslHandshake(" + this.channelID + ") " + type + "Failed: " + e.getMessage());
                 }
-                this.handleClose(sndDown);
                 throw e;
             }
         }
 
-        // after a successful handshake, maybe have some application needs to send.
-        if (sndUp.hasMore()) {
-            this.queueToBuffer(sndUp, this.outAppData);
-        }
-
-        // Handshake successful
         return this.handshake == SslHandshakeStatus.Finish;
     }
 
-    /** The handshake phase is handled by rcv/snd in a unified manner */
-    private void doHandshake(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+    private boolean beginRenegotiation(HandshakeStatus status, ProtoRcvQueue<ByteBuf> sndUp) {
+        if (this.handshake != SslHandshakeStatus.Finish) {
+            return false;
+        }
+
+        boolean closing = this.closeNotifyPending || this.inputClosed || this.engine.isOutboundDone();
+        boolean handshakeIdle = status == HandshakeStatus.NOT_HANDSHAKING || status == HandshakeStatus.FINISHED;
+        if (closing || handshakeIdle) {
+            return false;
+        }
+
+        // TLS 1.3 post-handshake work does not emit another START/COMPLETE event pair.
+        boolean tls13 = StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol());
+        if (tls13) {
+            return false;
+        }
+
+        this.handshake = SslHandshakeStatus.Handshaking;
+        this.publishHandshakeStart(false, sndUp);
+        return true;
+    }
+
+    private boolean publishHandshakeStart(boolean initial, ProtoRcvQueue<ByteBuf> sndUp) {
+        this.initialHandshake = initial;
+        NetChannel channel = (NetChannel) this.protoCtx.getChannel();
+        boolean wasClosing = channel.isClose();
+
+        channel.fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.START, initial));
+
+        if (!wasClosing && channel.isClose()) {
+            this.afterClose(sndUp);
+            return false;
+        }
+
+        return true;
+    }
+
+    /** Drives engine handshake work from either the receive or send path. */
+    private void doHandshake(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown, boolean notifyCompletion) throws IOException {
         HandshakeStatus hs = this.engine.getHandshakeStatus();
-        while (hs != HandshakeStatus.FINISHED && hs != HandshakeStatus.NOT_HANDSHAKING) {
+        while (this.handshake != SslHandshakeStatus.Closed && hs != HandshakeStatus.FINISHED && hs != HandshakeStatus.NOT_HANDSHAKING) {
+            if (!rcvDown.hasSlot() || !sndDown.hasSlot()) {
+                return;
+            }
+
             SSLEngineResult result;
             switch (hs.name()) {
                 case "NEED_UNWRAP":
@@ -178,7 +459,7 @@ class SslHandle {
                     hs = result.getHandshakeStatus();
                     break;
                 case "NEED_WRAP":
-                    result = this.handshakeWrap(sndUp, sndDown);
+                    result = this.handshakeWrap(sndDown);
                     hs = result.getHandshakeStatus();
                     break;
                 case "NEED_TASK":
@@ -187,10 +468,8 @@ class SslHandle {
                     continue;
                 default:
                     throw new SSLHandshakeException("inner error ,can't happen.");
-                // Handle other status:  // FINISHED or NOT_HANDSHAKING
             }
 
-            // process Status
             switch (result.getStatus()) {
                 case BUFFER_UNDERFLOW: {
                     if (rcvUp.hasMore()) {
@@ -201,12 +480,22 @@ class SslHandle {
                 }
                 case OK: {
                     if (hs == HandshakeStatus.FINISHED) {
+                        if (!notifyCompletion) {
+                            return;
+                        }
+
+                        // Custom trust managers may omit endpoint checks; verify before publishing readiness.
+                        JsseUtils.verifyHttpsEndpointIdentity(this.engine.unwrap());
                         this.handshake = SslHandshakeStatus.Finish;
                         logger.info("sslHandshake(" + this.channelID + ") finish.");
-                        ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext));
+                        ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.COMPLETE, this.initialHandshake));
 
-                        if (this.outAppData.hasRemaining()) {
-                            this.handshakeWrap(sndUp, sndDown);
+                        if (this.handshake == SslHandshakeStatus.Closed) {
+                            return;
+                        }
+
+                        if (sndDown.hasSlot()) {
+                            this.wrapPlaintext(sndUp, sndDown);
                         }
                         if (this.inNetData.hasRemaining()) {
                             this.handshakeUnwrap(rcvUp, rcvDown);
@@ -217,47 +506,85 @@ class SslHandle {
                     }
                 }
                 case CLOSED: {
-                    this.handleClose(sndDown);
+                    this.handleClose(sndUp, sndDown);
                     return;
                 }
             }
         }
     }
 
-    /** Failure from which there is no recovery will close the Socket */
-    private void handleClose(ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        // Release all resources such as internal buffers that SSLEngine is managing.
+    /** Queues any remaining TLS alert while output has room, then clears local TLS state. */
+    private void handleClose(ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
         this.engine.closeOutbound();
         this.engine.closeInbound();
 
-        this.outNetData.clear();
-        while (!this.engine.isOutboundDone()) {
-            SSLEngineResult res = this.engine.wrap(EMPTY, this.outNetData);
-            if (res.bytesProduced() > 0) {
-                this.outNetData.flip();
-                this.bufferToQueue(this.outNetData, sndDown);
-            }
-            this.outNetData.compact();
+        if (this.outNetData == null) {
+            this.outNetData = this.resizingBuffer(null, this.engine.getPacketBufferSize());
         }
 
-        this.afterClose();
+        while (!this.engine.isOutboundDone() && sndDown.hasSlot()) {
+            SSLEngineResult res = this.engine.wrap(EMPTY, this.outNetData);
+            this.outNetData.flip();
+            this.bufferToQueue(this.outNetData, sndDown);
+            this.outNetData.compact();
+            if (res.bytesProduced() == 0) {
+                break;
+            }
+        }
+
+        this.afterClose(sndUp);
     }
 
-    /** The Unwrap operation is responsible for processing the received network data */
+    private ProtoStatus failAndClose(boolean isRcv, SSLException failure, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+        try {
+            this.fail(failure, sndUp, sndDown);
+            long channelId = this.protoCtx.getChannel().getChannelId();
+            logger.warn("ssl(" + channelId + ") failed: " + failure.getMessage());
+            SoContextService service = (SoContextService) this.protoCtx.getSoContext();
+            // Publish the cause before closure, even when a handler consumes the error.
+            if (isRcv) {
+                service.notifyRcvChannelException(channelId, false, new SoRcvException(failure.getMessage(), failure));
+            } else {
+                service.notifySndChannelException(channelId, false, new SoSndException(failure.getMessage(), failure));
+            }
+        } finally {
+            // Flush TLS and transport output only; application output may never regain credit.
+            this.protoCtx.flush().onFinal(sent -> this.protoCtx.getChannel().closeNow());
+        }
+        return ProtoStatus.Next;
+    }
+
+    private void fail(SSLException failure, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+        if (this.state != SslStateEnum.DISPOSED) {
+            this.state = SslStateEnum.FAILED;
+        }
+        this.pendingInputFailure = null;
+        try {
+            if (this.handshake != SslHandshakeStatus.Closed && this.engine.unwrap() != null) {
+                this.handleClose(sndUp, sndDown);
+            }
+        } catch (IOException | RuntimeException alertFailure) {
+            if (alertFailure != failure) {
+                failure.addSuppressed(alertFailure);
+            }
+        } finally {
+            this.afterClose(sndUp);
+        }
+    }
+
     private SSLEngineResult handshakeUnwrap(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) throws IOException {
-        // rcvUp to inNetData.
         int rcvTotal = this.queueToBuffer(rcvUp, this.inNetData);
         this.inNetData.flip();
 
-        // handshake
         SSLEngineResult result;
         HandshakeStatus hsStatus;
         int consumedBytes = 0;
         int producedBytes = 0;
+
         do {
             result = this.engine.unwrap(this.inNetData, this.inAppData);
-            // To handle the BUFFER_OVERFLOW case, some SSL implementations do not fully follow the standard fixed Buffer size for splitting packets
             if (result.getStatus() == Status.BUFFER_OVERFLOW) {
+                // Retry with the application buffer size currently reported by the engine.
                 this.resizingBufOverflowForUnwrap("sslHandshake");
                 result = this.engine.unwrap(this.inNetData, this.inAppData);
             }
@@ -266,12 +593,10 @@ class SslHandle {
             consumedBytes += result.bytesConsumed();
             producedBytes += result.bytesProduced();
 
-            // During an handshake renegotiation we might need to perform several unwraps to consume the handshake data.
-        } while (result.getStatus() == Status.OK            // process
-                && hsStatus == HandshakeStatus.NEED_UNWRAP  // need more UNWRAP
-                && producedBytes == 0);                     // no produced any data, continue SslHandshake.
+            // Continue through handshake records; return once application bytes need forwarding
+            // or the engine reports a status that the caller must handle.
+        } while (result.getStatus() == Status.OK && hsStatus == HandshakeStatus.NEED_UNWRAP && producedBytes == 0);
 
-        // has AppData
         if (this.protoCtx.getConfig().isPrintLog()) {
             logger.info("sslHandshake(" + this.channelID + ") Unwrap, " + rcvTotal + "/" + consumedBytes + "/" + producedBytes + " (rcv > decode > data)");
         }
@@ -286,25 +611,19 @@ class SslHandle {
         return result;
     }
 
-    /** n the handshake, the Wrap operation is responsible for sending network data */
-    private SSLEngineResult handshakeWrap(ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        // read data to outAppData
-        int dataTotal = this.queueToBuffer(sndUp, this.outAppData);
-        this.outAppData.flip();
-
-        // wrap Data to SSL Data.
-        SSLEngineResult result = this.engine.wrap(this.outAppData, this.outNetData);
-        // To handle the BUFFER_OVERFLOW case, some SSL implementations do not fully follow the standard fixed Buffer size for splitting packets
+    private SSLEngineResult handshakeWrap(ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        // Use empty input for handshake traffic; application writes wait for completion checks.
+        SSLEngineResult result = this.engine.wrap(EMPTY, this.outNetData);
         if (result.getStatus() == Status.BUFFER_OVERFLOW) {
+            // Retry with the packet buffer size currently reported by the engine.
             this.resizingBufOverflowForWrap("sslHandshake");
-            result = this.engine.wrap(this.outAppData, this.outNetData);
+            result = this.engine.wrap(EMPTY, this.outNetData);
         }
 
-        // has NetData
         int bytesConsumed = result.bytesConsumed();
         int bytesProduced = result.bytesProduced();
         if (this.protoCtx.getConfig().isPrintLog()) {
-            logger.info("sslHandshake(" + this.channelID + ") WRAP, " + dataTotal + "/" + bytesConsumed + "/" + bytesProduced + " (data > encode > snd)");
+            logger.info("sslHandshake(" + this.channelID + ") WRAP, 0/" + bytesConsumed + "/" + bytesProduced + " (data > encode > snd)");
         }
 
         this.outNetData.flip();
@@ -312,8 +631,6 @@ class SslHandle {
             this.bufferToQueue(this.outNetData, sndDown);
         }
 
-        // finish
-        this.outAppData.compact();
         this.outNetData.compact();
         return result;
     }
@@ -339,12 +656,7 @@ class SslHandle {
     }
 
     private ByteBuffer resizingBuffer(ByteBuffer oldBuf, int newSize) {
-        ByteBuffer newBuf;
-        if (this.bufAllocator.isDirect()) {
-            newBuf = ByteBuffer.allocateDirect(newSize);
-        } else {
-            newBuf = ByteBuffer.allocate(newSize);
-        }
+        ByteBuffer newBuf = this.bufAllocator.jvmBuffer(newSize);
 
         if (oldBuf != null) {
             ByteBufUtils.CLEANER.freeDirectBuffer(oldBuf);
@@ -353,47 +665,123 @@ class SslHandle {
         return newBuf;
     }
 
-    public void clearBuffers() {
-        this.inNetData.clear();
-        this.inAppData.clear();
-        this.outNetData.clear();
-        this.outAppData.clear();
+    private void clearBuffers() {
+        if (this.inNetData != null) {
+            this.inNetData.clear();
+        }
+        if (this.inAppData != null) {
+            this.inAppData.clear();
+        }
+        if (this.outNetData != null) {
+            this.outNetData.clear();
+        }
+        if (this.outAppData != null) {
+            this.outAppData.clear();
+        }
+
+        this.tlsMessageCount = 0;
     }
 
-    public void afterClose() {
+    private void afterClose(ProtoRcvQueue<ByteBuf> sndUp) {
+        // TLS termination discards its unconsumed input even when the transport stays open.
+        int discarded = this.tlsMessageCount;
+        this.tlsMessageCount = 0;
+        sndUp.skipMessage(discarded);
         this.clearBuffers();
         this.handshake = SslHandshakeStatus.Closed;
-        this.closeCallBack.run();
     }
+
+    public void dispose() {
+        if (this.state == SslStateEnum.DISPOSED) {
+            return;
+        }
+
+        this.state = SslStateEnum.DISPOSED;
+        this.pendingInputFailure = null;
+        this.handshake = SslHandshakeStatus.Closed;
+        this.inputClosed = true;
+        this.closeNotifyPending = false;
+        // A synchronous event callback can close the channel while TLS buffers are still in use.
+        if (this.operationDepth == 0) {
+            this.releaseResources();
+        }
+    }
+
+    private void releaseResources() {
+        ByteBuffer inputNetwork = this.inNetData;
+        ByteBuffer inputApplication = this.inAppData;
+        ByteBuffer outputNetwork = this.outNetData;
+        ByteBuffer outputApplication = this.outAppData;
+
+        // Detach all four buffers before returning any of them to the allocator.
+        this.inNetData = null;
+        this.inAppData = null;
+        this.outNetData = null;
+        this.outAppData = null;
+        this.tlsMessageCount = 0;
+
+        this.releaseBuffer(inputNetwork);
+        this.releaseBuffer(inputApplication);
+        this.releaseBuffer(outputNetwork);
+        this.releaseBuffer(outputApplication);
+
+        if (this.engine.unwrap() != null) {
+            try {
+                this.engine.closeOutbound();
+            } finally {
+                this.engine.closeInbound();
+            }
+        }
+    }
+
+    private void releaseBuffer(ByteBuffer buffer) {
+        if (buffer != null && ByteBufUtils.CLEANER != null) {
+            try {
+                ByteBufUtils.CLEANER.freeDirectBuffer(buffer);
+            } catch (Throwable failure) {
+                logger.error("ssl(" + this.channelID + ") staging cleanup failed", failure);
+            }
+        }
+    }
+
     // --------------------------------------------------------------------------------------------
     //
-    // After the handshake, receive data
+    // TLS data transfer and shutdown
     //
     // --------------------------------------------------------------------------------------------
 
-    /** After the handshake, receive data */
-    public void handlerRcv(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        // Process ALL available data from rcvUp, not just one inNetData-buffer's worth.
-        // A single AIO read may bring multiple TLS records (e.g. 32KB = 2 TLS records).
-        // The inNetData buffer (~16KB) can only hold one TLS record at a time, so we
-        // must loop: fill inNetData from rcvUp → unwrap → repeat until rcvUp is drained.
+    private void handlerRcv(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        this.inAppData.flip();
+        this.bufferToQueue(this.inAppData, rcvDown);
+        this.inAppData.compact();
+        if (this.inputClosed || this.inAppData.position() > 0) {
+            return;
+        }
+
+        // Network reads do not follow TLS record boundaries, and queued ciphertext may
+        // exceed inNetData's capacity. Alternate filling and unwrapping; compact keeps
+        // unconsumed bytes for the next pass. Queue backpressure and handshake/close
+        // handling can end this pass before all queued ciphertext has been consumed.
         int totalReceived = 0;
         int totalConsumed = 0;
         int totalProduced = 0;
 
         boolean keepReading = true;
+
         while (keepReading) {
-            // Fill inNetData from the rcvUp queue
             int rcvBatch = this.queueToBuffer(rcvUp, this.inNetData);
             totalReceived += rcvBatch;
 
-            // If no new data was read AND inNetData is empty, we're done
             if (rcvBatch == 0 && this.inNetData.position() == 0) {
                 break;
             }
 
-            // Unwrap all complete TLS records from inNetData
+            // Several complete records may already be buffered; unwrap while output has room.
             while (true) {
+                if (!rcvDown.hasSlot()) {
+                    return;
+                }
+
                 this.inNetData.flip();
                 if (!this.inNetData.hasRemaining()) {
                     this.inNetData.compact();
@@ -404,33 +792,57 @@ class SslHandle {
                 if (result.getStatus() == Status.BUFFER_OVERFLOW) {
                     this.inNetData.compact();
                     this.resizingBufOverflowForUnwrap("sslRcv");
-                    continue; // retry with larger buffer
+                    continue;
                 }
 
                 totalConsumed += result.bytesConsumed();
                 totalProduced += result.bytesProduced();
+                this.inNetData.compact();
+
+                if (result.getStatus() == Status.OK && this.beginRenegotiation(result.getHandshakeStatus(), sndUp)) {
+                    this.tryHandshake(true, rcvUp, rcvDown, sndUp, sndDown);
+                    return;
+                }
 
                 this.inAppData.flip();
                 if (result.bytesProduced() > 0) {
                     this.bufferToQueue(this.inAppData, rcvDown);
                 }
                 this.inAppData.compact();
-                this.inNetData.compact();
 
                 if (result.getStatus() == Status.CLOSED) {
-                    this.afterClose();
+                    this.inputClosed = true;
+                    if (this.engine.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
+                        this.closeNotifyPending = true;
+                    }
+
                     ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslCloseNotifyEvent.class, new SslCloseNotifyEvent(this.sslContext));
+                    if (this.state == SslStateEnum.TLS && !StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                        // TLS 1.2 requires an immediate close_notify reply (RFC 5246, 7.2.1).
+                        // TLS 1.3 permits the application to keep the write direction open.
+                        sndUp.skipMessage(sndUp.queueSize());
+                        this.tlsMessageCount = 0;
+                        this.outAppData.clear();
+                        this.protoCtx.getChannel().shutdownOutput();
+                    }
                     return;
                 }
 
-                // BUFFER_UNDERFLOW means incomplete TLS record — need more cipher data.
-                // Try to read more from rcvUp in the outer loop.
+                if ((result.getHandshakeStatus() == HandshakeStatus.NEED_TASK || result.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) && StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                    // Run TLS 1.3 tasks or generate their response without waiting for an application write.
+                    this.tryHandshake(true, rcvUp, rcvDown, sndUp, sndDown);
+                    if (this.handshake != SslHandshakeStatus.Finish || this.engine.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING) {
+                        return;
+                    }
+                }
+
+                // Underflow needs more ciphertext; zero consumption also ends this unwrap loop.
+                // Refill from rcvUp if possible, otherwise retain buffered bytes for the next call.
                 if (result.getStatus() == Status.BUFFER_UNDERFLOW || result.bytesConsumed() == 0) {
                     break;
                 }
             }
 
-            // Continue outer loop if rcvUp still has data to feed into inNetData
             keepReading = rcvUp.hasMore();
         }
 
@@ -439,17 +851,26 @@ class SslHandle {
         }
     }
 
-    /** After the handshake, the data sent is processed */
-    public void handlerSnd(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        // read data to outAppData
-        int sndTotal = this.queueToBuffer(sndUp, this.outAppData);
+    private void handlerSnd(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        this.wrapPlaintext(sndUp, sndDown);
+        if (this.beginRenegotiation(this.engine.getHandshakeStatus(), sndUp)) {
+            this.tryHandshake(false, rcvUp, rcvDown, sndUp, sndDown);
+        }
 
-        // Process ALL application data — wrap() produces at most one TLS record per call,
-        // so we must loop when the plaintext exceeds the maximum TLS record size (~16 KB).
+        this.flushCloseNotify(sndUp, sndDown);
+    }
+
+    private void wrapPlaintext(ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        int sndTotal = 0;
+
+        // A wrap call may consume only part of the plaintext. Keep wrapping while output
+        // has room and the engine makes progress; unconsumed bytes remain buffered.
         int totalConsumed = 0;
         int totalProduced = 0;
 
-        while (true) {
+        while (sndDown.hasSlot()) {
+            // Append new plaintext to any unconsumed tail so wrap can pack them together.
+            sndTotal += this.fillPlaintextBuffer(sndUp);
             this.outAppData.flip();
             if (!this.outAppData.hasRemaining()) {
                 this.outAppData.compact();
@@ -457,10 +878,11 @@ class SslHandle {
             }
 
             SSLEngineResult result = this.engine.wrap(this.outAppData, this.outNetData);
+            this.consumePlaintext(sndUp, result.bytesConsumed());
             if (result.getStatus() == Status.BUFFER_OVERFLOW) {
                 this.outAppData.compact();
                 this.resizingBufOverflowForWrap("sslSnd");
-                continue; // retry with larger buffer
+                continue;
             }
 
             totalConsumed += result.bytesConsumed();
@@ -474,7 +896,7 @@ class SslHandle {
             this.outAppData.compact();
 
             if (result.getStatus() == Status.CLOSED) {
-                this.afterClose();
+                this.afterClose(sndUp);
                 return;
             }
 
@@ -483,31 +905,13 @@ class SslHandle {
             }
 
             if (result.bytesConsumed() == 0) {
-                // TLS 1.3 post-handshake: SSLEngine may produce NewSessionTicket or
-                // KeyUpdate records that consume 0 application bytes but produce TLS output.
-                // If application data is still pending, continue wrapping to encrypt it.
+                // Control traffic can produce ciphertext without consuming application bytes.
+                // Retry pending plaintext after that progress; stop if wrap produced nothing.
                 if (result.bytesProduced() > 0 && this.outAppData.position() > 0) {
-                    continue; // retry — engine may now consume application data
+                    continue;
                 }
-                break;
-            }
-        }
 
-        // Produce TLS close_notify alert if signalCloseNotify() was called before this SND pass.
-        if (this.closeNotifyPending && !this.engine.isOutboundDone()) {
-            this.closeNotifyPending = false;
-            this.outNetData.clear();
-            int closeNotifyBytes = 0;
-            while (!this.engine.isOutboundDone()) {
-                SSLEngineResult res = this.engine.wrap(EMPTY, this.outNetData);
-                if (res.bytesProduced() > 0) {
-                    closeNotifyBytes += res.bytesProduced();
-                    this.outNetData.flip();
-                    this.bufferToQueue(this.outNetData, sndDown);
-                    this.outNetData.compact();
-                } else {
-                    break;
-                }
+                break;
             }
         }
 
@@ -516,14 +920,105 @@ class SslHandle {
         }
     }
 
+    private boolean flushCloseNotify(ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+        if (this.closeNotifyPending && !this.engine.isOutboundDone()) {
+            if (this.tlsMessageCount > 0) {
+                this.wrapPlaintext(sndUp, sndDown);
+                if (this.tlsMessageCount > 0) {
+                    return false;
+                }
+            }
+
+            this.engine.closeOutbound();
+            while (sndDown.hasSlot() && !this.engine.isOutboundDone()) {
+                SSLEngineResult res = this.engine.wrap(EMPTY, this.outNetData);
+                if (res.bytesProduced() > 0) {
+                    this.outNetData.flip();
+                    this.bufferToQueue(this.outNetData, sndDown);
+                    this.outNetData.compact();
+                } else {
+                    break;
+                }
+            }
+            this.closeNotifyPending = !this.engine.isOutboundDone();
+        }
+
+        return !this.closeNotifyPending;
+    }
+
     /**
-     * Signal that a TLS {@code close_notify} alert should be produced on the next
-     * {@link #handlerSnd} call.  Must be called <em>before</em> placing a SND
-     * trigger ({@code context.sendData(ByteBuf.EMPTY)}) so that the flag is set
-     * when the SND pipeline runs.
+     * Requests a TLS {@code close_notify}; this method only sets the pending flag.
+     * Set it before scheduling a send pass. {@link #flushCloseNotify} wraps already-staged
+     * plaintext before generating the alert, and may need multiple passes when output is full.
      */
     public void signalCloseNotify() {
-        this.closeNotifyPending = true;
-        this.engine.closeOutbound();
+        if (this.state == SslStateEnum.TLS) {
+            this.closeNotifyPending = true;
+        }
+    }
+
+    public void closeSSL() {
+        boolean flush = false;
+        synchronized (this.protoCtx.getChannel()) {
+            if (this.state != SslStateEnum.TLS) {
+                return;
+            }
+
+            this.state = SslStateEnum.PLAINTEXT_REQUESTED;
+            if (!this.engine.isOutboundDone()) {
+                this.closeNotifyPending = true;
+                flush = true;
+            }
+        }
+        // Transport callbacks run after the channel lock is released.
+        if (flush) {
+            this.protoCtx.flush();
+        }
+    }
+
+    public void openSSL() {
+        synchronized (this.protoCtx.getChannel()) {
+            if (this.state == SslStateEnum.PLAINTEXT_REQUESTED) {
+                this.state = SslStateEnum.TLS;
+            }
+        }
+    }
+
+    private boolean hasPendingInput() {
+        return this.inAppData != null && this.inAppData.position() > 0;
+    }
+
+    private void forwardPlaintextInput(ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
+        if (this.inNetData != null) {
+            this.inNetData.flip();
+            this.bufferToQueue(this.inNetData, dst);
+            this.inNetData.compact();
+            if (this.inNetData.position() > 0) {
+                return;
+            }
+        }
+
+        dst.offerMessage(src.takeMessage(Math.min(src.queueSize(), dst.slotSize())));
+    }
+
+    private void discardInput(ProtoRcvQueue<ByteBuf> src) {
+        this.inNetData.clear();
+        src.skipMessage(src.queueSize());
+    }
+
+    private void closeInput() throws IOException {
+        if (!this.inputClosed) {
+            SSLEngine engine = this.engine.unwrap();
+            if (engine == null) {
+                throw new SSLException("TLS input ended before handshake");
+            }
+
+            // JSSE closeInbound() treats a missing peer alert as fatal and also poisons output.
+            // Local cancellation stops unwrap in this handle; dispose closes the engine later.
+            if (this.inputEndEvent == null || !this.inputEndEvent.isLocal()) {
+                engine.closeInbound();
+            }
+            this.inputClosed = true;
+        }
     }
 }

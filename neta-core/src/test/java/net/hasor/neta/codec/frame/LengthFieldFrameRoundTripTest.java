@@ -5,15 +5,10 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-package net.hasor.neta.codec;
-
+package net.hasor.neta.codec.frame;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
-import java.util.Objects;
 import java.util.Queue;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHelper;
@@ -22,50 +17,10 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
+import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
+import org.junit.jupiter.api.Test;
 
-/**
- * @author 赵永春 (zyc@hasor.net)
- * @version : 2023-09-24
- */
-public class LengthFieldBasedFrameHandlerTest {
-    private static void closeTransport(NetManager neta, VrtTransfer transfer) throws java.io.IOException {
-        if (transfer != null) {
-            transfer.close();
-        }
-        if (neta != null) {
-            neta.shutdown();
-        }
-    }
-
-    private static void assertNextFrame(Queue<ByteBuf> rcvData, int readableBytes, byte[] expected) {
-        ByteBuf buf = rcvData.poll();
-        if (buf == null) {
-            throw new AssertionError("expected frame but queue is empty");
-        }
-        try {
-            assert buf.readableBytes() == readableBytes;
-            assert Objects.deepEquals(buf.asByteArray(), expected);
-        } finally {
-            buf.free();
-        }
-    }
-
-    private void coderTest1_case1(Queue<ByteBuf> rcvData) {
-        assertNextFrame(rcvData, 6, new byte[] { 0, 4, 1, 2, 3, 4 });
-        assertNextFrame(rcvData, 4, new byte[] { 0, 2, 1, 2 });
-        assertNextFrame(rcvData, 10, new byte[] { 0, 8, 1, 2, 3, 4, 5, 6, 7, 8 });
-        assertNextFrame(rcvData, 2, new byte[] { 0, 0 });
-        assertNextFrame(rcvData, 3, new byte[] { 0, 1, 1 });
-    }
-
-    private void coderTest1_case2(Queue<ByteBuf> rcvData) {
-        assertNextFrame(rcvData, 4, new byte[] { 1, 2, 3, 4 });
-        assertNextFrame(rcvData, 2, new byte[] { 1, 2 });
-        assertNextFrame(rcvData, 8, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
-        assertNextFrame(rcvData, 0, new byte[0]);
-        assertNextFrame(rcvData, 1, new byte[] { 1 });
-    }
-
+public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     @Test
     public void coder_1_case1() throws Throwable {
         NetManager neta = new NetManager();
@@ -339,10 +294,6 @@ public class LengthFieldBasedFrameHandlerTest {
         }
     }
 
-    // ===========================================
-    // LITTLE_ENDIAN byte order
-    // ===========================================
-
     @Test
     public void coder_littleEndian() throws Throwable {
         NetManager neta = new NetManager();
@@ -366,10 +317,6 @@ public class LengthFieldBasedFrameHandlerTest {
 
         assertNextFrame(rcvData, 4, new byte[] { 1, 2, 3, 4 });
     }
-
-    // ===========================================
-    // Different length field sizes
-    // ===========================================
 
     @Test
     public void coder_lengthField_1byte() throws Throwable {
@@ -443,10 +390,6 @@ public class LengthFieldBasedFrameHandlerTest {
         assertNextFrame(rcvData, 3, new byte[] { 10, 20, 30 });
     }
 
-    // ===========================================
-    // lengthAdjustment parameter
-    // ===========================================
-
     @Test
     public void coder_lengthAdjustment_positive() throws Throwable {
         NetManager neta = new NetManager();
@@ -497,90 +440,6 @@ public class LengthFieldBasedFrameHandlerTest {
         assertNextFrame(rcvData, 4, new byte[] { 1, 2, 3, 4 });
     }
 
-    // ===========================================
-    // frameMaxSize exceeded
-    // ===========================================
-
-    @Test
-    public void coder_frameMaxSize_exceeded() throws Throwable {
-        NetManager neta = new NetManager();
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
-        }, VrtSoConfig.asServer());
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            // frameMaxSize = 5
-            LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
-                    0, ByteOrder.BIG_ENDIAN, 2, 0, 0, 5);
-            ctx.addLastEncoder("", handler);
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
-
-        // frame says length=10, exceeds maxSize=5
-        // the handler throws TooLongFrameException internally, no data produced
-        client.sendData(ByteBuf.wrap(new byte[] { 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }));
-        assert rcvData.isEmpty();
-    }
-
-    // ===========================================
-    // Negative frame length
-    // ===========================================
-
-    @Test
-    public void coder_negativeFrameLength() throws Throwable {
-        NetManager neta = new NetManager();
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
-        }, VrtSoConfig.asServer());
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            // lengthAdjustment = -100, making effective length negative
-            LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
-                    0, ByteOrder.BIG_ENDIAN, 2, 0, -100);
-            ctx.addLastEncoder("", handler);
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
-
-        // field says length=2, adjusted = 2 + (-100) = -98
-        // the handler throws BadFrameException internally, no data produced
-        client.sendData(ByteBuf.wrap(new byte[] { 0, 2, 1, 2 }));
-        assert rcvData.isEmpty();
-    }
-
-    // ===========================================
-    // Constructor validation
-    // ===========================================
-
-    @Test(expected = NullPointerException.class)
-    public void constructor_nullByteOrder() {
-        new LengthFieldBasedFrameHandler(0, null, 2);
-    }
-
-    @Test(expected = IllegalArgumentException.class)
-    public void constructor_negativeLengthFieldOffset() {
-        new LengthFieldBasedFrameHandler(-1, ByteOrder.BIG_ENDIAN, 2);
-    }
-
-    @Test(expected = IllegalArgumentException.class)
-    public void constructor_zeroLengthFieldLength() {
-        new LengthFieldBasedFrameHandler(0, ByteOrder.BIG_ENDIAN, 0);
-    }
-
-    @Test(expected = IllegalArgumentException.class)
-    public void constructor_negativeInitialBytesToStrip() {
-        new LengthFieldBasedFrameHandler(0, ByteOrder.BIG_ENDIAN, 2, -1);
-    }
-
-    // ===========================================
-    // Zero-length body
-    // ===========================================
-
     @Test
     public void coder_zeroLengthBody() throws Throwable {
         NetManager neta = new NetManager();
@@ -603,86 +462,5 @@ public class LengthFieldBasedFrameHandlerTest {
         assert rcvData.size() == 1;
 
         assertNextFrame(rcvData, 0, new byte[0]);
-    }
-
-    // ===========================================
-    // Decoder direction tests
-    // ===========================================
-
-    @Test
-    public void decoder_basic() throws Throwable {
-        NetManager neta = new NetManager();
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
-                    0, ByteOrder.BIG_ENDIAN, 2, 2);
-            ctx.addLastDecoder("", handler);
-        }, VrtSoConfig.asServer());
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
-
-        client.sendData(ByteBuf.wrap(new byte[] { 0, 4, 1, 2, 3, 4 }));
-        assert rcvData.size() == 1;
-
-        assertNextFrame(rcvData, 4, new byte[] { 1, 2, 3, 4 });
-    }
-
-    @Test
-    public void decoder_multipleFrames() throws Throwable {
-        NetManager neta = new NetManager();
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
-                    0, ByteOrder.BIG_ENDIAN, 2);
-            ctx.addLastDecoder("", handler);
-        }, VrtSoConfig.asServer());
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
-
-        // two frames in one send
-        client.sendData(ByteBuf.wrap(new byte[] {//
-                0, 3, 10, 20, 30,  //
-                0, 2, 40, 50 }));
-        assert rcvData.size() == 2;
-
-        assertNextFrame(rcvData, 5, new byte[] { 0, 3, 10, 20, 30 });
-        assertNextFrame(rcvData, 4, new byte[] { 0, 2, 40, 50 });
-    }
-
-    @Test
-    public void decoder_fragmented_byteByByte() throws Throwable {
-        NetManager neta = new NetManager();
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
-                    0, ByteOrder.BIG_ENDIAN, 2, 2);
-            ctx.addLastDecoder("", handler);
-        }, VrtSoConfig.asServer());
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
-
-        // send byte by byte
-        byte[] data = new byte[] { 0, 3, 10, 20, 30 };
-        for (byte b : data) {
-            client.sendData(ByteBuf.wrap(new byte[] { b }));
-        }
-        assert rcvData.size() == 1;
-
-        assertNextFrame(rcvData, 3, new byte[] { 10, 20, 30 });
     }
 }

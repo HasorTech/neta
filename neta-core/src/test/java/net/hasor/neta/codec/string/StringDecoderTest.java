@@ -6,14 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.string;
-
 import java.nio.charset.StandardCharsets;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoQueue;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -34,7 +32,7 @@ public class StringDecoderTest {
 
         assert status == ProtoStatus.Next;
         assert dst.queueSize() == 1;
-        assert "hello".equals(dst.takeMessage());
+        assert StringUtils.equals("hello", dst.takeMessage());
         assert input.isFree();
         assert input.refCnt() == 0;
     }

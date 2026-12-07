@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -14,12 +13,13 @@ import java.security.KeyException;
 import java.security.KeyStore;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import net.hasor.cobble.codec.Base64;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Reads a PEM file and converts it into a list of DERs so that they are imported into a {@link KeyStore} easily.
  * Netty's ByteBuf is replaced with cobble.bytebuf
@@ -45,10 +45,12 @@ class SslPemReader {
         List<ByteBuf> certs = new ArrayList<>();
         Matcher m = CERT_HEADER.matcher(content);
         int start = 0;
-        for (;;) {
+
+        for (; ; ) {
             if (!m.find(start)) {
                 break;
             }
+
             m.usePattern(BODY);
             if (!m.find()) {
                 break;
@@ -63,7 +65,7 @@ class SslPemReader {
                 break;
             }
 
-            certs.add(ByteBuf.wrap(Base64.base64DecodeToArray(base64)));
+            certs.add(ByteBuf.wrap(Base64.getDecoder().decode(base64)));
 
             start = m.end();
             m.usePattern(CERT_HEADER);
@@ -88,6 +90,7 @@ class SslPemReader {
         if (!m.find()) {
             throw keyNotFoundException();
         }
+
         m.usePattern(BODY);
         if (!m.find()) {
             throw keyNotFoundException();
@@ -101,27 +104,14 @@ class SslPemReader {
             throw keyNotFoundException();// Key is incomplete.
         }
 
-        return ByteBuf.wrap(Base64.base64DecodeToArray(base64));
+        return ByteBuf.wrap(Base64.getDecoder().decode(base64));
     }
 
     private static KeyException keyNotFoundException() {
-        return new KeyException("could not find a PKCS #8 private key in input stream (reference https://netty.io/wiki/sslcontextbuilder-and-private-key.html for more information)");
+        return new KeyException("could not find a PKCS #8 private key in input stream.");
     }
 
     private static String readContent(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try {
-            byte[] buf = new byte[8192];
-            for (;;) {
-                int ret = in.read(buf);
-                if (ret < 0) {
-                    break;
-                }
-                out.write(buf, 0, ret);
-            }
-            return out.toString(StandardCharsets.US_ASCII.name());
-        } finally {
-            IOUtils.closeQuietly(out);
-        }
+        return IOUtils.toString(in, StandardCharsets.US_ASCII);
     }
 }

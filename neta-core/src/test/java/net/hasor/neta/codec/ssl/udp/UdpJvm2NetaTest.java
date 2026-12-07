@@ -6,23 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl.udp;
-
-import static net.hasor.neta.codec.AbstractSoTest.*;
-
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.ArrayList;
 import java.util.List;
-
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLSession;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
@@ -31,6 +25,8 @@ import net.hasor.neta.codec.ssl.AbstractSslTest;
 import net.hasor.neta.codec.ssl.SoSslUtils;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslProtocol;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.codec.AbstractSoTest.*;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -48,14 +44,14 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
         sslEngine.beginHandshake();
         while (true) {
             SSLEngineResult.HandshakeStatus result = sslEngine.getHandshakeStatus();
-            if (result.name().equals("NEED_UNWRAP")) {
+            if (StringUtils.equals(result.name(), "NEED_UNWRAP")) {
                 sslInNetBuffer.clear();
                 udpClient.read(sslInNetBuffer);
                 sslInNetBuffer.flip();
                 result = sslEngine.unwrap(sslInNetBuffer, sslInAppBuffer).getHandshakeStatus();
-            } else if (result.name().equals("NEED_UNWRAP_AGAIN")) {
+            } else if (StringUtils.equals(result.name(), "NEED_UNWRAP_AGAIN")) {
                 result = sslEngine.unwrap(sslInNetBuffer, sslInAppBuffer).getHandshakeStatus();
-            } else if (result.name().equals("NEED_WRAP")) {
+            } else if (StringUtils.equals(result.name(), "NEED_WRAP")) {
                 sslOutNetBuffer.clear();
                 SSLEngineResult wrap = sslEngine.wrap(sslOutAppBuffer, sslOutNetBuffer);
                 if (wrap.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
@@ -66,12 +62,12 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
                 result = wrap.getHandshakeStatus();
                 sslOutNetBuffer.flip();
                 udpClient.send(sslOutNetBuffer, address);
-            } else if (result.name().equals("NEED_TASK")) {
+            } else if (StringUtils.equals(result.name(), "NEED_TASK")) {
                 sslEngine.getDelegatedTask().run();
                 result = sslEngine.getHandshakeStatus();
             }
 
-            if (result.name().equals("FINISHED")) {
+            if (StringUtils.equals(result.name(), "FINISHED")) {
                 return;
             }
         }
@@ -111,7 +107,7 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
 
         // wait finish
         ThreadUtils.sleep(500);
-        assert rcvMessage.get(0).equals("Hello Server, this message form client.");
+        assert StringUtils.equals(rcvMessage.get(0), "Hello Server, this message form client.");
         neta.shutdown();
         udpClient.close();
     }

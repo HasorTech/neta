@@ -7,10 +7,11 @@
  */
 package net.hasor.neta.codec.ssl;
 import net.hasor.neta.channel.SoEventData;
+
 /**
  * Network event fired on the <em>RCV</em> pipeline when a TLS {@code close_notify}
  * alert is received from the remote peer — the "goodbye handshake", symmetric
- * counterpart of {@link SslHandshakeEvent}.
+ * counterpart of the {@link SslHandshakePhaseEnum#COMPLETE} phase of {@link SslHandshakeEvent}.
  * <p>
  * After this event fires the SSL layer has already transitioned to
  * {@link SslHandshakeStatus#Closed}: {@link SslContext#isReady()} returns
@@ -22,15 +23,16 @@ import net.hasor.neta.channel.SoEventData;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-06
  */
-public class SslCloseNotifyEvent implements SoEventData {
-    private final SslContext context;
-
-    public SslCloseNotifyEvent(SslContext context) {
-        this.context = context;
-    }
+public record SslCloseNotifyEvent(SslContext context) implements SoEventData {
 
     /** The {@link SslContext} whose session just received the {@code close_notify}. */
-    public SslContext getContext() {
+    @Override
+    public SslContext context() {
         return this.context;
+    }
+
+    @Override
+    public String toString() {
+        return "SslCloseNotifyEvent[context=" + this.context + "]";
     }
 }

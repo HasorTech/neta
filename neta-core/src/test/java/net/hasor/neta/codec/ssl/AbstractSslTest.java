@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.function.EConsumer;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
@@ -37,7 +38,7 @@ public class AbstractSslTest {
     }
 
     /**
-     * Creates a protocol stack whose String codec layer listens for {@link SslHandshakeEvent} and counts
+     * Creates a protocol stack whose String codec layer listens for the COMPLETE phase of {@link SslHandshakeEvent} and counts
      * down {@code handshakeLatch} as soon as TLS negotiation succeeds on that side.
      * <p>
      * {@link SslDuplex} already calls {@code fireEvent(SslEvent.class, …)} the moment the
@@ -68,7 +69,7 @@ public class AbstractSslTest {
 
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
-                    if (event.getEventType() == SslHandshakeEvent.class) {
+                    if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
                         handshakeLatch.countDown();
                     }
                     return false; // continue propagating
@@ -100,12 +101,13 @@ public class AbstractSslTest {
      */
     public static ProtoStatus doDecoder1(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<String> dst) {
         List<ByteBuf> bufArray = src.peekMessage(src.queueSize());
-        if (bufArray == null || bufArray.isEmpty()) {
+        if (CollectionUtils.isEmpty(bufArray)) {
             return ProtoStatus.Next;
         }
 
         List<ByteBuf> temp = new ArrayList<>();
         boolean hasLine = false;
+
         for (ByteBuf buf : bufArray) {
             temp.add(buf);
             if (buf.hasLine()) {
@@ -119,6 +121,7 @@ public class AbstractSslTest {
 
         ByteBuf tmpBuf = ByteBufUtils.DEFAULT_ALLOCATOR.buffer();
         int lastIndex = temp.size() - 1;
+
         for (int i = 0; i < temp.size(); i++) {
             ByteBuf buf = temp.get(i);
 
@@ -163,6 +166,7 @@ public class AbstractSslTest {
                 }
             }
         } while (message != null);
+
         return ProtoStatus.Next;
     }
 

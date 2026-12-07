@@ -17,8 +17,11 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.SoChannel;
+
 /**
  * Shared certificate and ALPN configuration base class for all SSL/TLS providers
  * (JDK SSLEngine-based TLS/DTLS and QUIC custom TLS).
@@ -38,25 +41,25 @@ import net.hasor.neta.channel.SoChannel;
  */
 public class SslCertConfig {
     // ── Certificate material ───────────────────────────────────────────
-    private SslAuthKeyType authType     = null;
-    private String         jksResource  = null;     // JKS File
-    private String         pemCertChain = null;     // X.509 certificate chain in PEM format.
-    private String         pemPrivate   = null;     // PKCS#8 private key in PEM format.
-    private String         keyPassword  = null;
+    private SslAuthKeyType         authType            = null;
+    private String                 jksResource         = null;     // JKS File
+    private String                 pemCertChain        = null;     // X.509 certificate chain in PEM format.
+    private String                 pemPrivate          = null;     // PKCS#8 private key in PEM format.
+    private String                 keyPassword         = null;
     //
     // ── Direct certificate material (for QUIC or programmatic use) ────
-    private X509Certificate[] certChainDirect  = null;
-    private PrivateKey        privateKeyDirect = null;
+    private X509Certificate[]      certChainDirect     = null;
+    private PrivateKey             privateKeyDirect    = null;
     //
     // ── Pre-built SSL objects ──────────────────────────────────────────
-    private SSLContext          sslContext          = null;
-    private KeyStore            keyStore            = null;
-    private KeyManagerFactory   keyManagerFactory   = null;
-    private TrustManager[]      trustManagers;
-    private TrustManagerFactory trustManagerFactory = null;
+    private SSLContext             sslContext          = null;
+    private KeyStore               keyStore            = null;
+    private KeyManagerFactory      keyManagerFactory   = null;
+    private TrustManager[]         trustManagers;
+    private TrustManagerFactory    trustManagerFactory = null;
     //    // ── SNI configuration ───────────────────────────────────────────
     /** SNI server_name to send (client-side) or expected (server-side virtual hosting). */
-    private String sniHostName = null;
+    private String                 sniHostName         = null;
     //    // ── ALPN configuration ─────────────────────────────────────────────
     /** Supported application-layer protocols for NPN/ALPN negotiation. */
     private String[]               appProtocol         = null;
@@ -171,7 +174,7 @@ public class SslCertConfig {
     /**
      * Returns the SNI server_name.
      * <p>Client-side: the host name to advertise in the TLS ClientHello SNI extension.
-     * <p>Server-side: can be used for virtual hosting or certificate selection.
+     * <p>Server-side: the expected literal host name, not a regular expression.
      * @return the configured SNI host name, or {@code null}
      */
     public String getSniHostName() {
@@ -182,6 +185,9 @@ public class SslCertConfig {
      * Sets the SNI server_name.
      * <p>Client-side: will be sent in the TLS ClientHello SNI extension.
      * If not set, the SSLEngine's peer host will be used as fallback.
+     * <p>Server-side: a configured name is matched literally and case-insensitively
+     * against the client's SNI host name.
+     * Unicode names are normalized and converted to ASCII/Punycode by Cobble.
      * @param sniHostName the SNI host name to use
      */
     public void setSniHostName(String sniHostName) {
@@ -227,14 +233,16 @@ public class SslCertConfig {
         if (this.defaultAppProtocol == null) {
             return null;
         }
-        if (this.appProtocol == null || this.appProtocol.length == 0) {
+        if (ArrayUtils.isEmpty(this.appProtocol)) {
             return this.defaultAppProtocol;
         }
+
         for (String p : this.appProtocol) {
-            if (this.defaultAppProtocol.equals(p)) {
+            if (StringUtils.equals(this.defaultAppProtocol, p)) {
                 return this.defaultAppProtocol;
             }
         }
+
         return null;
     }
 
@@ -264,7 +272,7 @@ public class SslCertConfig {
 
         // Build local protocol set for fast lookup
         Set<String> localSet;
-        if (this.appProtocol != null && this.appProtocol.length > 0) {
+        if (ArrayUtils.isNotEmpty(this.appProtocol)) {
             localSet = new LinkedHashSet<>(Arrays.asList(this.appProtocol));
         } else {
             // No local list configured — accept whatever peer offers

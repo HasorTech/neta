@@ -15,6 +15,7 @@ import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Re-chunks {@link ByteBuf} messages into frames whose size stays within a configured range.
  * <p>
@@ -67,12 +68,14 @@ public class LimitFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         if (src.hasMore() && !dst.hasSlot()) {
             return ProtoStatus.Stop;
         }
+
         if (src.hasMore()) {
             boolean hasSlot = true;
             List<ByteBuf> peekAll = src.peekMessage(src.queueSize());
             ByteBuf dstBuf = null;
 
             int offerDataSize = 0;
+
             for (ByteBuf buf : peekAll) {
                 while (buf.readableBytes() > 0 && hasSlot) {
                     if (dstBuf == null) {
@@ -138,7 +141,7 @@ public class LimitFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         return ProtoStatus.Next;
     }
 
-    int copy(ByteBuf src, ByteBuf dst, int maxLength) {
+    private int copy(ByteBuf src, ByteBuf dst, int maxLength) {
         int wlen = Math.min(src.readableBytes(), maxLength - dst.writerIndex());
         return src.readBuffer(dst, wlen);
     }

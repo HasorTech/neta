@@ -8,12 +8,11 @@
 package net.hasor.neta.codec.ssl;
 import java.io.IOException;
 import java.util.Objects;
-import javax.net.ssl.SSLHandshakeException;
-import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * TLS record-layer duplexer for byte-oriented Neta pipelines.
  * <p>This handler is intended to sit close to the transport edge and convert between raw TLS
@@ -36,11 +35,13 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  *       buffer to force the first SND pass and start the handshake immediately.</li>
  *   <li><b>Server bootstrap:</b> on the server side the handshake starts when the first inbound TLS
  *       bytes reach the duplexer.</li>
- *   <li><b>Events:</b> successful handshake completion fires {@link SslHandshakeEvent}; receiving a
- *       peer {@code close_notify} later fires {@link SslCloseNotifyEvent}. Handshake failure does not
- *       emit a dedicated success/failure event here; the channel is closed instead.</li>
+ *   <li><b>Events:</b> {@link SslHandshakeEvent} reports initial/restarted handshakes with
+ *       {@link SslHandshakePhaseEnum#START} and successful completion with
+ *       {@link SslHandshakePhaseEnum#COMPLETE}; receiving a
+ *       peer {@code close_notify} later fires {@link SslCloseNotifyEvent}. Handshake failure
+ *       travels through the matching error pipeline before the channel is closed.</li>
  *   <li><b>Graceful close:</b> when the channel-layer {@link SoCloseEvent} travels through the SND
- *       path, this duplexer asks the current {@link SslContext} to emit TLS {@code close_notify}.</li>
+ *       path, this duplexer asks the channel's {@link SslHandle} to emit TLS {@code close_notify}.</li>
  * </ul>
  * <p><b>Pipeline placement:</b>
  * <pre>
@@ -53,8 +54,7 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @see SslCertConfig
  */
 public class SslDuplex implements ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf> {
-    private static final Logger logger = Logger.getLogger(SslDuplex.class);
-    private final SslConfig     config;
+    private final SslConfig config;
 
     /** Creates an SSL duplexer with the given SSL configuration. */
     public SslDuplex(SslConfig config) {
@@ -82,11 +82,16 @@ public class SslDuplex implements ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf
 
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-        // when safe-close to send close_notify alert
-        if (!isRcv && event.getData() instanceof SoCloseEvent) {
+        if (isRcv && event.getData() instanceof SoInputCloseEvent) {
+            ((SslContextBasic) context.context(SslContext.class)).getHandle().endInput((SoInputCloseEvent) event.getData());
+            return false;
+        }
+
+        // Generate close_notify before transport output is shut down.
+        if (!isRcv && event.getData() != null && event.getData().getClass() == SoCloseEvent.class) {
             SslContextBasic ref = (SslContextBasic) context.context(SslContext.class);
             if (ref != null) {
-                ref.signalCloseNotify();
+                ref.getHandle().signalCloseNotify();
             }
         }
         return true;
@@ -94,18 +99,8 @@ public class SslDuplex implements ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
-        try {
-            if (isRcv) {
-                return ((SslContextBasic) context.context(SslContext.class)).handRcv(rcvUp, rcvDown, sndUp, sndDown);
-            } else {
-                return ((SslContextBasic) context.context(SslContext.class)).handSnd(rcvUp, rcvDown, sndUp, sndDown);
-            }
-        } catch (SSLHandshakeException e) {
-            long channelId = context.getChannel().getChannelId();
-            logger.warn("ssl(" + channelId + ") handshake failed: " + e.getMessage());
-            context.getChannel().close();
-            return ProtoStatus.Stop;
-        }
+        SslContextBasic ssl = (SslContextBasic) context.context(SslContext.class);
+        return ssl.getHandle().processMessage(isRcv, rcvUp, rcvDown, sndUp, sndDown);
     }
 
     @Override
@@ -115,6 +110,9 @@ public class SslDuplex implements ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf
 
     @Override
     public void onClose(ProtoContext context) {
-
+        SslContextBasic ssl = (SslContextBasic) context.context(SslContext.class);
+        if (ssl != null) {
+            ssl.getHandle().dispose();
+        }
     }
 }

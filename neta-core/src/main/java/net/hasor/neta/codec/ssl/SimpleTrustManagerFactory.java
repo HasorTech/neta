@@ -23,6 +23,7 @@ import javax.net.ssl.ManagerFactoryParameters;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.TrustManagerFactorySpi;
+
 /**
  * A skeletal {@link javax.net.ssl.TrustManagerFactory} that simplifies the
  * creation of custom {@link javax.net.ssl.TrustManager} implementations.
@@ -51,7 +52,6 @@ import javax.net.ssl.TrustManagerFactorySpi;
  * @see javax.net.ssl.TrustManagerFactory
  */
 public abstract class SimpleTrustManagerFactory extends TrustManagerFactory {
-
     private static final Provider PROVIDER = new Provider("", 0.0, "") {
     };
 
@@ -90,10 +90,10 @@ public abstract class SimpleTrustManagerFactory extends TrustManagerFactory {
     protected abstract TrustManager[] engineGetTrustManagers();
 
     static final class SimpleTrustManagerFactorySpi extends TrustManagerFactorySpi {
-        private SimpleTrustManagerFactory parent;
-        private volatile TrustManager[]   trustManagers;
+        private          SimpleTrustManagerFactory parent;
+        private volatile TrustManager[]            trustManagers;
 
-        void init(SimpleTrustManagerFactory parent) {
+        private void init(SimpleTrustManagerFactory parent) {
             this.parent = parent;
         }
 

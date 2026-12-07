@@ -5,14 +5,10 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-package net.hasor.neta.codec;
-
+package net.hasor.neta.codec.frame;
 import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.Queue;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHelper;
@@ -21,17 +17,43 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
+import net.hasor.neta.codec.FixedLengthFrameHandler;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
 public class FixedLengthFrameHandlerTest {
+    private final NetManager     neta    = new NetManager();
+    private final Queue<ByteBuf> rcvData = new ArrayDeque<>();
+    private       VrtTransfer    transfer;
+
+    @AfterEach
+    public void closeTransport() throws java.io.IOException {
+        try {
+            neta.shutdown();
+        } finally {
+            try {
+                if (transfer != null) {
+                    transfer.close();
+                }
+            } finally {
+                ByteBuf buffer;
+                while ((buffer = rcvData.poll()) != null) {
+                    buffer.free();
+                }
+            }
+        }
+    }
+
     private static byte[] pollBytes(Queue<ByteBuf> rcvData) {
         ByteBuf buf = rcvData.poll();
         if (buf == null) {
             return null;
         }
+
         try {
             return buf.asByteArray();
         } finally {
@@ -44,6 +66,7 @@ public class FixedLengthFrameHandlerTest {
         if (buf == null) {
             throw new AssertionError("expected frame but queue is empty");
         }
+
         try {
             return buf.getByte(0);
         } finally {
@@ -53,7 +76,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asEncoder_1() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
@@ -63,9 +85,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -77,7 +98,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asEncoder_2() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
@@ -87,9 +107,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -102,7 +121,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asEncoder_3() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
@@ -112,9 +130,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -128,7 +145,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asEncoder_4() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
@@ -138,9 +154,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -156,7 +171,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_1() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(10);
             ctx.addLastDecoder("", handler);
@@ -166,9 +180,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         // send data
@@ -180,7 +193,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_2() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(10);
             ctx.addLastDecoder("", handler);
@@ -190,9 +202,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
@@ -204,7 +215,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_3() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(10);
             ctx.addLastDecoder("", handler);
@@ -214,9 +224,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -230,7 +239,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_4() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(10);
             ctx.addLastDecoder("", handler);
@@ -240,9 +248,8 @@ public class FixedLengthFrameHandlerTest {
         }, VrtSoConfig.asClient());
 
         // transfer channel
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
@@ -262,7 +269,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_exactLength() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(5);
             ctx.addLastDecoder("", handler);
@@ -271,9 +277,8 @@ public class FixedLengthFrameHandlerTest {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         // exactly fixedLength -> 1 frame
@@ -288,7 +293,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_lessThanLength() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(10);
             ctx.addLastDecoder("", handler);
@@ -297,9 +301,8 @@ public class FixedLengthFrameHandlerTest {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         // less than fixedLength -> no frame
@@ -313,7 +316,6 @@ public class FixedLengthFrameHandlerTest {
 
     @Test
     public void asDecoder_singleByte() throws Throwable {
-        NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             FixedLengthFrameHandler handler = new FixedLengthFrameHandler(1);
             ctx.addLastDecoder("", handler);
@@ -322,9 +324,8 @@ public class FixedLengthFrameHandlerTest {
             ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
-        VrtTransfer transfer = new VrtTransfer(neta);
+        transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
         server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
 
         client.sendData(ByteBuf.wrap(new byte[] { 10, 20, 30 }));

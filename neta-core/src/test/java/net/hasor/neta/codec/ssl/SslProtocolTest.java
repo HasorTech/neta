@@ -6,20 +6,19 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl;
-
 import java.util.ArrayDeque;
 import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-
-import org.junit.Test;
-
+import net.hasor.cobble.ObjectUtils;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtListen;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -70,22 +69,28 @@ public class SslProtocolTest extends AbstractSslTest {
             server.sendData("Hello Client, this message form server.\n");
 
             assert dataReceived.await(5, TimeUnit.SECONDS) : "Data was not received in time";
-            assert clientRcvData.poll().equals("Hello Client, this message form server.");
-            assert serverRcvData.poll().equals("Hello Server, this message form client.");
+            assert ObjectUtils.equals(clientRcvData.poll(), "Hello Client, this message form server.");
+            assert ObjectUtils.equals(serverRcvData.poll(), "Hello Server, this message form client.");
         });
     }
 
     @Test
+    @Tag("test-fixture")
+    @Tag("legacy-tls")
     public void ssl_v3() throws Throwable {
         runProtocolTest(SslProtocol.SSL_v3);
     }
 
     @Test
+    @Tag("test-fixture")
+    @Tag("legacy-tls")
     public void tls_v1() throws Throwable {
         runProtocolTest(SslProtocol.TLS_v1);
     }
 
     @Test
+    @Tag("test-fixture")
+    @Tag("legacy-tls")
     public void tls_v1_1() throws Throwable {
         runProtocolTest(SslProtocol.TLS_v1_1);
     }

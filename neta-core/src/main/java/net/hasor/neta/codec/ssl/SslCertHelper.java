@@ -17,8 +17,10 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Static helper for loading certificates, building KeyManagerFactory and
  * TrustManagerFactory from {@link SslCertConfig}.
@@ -38,7 +40,7 @@ public final class SslCertHelper {
     /**
      * Creates or retrieves a {@link KeyStore} from the given config.
      * If the config already has a KeyStore set, returns it directly.
-     * Otherwise creates a new empty KeyStore using the JVM default type.
+     * Otherwise creates a KeyStore instance using the JVM default type; certificate loading initializes it.
      */
     public static KeyStore createKeyStore(SslCertConfig config) throws GeneralSecurityException {
         KeyStore ks = config.getKeyStore();
@@ -68,7 +70,7 @@ public final class SslCertHelper {
             String jksResource = Objects.requireNonNull(config.getJksResource());
             logger.debug("SslCertHelper: loadKeyStore by JKS, " + jksResource);
             try (InputStream in = ResourcesUtils.getResourceAsStream(jksResource)) {
-                SslUtils.loadKeyStore(keyStore, in, passwordChars);
+                JsseUtils.loadKeyStore(keyStore, in, passwordChars);
             }
         } else if (config.getAuthType() == SslAuthKeyType.PEM) {
             String pemPrivate = Objects.requireNonNull(config.getPemPrivate(), "key required for servers");
@@ -83,17 +85,17 @@ public final class SslCertHelper {
             try (InputStream in = ResourcesUtils.getResourceAsStream(pemPrivate)) {
                 privateKey = SslUtils.toPrivateKey(in, password);
             }
-            SslUtils.loadKeyStore(keyStore, certChain, privateKey, passwordChars);
+            JsseUtils.loadKeyStore(keyStore, certChain, privateKey, passwordChars);
         } else if (config.getCertChainDirect() != null && config.getPrivateKeyDirect() != null) {
             // Direct mode — cert chain and private key provided programmatically
             logger.debug("SslCertHelper: loadKeyStore by direct cert/key");
-            SslUtils.loadKeyStore(keyStore, config.getCertChainDirect(), config.getPrivateKeyDirect(), passwordChars);
+            JsseUtils.loadKeyStore(keyStore, config.getCertChainDirect(), config.getPrivateKeyDirect(), passwordChars);
         } else {
             logger.debug("SslCertHelper: loadKeyStore ignore (no auth type or direct certs).");
         }
 
         KeyManagerFactory kmf = config.getKeyManagerFactory();
-        return SslUtils.buildKeyManagerFactory(keyStore, passwordChars, kmf);
+        return JsseUtils.buildKeyManagerFactory(keyStore, passwordChars, kmf);
     }
 
     /**
@@ -103,16 +105,10 @@ public final class SslCertHelper {
         TrustManagerFactory tmf = config.getTrustManagerFactory();
         TrustManager[] tm = config.getTrustManagers();
 
-        if (tmf == null) {
-            if (tm != null && tm.length > 0) {
-                tmf = new SslTmfWrapper(tm);
-            } else {
-                tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            }
+        if (tmf == null && ArrayUtils.isNotEmpty(tm)) {
+            tmf = JsseUtils.wrapTrustManagers(tm);
         }
-        SslUtils.buildTrustManagerFactory(keyStore, tmf);
-        tmf.init(keyStore);
-        return tmf;
+        return JsseUtils.buildTrustManagerFactory(keyStore, tmf);
     }
 
     /**

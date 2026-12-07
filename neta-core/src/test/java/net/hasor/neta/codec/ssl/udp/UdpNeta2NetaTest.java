@@ -6,15 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl.udp;
-
-import static net.hasor.neta.codec.AbstractSoTest.*;
-
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-
-import org.junit.Test;
-
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetListen;
@@ -23,6 +18,8 @@ import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import net.hasor.neta.codec.ssl.*;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.codec.AbstractSoTest.*;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -54,6 +51,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         // wait shake hands
         SslContext clientSslCtx = SslUtils.getSslContextFromRoot(clientSide);
         SslContext serverSslCtx = SslUtils.getSslContextFromRoot(serverSide);
+
         while (!clientSslCtx.isReady() || !serverSslCtx.isReady()) {
             ThreadUtils.sleep(100);
         }
@@ -89,6 +87,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         // wait shake hands
         SslContext clientSslCtx = SslUtils.getSslContextFromRoot(clientSide);
         SslContext serverSslCtx = SslUtils.getSslContextFromRoot(serverSide);
+
         while (!clientSslCtx.isReady() || !serverSslCtx.isReady()) {
             ThreadUtils.sleep(100);
         }
@@ -100,7 +99,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         while (serverRcvData.isEmpty()) {
             ThreadUtils.sleep(100);
         }
-        assert serverRcvData.get(0).equals("Hello Server, this message 1 form client.");
+        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message 1 form client.");
 
         // server say hello
         System.out.println("server say hello");
@@ -108,7 +107,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         while (clientRcvData.isEmpty()) {
             ThreadUtils.sleep(100);
         }
-        assert clientRcvData.get(0).equals("Hello Client, this message 1 form server.");
+        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message 1 form server.");
 
         clientRcvData.clear();
         serverRcvData.clear();
@@ -120,7 +119,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         while (serverRcvData.isEmpty()) {
             ThreadUtils.sleep(100);
         }
-        assert serverRcvData.get(0).equals("Hello Server, this message 2 form client.");
+        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message 2 form client.");
 
         // server say hello
         System.out.println("server say hello");
@@ -128,7 +127,7 @@ public class UdpNeta2NetaTest extends AbstractSslTest {
         while (clientRcvData.isEmpty()) {
             ThreadUtils.sleep(100);
         }
-        assert clientRcvData.get(0).equals("Hello Client, this message 2 form server.");
+        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message 2 form server.");
 
         // finish
         neta.shutdown();
