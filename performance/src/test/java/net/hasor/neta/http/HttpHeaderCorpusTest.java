@@ -13,6 +13,7 @@ import java.util.Map;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCountUtil;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
@@ -21,8 +22,8 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.leak.LeakMetricSnapshot;
-import org.junit.Test;
-import static org.junit.Assert.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpHeaderCorpusTest {
     @Test
@@ -32,6 +33,7 @@ public class HttpHeaderCorpusTest {
             NetManager neta = new NetManager();
             EmbeddedChannel netty = new EmbeddedChannel(corpus.response ? new io.netty.handler.codec.http.HttpResponseDecoder() : new io.netty.handler.codec.http.HttpRequestDecoder());
             LeakMetricSnapshot before = LeakMetricSnapshot.capture(ByteBufAllocator.DEFAULT.metric());
+
             try {
                 VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(175), ctx -> {
                     ctx.addLastDecoder("decoder", corpus.response ? new HttpResponseDecoder() : new HttpRequestDecoder());
@@ -44,14 +46,15 @@ public class HttpHeaderCorpusTest {
                         StringBuilder netaBody = new StringBuilder();
                         StringBuilder nettyBody = new StringBuilder();
                         int netaLast = 0, nettyLast = 0;
+
                         for (byte[] packet : message.packets) {
                             Object[] out = channel.receiveDataAndReturning(ByteBuf.wrap(packet));
                             try {
                                 for (Object item : out) {
-                                    assertTrue(item instanceof HttpObject);
+                                    assertInstanceOf(HttpObject.class, item);
                                     if (item instanceof HttpHeaders headers) {
                                         for (String name : headers.headerNames()) {
-                                            assertNull(netaHeaders.put(name.toLowerCase(Locale.ROOT), headers.getString(name)));
+                                            assertNull(netaHeaders.put(StringUtils.lowerCase(name, Locale.ROOT), headers.getString(name)));
                                         }
                                     }
                                     if (item instanceof HttpContent content) {
@@ -78,7 +81,7 @@ public class HttpHeaderCorpusTest {
                                     assertTrue(((io.netty.handler.codec.http.HttpObject) item).decoderResult().isSuccess());
                                     if (item instanceof io.netty.handler.codec.http.HttpMessage head) {
                                         for (Map.Entry<String, String> field : head.headers()) {
-                                            assertNull(nettyHeaders.put(field.getKey().toLowerCase(Locale.ROOT), field.getValue()));
+                                            assertNull(nettyHeaders.put(StringUtils.lowerCase(field.getKey(), Locale.ROOT), field.getValue()));
                                         }
                                     }
                                     if (item instanceof io.netty.handler.codec.http.HttpContent content) {
@@ -92,13 +95,14 @@ public class HttpHeaderCorpusTest {
                                 }
                             }
                         }
-                        assertEquals(profile, 12, message.headers.size());
-                        assertEquals(profile, message.headers, netaHeaders);
-                        assertEquals(profile, message.headers, nettyHeaders);
-                        assertEquals(profile, message.body, netaBody.toString());
-                        assertEquals(profile, message.body, nettyBody.toString());
-                        assertEquals(profile, 1, netaLast);
-                        assertEquals(profile, 1, nettyLast);
+
+                        assertEquals(12, message.headers.size(), profile);
+                        assertEquals(message.headers, netaHeaders, profile);
+                        assertEquals(message.headers, nettyHeaders, profile);
+                        assertEquals(message.body, netaBody.toString(), profile);
+                        assertEquals(message.body, nettyBody.toString(), profile);
+                        assertEquals(1, netaLast, profile);
+                        assertEquals(1, nettyLast, profile);
                     }
                 }
             } finally {

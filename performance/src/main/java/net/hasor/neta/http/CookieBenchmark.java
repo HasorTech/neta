@@ -51,8 +51,6 @@ public class CookieBenchmark {
         new Runner(opt).run();
     }
 
-    // ========================= Request Cookie Decode =========================
-
     @Setup(Level.Trial)
     public void setup() {
         // Neta cookies
@@ -77,6 +75,7 @@ public class CookieBenchmark {
         nettyFullCookie.setHttpOnly(true);
     }
 
+    // Request Cookie Decode
     @Benchmark
     public List<Cookie> neta_decodeSimpleCookies() {
         return CookieDecoder.decode(SIMPLE_COOKIE_HEADER);
@@ -92,43 +91,38 @@ public class CookieBenchmark {
         return CookieDecoder.decode(COMPLEX_COOKIE_HEADER);
     }
 
-    // ========================= Request Cookie Encode =========================
-
     @Benchmark
     public java.util.Set<io.netty.handler.codec.http.cookie.Cookie> netty_decodeComplexCookies() {
         return io.netty.handler.codec.http.cookie.ServerCookieDecoder.STRICT.decode(COMPLEX_COOKIE_HEADER);
     }
 
+    // Request Cookie Encode
     @Benchmark
     public String neta_encodeSimpleCookies() {
         return CookieEncoder.encode(netaSimpleCookies);
     }
-
-    // ========================= Set-Cookie Decode (Server) =========================
 
     @Benchmark
     public String netty_encodeSimpleCookies() {
         return io.netty.handler.codec.http.cookie.ClientCookieEncoder.STRICT.encode(nettySimpleCookies);
     }
 
+    // Decode the response Set-Cookie field.
     @Benchmark
     public DefaultCookie neta_decodeSetCookie() {
         return ServerCookieDecoder.decode(SET_COOKIE_HEADER);
     }
-
-    // ========================= Set-Cookie Encode (Server) =========================
 
     @Benchmark
     public io.netty.handler.codec.http.cookie.Cookie netty_decodeSetCookie() {
         return io.netty.handler.codec.http.cookie.ClientCookieDecoder.STRICT.decode(SET_COOKIE_HEADER);
     }
 
+    // Encode the response Set-Cookie field.
     @Benchmark
     public String neta_encodeSetCookie() {
         return ServerCookieEncoder.encode(netaFullCookie);
     }
-
-    // ========================= Main =========================
 
     @Benchmark
     public String netty_encodeSetCookie() {

@@ -35,6 +35,7 @@ import org.openjdk.jmh.runner.options.OptionsBuilder;
 public class HttpCodecBenchmark {
     private static final byte[]             POST_BODY_BYTES             = "{\"name\":\"John Doe\",\"email\":\"john@example.com\",\"age\":30}".getBytes(StandardCharsets.UTF_8);
     private static final byte[]             RESPONSE_BODY_BYTES         = "Hello, World!".getBytes(StandardCharsets.UTF_8);
+    private static final byte[]             HTTP10_REQUEST_BYTES        = ("GET /index.html HTTP/1.0\r\n" + "Host: www.example.com\r\nAccept: text/html\r\nConnection: keep-alive\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
     private static final byte[]             SIMPLE_REQUEST_BYTES;
     private static final String[]           SIMPLE_REQUEST_HEADER_NAMES = { "Host", "Accept", "Accept-Language", "Connection" };
     private static final byte[]             POST_REQUEST_BYTES;
@@ -185,6 +186,32 @@ public class HttpCodecBenchmark {
     }
 
     @Benchmark
+    public int neta_encodeHttp10Response() throws Throwable {
+        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_0, HttpStatus.OK, trackedBody(RESPONSE_BODY_BYTES));
+        response.addHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(RESPONSE_BODY_BYTES.length));
+        response.addHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE);
+        return encodeResponse(this.responseEncoderPipe, response);
+    }
+
+    @Benchmark
+    public int netty_encodeHttp10Response() {
+        io.netty.handler.codec.http.DefaultFullHttpResponse response = new io.netty.handler.codec.http.DefaultFullHttpResponse(io.netty.handler.codec.http.HttpVersion.HTTP_1_0, io.netty.handler.codec.http.HttpResponseStatus.OK, io.netty.buffer.Unpooled.wrappedBuffer(RESPONSE_BODY_BYTES));
+        response.headers().setInt("Content-Length", RESPONSE_BODY_BYTES.length);
+        response.headers().set("Connection", "keep-alive");
+        return encodeNettyResponse(response);
+    }
+
+    @Benchmark
+    public int neta_decodeHttp10Request() throws Throwable {
+        return decodeRequest(this.requestDecoderPipe, HTTP10_REQUEST_BYTES);
+    }
+
+    @Benchmark
+    public int netty_decodeHttp10Request() {
+        return decodeNettyRequest(HTTP10_REQUEST_BYTES);
+    }
+
+    @Benchmark
     public int neta_decodeSimpleRequest() throws Throwable {
         return decodeRequest(this.requestDecoderPipe, SIMPLE_REQUEST_BYTES);
     }
@@ -196,12 +223,12 @@ public class HttpCodecBenchmark {
 
     @Benchmark
     public int neta_decodeSimpleRequestReadHeaders() throws Throwable {
-        Object[] out = this.requestDecoderPipe.channel().receiveDataAndReturning(ByteBuf.wrap(SIMPLE_REQUEST_BYTES));
+        Object[] out = this.requestDecoderPipe.getChannel().receiveDataAndReturning(ByteBuf.wrap(SIMPLE_REQUEST_BYTES));
         int observed = 0;
+
         try {
             for (Object item : out) {
-                if (item instanceof HttpHeaders) {
-                    HttpHeaders headers = (HttpHeaders) item;
+                if (item instanceof HttpHeaders headers) {
                     for (String name : SIMPLE_REQUEST_HEADER_NAMES) {
                         observed += headers.getString(name).hashCode();
                     }
@@ -236,6 +263,7 @@ public class HttpCodecBenchmark {
                 releaseNettyObject(item);
             }
         }
+
         return observed;
     }
 
@@ -273,9 +301,11 @@ public class HttpCodecBenchmark {
     public int neta_decodeHeaderCorpus(HeaderInputs inputs) throws Throwable {
         int observed = 0;
         VirtualPipe pipe = inputs.corpus.response ? this.responseDecoderPipe : this.requestDecoderPipe;
+
         for (byte[] packet : inputs.next().packets) {
             observed += decodeRequest(pipe, packet);
         }
+
         return observed;
     }
 
@@ -283,10 +313,12 @@ public class HttpCodecBenchmark {
     public int netty_decodeHeaderCorpus(HeaderInputs inputs) {
         int observed = 0;
         EmbeddedChannel channel = inputs.corpus.response ? this.nettyResponseDecoder : this.nettyRequestDecoder;
+
         for (byte[] packet : inputs.next().packets) {
             channel.writeInbound(io.netty.buffer.Unpooled.wrappedBuffer(packet));
             observed += releaseNettyInbound(channel);
         }
+
         return observed;
     }
 
@@ -311,19 +343,19 @@ public class HttpCodecBenchmark {
     }
 
     private static int encodeRequest(VirtualPipe pipe, DefaultFullHttpRequest request) throws Throwable {
-        return releaseReturned(pipe.channel().sendDataAndReturning(request));
+        return releaseReturned(pipe.getChannel().sendDataAndReturning(request));
     }
 
     private static int encodeResponse(VirtualPipe pipe, DefaultFullHttpResponse response) throws Throwable {
-        return releaseReturned(pipe.channel().sendDataAndReturning(response));
+        return releaseReturned(pipe.getChannel().sendDataAndReturning(response));
     }
 
     private static int decodeRequest(VirtualPipe pipe, byte[] data) throws Throwable {
-        return releaseReturned(pipe.channel().receiveDataAndReturning(ByteBuf.wrap(data)));
+        return releaseReturned(pipe.getChannel().receiveDataAndReturning(ByteBuf.wrap(data)));
     }
 
     private static int decodeResponse(VirtualPipe pipe, byte[] data) throws Throwable {
-        return releaseReturned(pipe.channel().receiveDataAndReturning(ByteBuf.wrap(data)));
+        return releaseReturned(pipe.getChannel().receiveDataAndReturning(ByteBuf.wrap(data)));
     }
 
     private int encodeNettyRequest(io.netty.handler.codec.http.DefaultFullHttpRequest request) {
@@ -364,8 +396,7 @@ public class HttpCodecBenchmark {
     }
 
     private static int measureAndRelease(Object item) {
-        if (item instanceof ByteBuf) {
-            ByteBuf buffer = (ByteBuf) item;
+        if (item instanceof ByteBuf buffer) {
             int readable = buffer.readableBytes();
             if (!buffer.isFree()) {
                 buffer.release();
@@ -383,6 +414,7 @@ public class HttpCodecBenchmark {
             ((HttpObject) item).release();
             return observed;
         }
+
         return 1;
     }
 
@@ -395,6 +427,7 @@ public class HttpCodecBenchmark {
             }
             releaseNettyObject(msg);
         }
+
         return totalBytes;
     }
 
@@ -408,6 +441,7 @@ public class HttpCodecBenchmark {
             }
             releaseNettyObject(msg);
         }
+
         return observed;
     }
 
@@ -434,8 +468,24 @@ public class HttpCodecBenchmark {
             this.channel = channel;
         }
 
-        private VrtChannel channel() {
+        public VrtChannel getChannel() {
             return this.channel;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof VirtualPipe other
+                && java.util.Objects.equals(this.channel, other.channel);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hashCode(this.channel);
+        }
+
+        @Override
+        public String toString() {
+            return "VirtualPipe[channel=" + this.channel + "]";
         }
     }
 }

@@ -23,3 +23,11 @@ tasks.named('shadowJar') {
     exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
     manifest { attributes 'Main-Class': 'org.openjdk.jmh.Main' }
 }
+
+tasks.register('jmh', JavaExec) {
+    group = 'verification'
+    description = 'Runs the Neta JMH benchmarks.'
+    classpath(tasks.named('shadowJar').flatMap { it.archiveFile })
+    mainClass = 'org.openjdk.jmh.Main'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}

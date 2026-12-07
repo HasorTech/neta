@@ -46,11 +46,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         new Runner(opt).run();
     }
 
-    // ========================================================================
-    // 1. Pooled Direct Allocation - 4 threads
-    //    (Existing multi-thread benchmark only tests pooled HEAP)
-    // ========================================================================
-
     @Setup(Level.Trial)
     public void setup() {
         payload = new byte[SMALL];
@@ -58,6 +53,8 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         readDst = new byte[SMALL];
     }
 
+    // Pooled Direct Allocation - 4 threads
+    // (Existing multi-thread benchmark only tests pooled HEAP)
     @Benchmark
     @Threads(4)
     public int pooledDirectAlloc_4t_neta() {
@@ -66,10 +63,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 1b. Pooled Direct Allocation - 16 threads
-    // ========================================================================
 
     @Benchmark
     @Threads(4)
@@ -80,6 +73,7 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return cap;
     }
 
+    // Pooled Direct Allocation - 16 threads
     @Benchmark
     @Threads(16)
     public int pooledDirectAlloc_16t_neta() {
@@ -88,12 +82,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 2. Complex Protocol Frame - 8 threads
-    //    Each thread encodes + decodes a 268-byte binary RPC frame.
-    //    Tests pooled buffer throughput under realistic workload contention.
-    // ========================================================================
 
     @Benchmark
     @Threads(16)
@@ -104,6 +92,9 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return cap;
     }
 
+    // Complex Protocol Frame - 8 threads
+    // Each thread encodes + decodes a 268-byte binary RPC frame.
+    // Tests pooled buffer throughput under realistic workload contention.
     @Benchmark
     @Threads(8)
     public long protocolFrame_8t_neta() {
@@ -127,10 +118,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
-    // ========================================================================
-    // 2b. Complex Protocol Frame - 16 threads (high contention)
-    // ========================================================================
-
     @Benchmark
     @Threads(8)
     public long protocolFrame_8t_netty() {
@@ -152,6 +139,7 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
+    // Complex Protocol Frame - 16 threads (high contention)
     @Benchmark
     @Threads(16)
     public long protocolFrame_16t_neta() {
@@ -174,11 +162,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
-    // ========================================================================
-    // 3. Buffer Auto-Growth - 8 threads
-    //    Start with 64-byte buffer, write 1024 bytes to force expansion.
-    // ========================================================================
-
     @Benchmark
     @Threads(16)
     public long protocolFrame_16t_netty() {
@@ -200,6 +183,8 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
+    // Buffer Auto-Growth - 8 threads
+    // Start with 64-byte buffer, write 1024 bytes to force expansion.
     @Benchmark
     @Threads(8)
     public int autoGrowth_8t_neta() {
@@ -211,11 +196,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         buf.free();
         return w;
     }
-
-    // ========================================================================
-    // 4. Ring Buffer Write+Read - 8 threads (Neta unique feature)
-    //    Compare ring buffer with Netty unpooled heap for fairness.
-    // ========================================================================
 
     @Benchmark
     @Threads(8)
@@ -229,6 +209,8 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return w;
     }
 
+    // Ring Buffer Write+Read - 8 threads (Neta unique feature)
+    // Compare ring buffer with Netty unpooled heap for fairness.
     @Benchmark
     @Threads(8)
     public long ringBuffer_8t_neta() {
@@ -243,10 +225,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 5. Byte-by-byte Write - 8 threads (worst-case per-byte overhead)
-    // ========================================================================
-
     @Benchmark
     @Threads(8)
     public long ringBuffer_8t_netty() {
@@ -260,6 +238,7 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         return sum;
     }
 
+    // Byte-by-byte Write - 8 threads (worst-case per-byte overhead)
     @Benchmark
     @Threads(8)
     public int byteByByteWrite_8t_neta() {
@@ -271,10 +250,6 @@ public class ByteBufAdvancedMultiThreadBenchmark {
         buf.free();
         return w;
     }
-
-    // ========================================================================
-    // Runner
-    // ========================================================================
 
     @Benchmark
     @Threads(8)

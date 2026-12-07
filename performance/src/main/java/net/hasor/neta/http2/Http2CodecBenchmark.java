@@ -5,528 +5,305 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-//package net.hasor.neta.http2;
-//
-//import java.nio.charset.StandardCharsets;
-//import java.util.concurrent.TimeUnit;
-//
-//import org.openjdk.jmh.annotations.*;
-//import org.openjdk.jmh.runner.Runner;
-//import org.openjdk.jmh.runner.RunnerException;
-//import org.openjdk.jmh.runner.options.Options;
-//import org.openjdk.jmh.runner.options.OptionsBuilder;
-//
-//import io.netty.buffer.Unpooled;
-//import io.netty.handler.codec.http2.*;
-//import net.hasor.neta.bytebuf.ByteBuf;
-//import net.hasor.neta.channel.data.ProtoQueue;
-//import net.hasor.neta.codec.http.*;
-//import net.hasor.neta.codec.http.h2.HpackEncoder;
-//import net.hasor.neta.codec.http.h2.Http2FrameDecoder;
-//import net.hasor.neta.codec.http.h2.Http2FrameEncoder;
-//import net.hasor.neta.http.StubProtoContext;
-//
-///**
-// * JMH Benchmark: HTTP/2 HPACK Header Compression and Frame Encode/Decode.
-// * Compares Neta codec performance against Netty.
-// */
-//@Fork(1)
-//@State(Scope.Thread)
-//@OutputTimeUnit(TimeUnit.MICROSECONDS)
-//@BenchmarkMode(Mode.Throughput)
-//@Warmup(iterations = 3, time = 2)
-//@Measurement(iterations = 5, time = 3)
-//public class Http2CodecBenchmark {
-//
-//    // ========================= HPACK Encode Benchmarks =========================
-//
-//    @Benchmark
-//    public io.netty.buffer.ByteBuf neta_hpackEncodeSimpleHeaders_netty() throws Exception {
-//        Http2HeadersEncoder encoder = new DefaultHttp2HeadersEncoder();
-//        Http2Headers headers = new DefaultHttp2Headers();
-//        headers.method("GET");
-//        headers.path("/index.html");
-//        headers.scheme("https");
-//        headers.authority("www.example.com");
-//        headers.add("accept", "text/html,application/xhtml+xml");
-//        headers.add("accept-language", "en-US,en;q=0.9");
-//        io.netty.buffer.ByteBuf out = Unpooled.buffer(256);
-//        encoder.encodeHeaders(1, headers, out);
-//        io.netty.buffer.ByteBuf result = out;
-//        // don't release - returned as blackhole
-//        return result;
-//    }
-//
-//    @Benchmark
-//    public byte[] neta_hpackEncodeManyHeaders() {
-//        HpackEncoder encoder = new HpackEncoder(4096, true);
-//        HttpHeaders headers = new DefaultHttpHeaders();
-//        headers.add(":method", "POST");
-//        headers.add(":path", "/api/v2/users");
-//        headers.add(":scheme", "https");
-//        headers.add(":authority", "api.example.com");
-//        headers.add("content-type", "application/json");
-//        headers.add("content-length", "1024");
-//        headers.add("accept", "application/json");
-//        headers.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw");
-//        headers.add("cache-control", "no-cache, no-store, must-revalidate");
-//        headers.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        headers.add("x-forwarded-for", "192.168.1.1, 10.0.0.1");
-//        headers.add("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-//        return encoder.encode(headers);
-//    }
-//
-//    @Benchmark
-//    public io.netty.buffer.ByteBuf neta_hpackEncodeManyHeaders_netty() throws Exception {
-//        Http2HeadersEncoder encoder = new DefaultHttp2HeadersEncoder();
-//        Http2Headers headers = new DefaultHttp2Headers();
-//        headers.method("POST");
-//        headers.path("/api/v2/users");
-//        headers.scheme("https");
-//        headers.authority("api.example.com");
-//        headers.add("content-type", "application/json");
-//        headers.add("content-length", "1024");
-//        headers.add("accept", "application/json");
-//        headers.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw");
-//        headers.add("cache-control", "no-cache, no-store, must-revalidate");
-//        headers.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        headers.add("x-forwarded-for", "192.168.1.1, 10.0.0.1");
-//        headers.add("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-//        io.netty.buffer.ByteBuf out = Unpooled.buffer(512);
-//        encoder.encodeHeaders(1, headers, out);
-//        return out;
-//    }
-//
-//    // ========================= HPACK Decode Benchmarks =========================
-//
-//    // Pre-encoded bytes for decode benchmarks (produced by HPACK encoder)
-//    private byte[]                  simpleHpackBytes;
-//    private byte[]                  manyHpackBytes;
-//    private io.netty.buffer.ByteBuf simpleHpackNettyBuf;
-//    private io.netty.buffer.ByteBuf manyHpackNettyBuf;
-//
-//    @Setup(Level.Trial)
-//    public void setupHpack() throws Exception {
-//        // Encode with Neta
-//        HpackEncoder netaEncoder = new HpackEncoder(4096, true);
-//
-//        HttpHeaders simpleHeaders = new DefaultHttpHeaders();
-//        simpleHeaders.add(":method", "GET");
-//        simpleHeaders.add(":path", "/index.html");
-//        simpleHeaders.add(":scheme", "https");
-//        simpleHeaders.add(":authority", "www.example.com");
-//        simpleHeaders.add("accept", "text/html,application/xhtml+xml");
-//        simpleHeaders.add("accept-language", "en-US,en;q=0.9");
-//        simpleHpackBytes = netaEncoder.encode(simpleHeaders);
-//
-//        HttpHeaders manyHeaders = new DefaultHttpHeaders();
-//        manyHeaders.add(":method", "POST");
-//        manyHeaders.add(":path", "/api/v2/users");
-//        manyHeaders.add(":scheme", "https");
-//        manyHeaders.add(":authority", "api.example.com");
-//        manyHeaders.add("content-type", "application/json");
-//        manyHeaders.add("content-length", "1024");
-//        manyHeaders.add("accept", "application/json");
-//        manyHeaders.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw");
-//        manyHeaders.add("cache-control", "no-cache, no-store, must-revalidate");
-//        manyHeaders.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        manyHeaders.add("x-forwarded-for", "192.168.1.1, 10.0.0.1");
-//        manyHeaders.add("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-//        manyHpackBytes = netaEncoder.encode(manyHeaders);
-//
-//        // Encode with Netty for Netty decode benchmark
-//        Http2HeadersEncoder nettyEncoder = new DefaultHttp2HeadersEncoder();
-//
-//        Http2Headers nettySimple = new DefaultHttp2Headers();
-//        nettySimple.method("GET");
-//        nettySimple.path("/index.html");
-//        nettySimple.scheme("https");
-//        nettySimple.authority("www.example.com");
-//        nettySimple.add("accept", "text/html,application/xhtml+xml");
-//        nettySimple.add("accept-language", "en-US,en;q=0.9");
-//        simpleHpackNettyBuf = Unpooled.buffer(256);
-//        nettyEncoder.encodeHeaders(1, nettySimple, simpleHpackNettyBuf);
-//
-//        Http2Headers nettyMany = new DefaultHttp2Headers();
-//        nettyMany.method("POST");
-//        nettyMany.path("/api/v2/users");
-//        nettyMany.scheme("https");
-//        nettyMany.authority("api.example.com");
-//        nettyMany.add("content-type", "application/json");
-//        nettyMany.add("content-length", "1024");
-//        nettyMany.add("accept", "application/json");
-//        nettyMany.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw");
-//        nettyMany.add("cache-control", "no-cache, no-store, must-revalidate");
-//        nettyMany.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        nettyMany.add("x-forwarded-for", "192.168.1.1, 10.0.0.1");
-//        nettyMany.add("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-//        manyHpackNettyBuf = Unpooled.buffer(512);
-//        nettyEncoder.encodeHeaders(1, nettyMany, manyHpackNettyBuf);
-//    }
-//
-//    @Benchmark
-//    public Http2Headers neta_hpackDecodeSimpleHeaders_netty() throws Exception {
-//        Http2HeadersDecoder decoder = new DefaultHttp2HeadersDecoder();
-//        io.netty.buffer.ByteBuf buf = simpleHpackNettyBuf.retainedSlice();
-//        Http2Headers result = decoder.decodeHeaders(1, buf);
-//        buf.release();
-//        return result;
-//    }
-//
-//    @Benchmark
-//    public Http2Headers neta_hpackDecodeManyHeaders_netty() throws Exception {
-//        Http2HeadersDecoder decoder = new DefaultHttp2HeadersDecoder();
-//        io.netty.buffer.ByteBuf buf = manyHpackNettyBuf.retainedSlice();
-//        Http2Headers result = decoder.decodeHeaders(1, buf);
-//        buf.release();
-//        return result;
-//    }
-//
-//    // ========================= HTTP/2 Frame Encode Benchmarks =========================
-//
-//    @Benchmark
-//    public void neta_h2EncodeGetRequest() throws Throwable {
-//        FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/api/data");
-//        request.headers().set(":authority", "www.example.com");
-//        request.headers().set(":scheme", "https");
-//        request.headers().set("accept", "application/json");
-//        request.headers().set("user-agent", "Neta/1.0");
-//
-//        Http2FrameEncoder encoder = new Http2FrameEncoder(false);
-//        ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//        ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(request);
-//        src.sndSubmit();
-//        encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            ByteBuf buf = dst.takeMessage();
-//            buf.free();
-//        }
-//        dst.rcvSubmit();
-//    }
-//
-//    @Benchmark
-//    public void neta_h2EncodePostRequest() throws Throwable {
-//        byte[] bodyBytes = "{\"name\":\"John Doe\",\"email\":\"john@example.com\",\"age\":30}".getBytes(StandardCharsets.UTF_8);
-//        ByteBuf body = ByteBuf.wrap(bodyBytes);
-//
-//        FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/api/users", body);
-//        request.headers().set(":authority", "api.example.com");
-//        request.headers().set(":scheme", "https");
-//        request.headers().set("content-type", "application/json");
-//        request.headers().set("content-length", String.valueOf(bodyBytes.length));
-//
-//        Http2FrameEncoder encoder = new Http2FrameEncoder(false);
-//        ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//        ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(request);
-//        src.sndSubmit();
-//        encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            ByteBuf buf = dst.takeMessage();
-//            buf.free();
-//        }
-//        dst.rcvSubmit();
-//    }
-//
-//    @Benchmark
-//    public void neta_h2EncodeResponse() throws Throwable {
-//        byte[] bodyBytes = "{\"status\":\"ok\",\"data\":{\"id\":1,\"name\":\"test\"}}".getBytes(StandardCharsets.UTF_8);
-//        ByteBuf body = ByteBuf.wrap(bodyBytes);
-//
-//        FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body);
-//        response.headers().set("content-type", "application/json");
-//        response.headers().set("content-length", String.valueOf(bodyBytes.length));
-//        response.headers().set("server", "Neta/1.0");
-//
-//        Http2FrameEncoder encoder = new Http2FrameEncoder(true);
-//        ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//        ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(response);
-//        src.sndSubmit();
-//        encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            ByteBuf buf = dst.takeMessage();
-//            buf.free();
-//        }
-//        dst.rcvSubmit();
-//    }
-//
-//    // ========================= HTTP/2 Frame Decode Benchmarks =========================
-//
-//    private byte[] encodedH2GetRequest;
-//    private byte[] encodedH2PostRequest;
-//    private byte[] encodedH2Response;
-//
-//    @Setup(Level.Trial)
-//    public void setupH2Frames() throws Throwable {
-//        // Encode frames using Neta encoder for decode benchmarks
-//        {
-//            FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/api/data");
-//            request.headers().set(":authority", "www.example.com");
-//            request.headers().set(":scheme", "https");
-//            request.headers().set("accept", "application/json");
-//
-//            Http2FrameEncoder encoder = new Http2FrameEncoder(false);
-//            ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//            ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//            src.offerMessage(request);
-//            src.sndSubmit();
-//            encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//            dst.sndSubmit();
-//            encodedH2GetRequest = collectBytes(dst);
-//            dst.rcvSubmit();
-//        }
-//        {
-//            byte[] bodyBytes = "{\"name\":\"test\"}".getBytes(StandardCharsets.UTF_8);
-//            ByteBuf body = ByteBuf.wrap(bodyBytes);
-//            FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/api/users", body);
-//            request.headers().set(":authority", "api.example.com");
-//            request.headers().set(":scheme", "https");
-//            request.headers().set("content-type", "application/json");
-//            request.headers().set("content-length", String.valueOf(bodyBytes.length));
-//
-//            Http2FrameEncoder encoder = new Http2FrameEncoder(false);
-//            ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//            ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//            src.offerMessage(request);
-//            src.sndSubmit();
-//            encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//            dst.sndSubmit();
-//            encodedH2PostRequest = collectBytes(dst);
-//            dst.rcvSubmit();
-//        }
-//        {
-//            byte[] bodyBytes = "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
-//            ByteBuf body = ByteBuf.wrap(bodyBytes);
-//            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body);
-//            response.headers().set("content-type", "application/json");
-//            response.headers().set("content-length", String.valueOf(bodyBytes.length));
-//
-//            Http2FrameEncoder encoder = new Http2FrameEncoder(true);
-//            ProtoQueue<HttpObject> src = new ProtoQueue<>(-1);
-//            ProtoQueue<ByteBuf> dst = new ProtoQueue<>(-1);
-//            src.offerMessage(response);
-//            src.sndSubmit();
-//            encoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//            dst.sndSubmit();
-//            encodedH2Response = collectBytes(dst);
-//            dst.rcvSubmit();
-//        }
-//    }
-//
-//    private byte[] collectBytes(ProtoQueue<ByteBuf> dst) {
-//        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-//        while (dst.hasMore()) {
-//            ByteBuf buf = dst.takeMessage();
-//            byte[] bytes = new byte[buf.readableBytes()];
-//            buf.readBytes(bytes, 0, bytes.length);
-//            try {
-//                baos.write(bytes);
-//            } catch (java.io.IOException e) {
-//                throw new RuntimeException(e);
-//            }
-//            buf.free();
-//        }
-//        return baos.toByteArray();
-//    }
-//
-//    @Benchmark
-//    public void neta_h2DecodeGetRequest() throws Throwable {
-//        ByteBuf input = ByteBuf.wrap(encodedH2GetRequest);
-//        Http2FrameDecoder decoder = new Http2FrameDecoder(true);
-//        ProtoQueue<ByteBuf> src = new ProtoQueue<>(-1);
-//        ProtoQueue<HttpObject> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(input);
-//        src.sndSubmit();
-//        decoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            HttpObject obj = dst.takeMessage();
-//            if (obj instanceof HttpContent) {
-//                ((HttpContent) obj).content().free();
-//            }
-//        }
-//        dst.rcvSubmit();
-//        decoder.onClose(StubProtoContext.INSTANCE);
-//    }
-//
-//    @Benchmark
-//    public void neta_h2DecodePostRequest() throws Throwable {
-//        ByteBuf input = ByteBuf.wrap(encodedH2PostRequest);
-//        Http2FrameDecoder decoder = new Http2FrameDecoder(true);
-//        ProtoQueue<ByteBuf> src = new ProtoQueue<>(-1);
-//        ProtoQueue<HttpObject> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(input);
-//        src.sndSubmit();
-//        decoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            HttpObject obj = dst.takeMessage();
-//            if (obj instanceof HttpContent) {
-//                ((HttpContent) obj).content().free();
-//            }
-//        }
-//        dst.rcvSubmit();
-//        decoder.onClose(StubProtoContext.INSTANCE);
-//    }
-//
-//    @Benchmark
-//    public void neta_h2DecodeResponse() throws Throwable {
-//        ByteBuf input = ByteBuf.wrap(encodedH2Response);
-//        Http2FrameDecoder decoder = new Http2FrameDecoder(false);
-//        ProtoQueue<ByteBuf> src = new ProtoQueue<>(-1);
-//        ProtoQueue<HttpObject> dst = new ProtoQueue<>(-1);
-//        src.offerMessage(input);
-//        src.sndSubmit();
-//        decoder.onMessage(StubProtoContext.INSTANCE, src, dst);
-//        dst.sndSubmit();
-//        while (dst.hasMore()) {
-//            HttpObject obj = dst.takeMessage();
-//            if (obj instanceof HttpContent) {
-//                ((HttpContent) obj).content().free();
-//            }
-//        }
-//        dst.rcvSubmit();
-//        decoder.onClose(StubProtoContext.INSTANCE);
-//    }
-//
-//    // ========================= QPACK Encode/Decode Benchmarks =========================
-//
-//    @Benchmark
-//    public byte[] neta_qpackEncodeSimpleHeaders() {
-//        net.hasor.neta.codec.http3.QpackEncoder encoder = new net.hasor.neta.codec.http3.QpackEncoder(4096, false);
-//        HttpHeaders headers = new DefaultHttpHeaders();
-//        headers.add(":method", "GET");
-//        headers.add(":path", "/index.html");
-//        headers.add(":scheme", "https");
-//        headers.add(":authority", "www.example.com");
-//        headers.add("accept", "text/html");
-//        return encoder.encode(headers);
-//    }
-//
-//    @Benchmark
-//    public byte[] neta_qpackEncodeManyHeaders() {
-//        net.hasor.neta.codec.http3.QpackEncoder encoder = new net.hasor.neta.codec.http3.QpackEncoder(4096, false);
-//        HttpHeaders headers = new DefaultHttpHeaders();
-//        headers.add(":method", "POST");
-//        headers.add(":path", "/api/v2/users");
-//        headers.add(":scheme", "https");
-//        headers.add(":authority", "api.example.com");
-//        headers.add("content-type", "application/json");
-//        headers.add("content-length", "1024");
-//        headers.add("accept", "application/json");
-//        headers.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9");
-//        headers.add("cache-control", "no-cache");
-//        headers.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        return encoder.encode(headers);
-//    }
-//
-//    // Pre-encoded QPACK bytes
-//    private byte[] simpleQpackBytes;
-//    private byte[] manyQpackBytes;
-//
-//    @Setup(Level.Trial)
-//    public void setupQpack() {
-//        net.hasor.neta.codec.http3.QpackEncoder encoder = new net.hasor.neta.codec.http3.QpackEncoder(4096, false);
-//
-//        HttpHeaders simpleHeaders = new DefaultHttpHeaders();
-//        simpleHeaders.add(":method", "GET");
-//        simpleHeaders.add(":path", "/index.html");
-//        simpleHeaders.add(":scheme", "https");
-//        simpleHeaders.add(":authority", "www.example.com");
-//        simpleHeaders.add("accept", "text/html");
-//        simpleQpackBytes = encoder.encode(simpleHeaders);
-//
-//        HttpHeaders manyHeaders = new DefaultHttpHeaders();
-//        manyHeaders.add(":method", "POST");
-//        manyHeaders.add(":path", "/api/v2/users");
-//        manyHeaders.add(":scheme", "https");
-//        manyHeaders.add(":authority", "api.example.com");
-//        manyHeaders.add("content-type", "application/json");
-//        manyHeaders.add("content-length", "1024");
-//        manyHeaders.add("accept", "application/json");
-//        manyHeaders.add("authorization", "Bearer eyJhbGciOiJIUzI1NiJ9");
-//        manyHeaders.add("cache-control", "no-cache");
-//        manyHeaders.add("x-request-id", "550e8400-e29b-41d4-a716-446655440000");
-//        manyQpackBytes = encoder.encode(manyHeaders);
-//    }
-//
-//    @Benchmark
-//    public HttpHeaders neta_qpackDecodeSimpleHeaders() {
-//        net.hasor.neta.codec.http3.QpackDecoder decoder = new net.hasor.neta.codec.http3.QpackDecoder(4096, 65536);
-//        return decoder.decode(simpleQpackBytes, 0, simpleQpackBytes.length);
-//    }
-//
-//    @Benchmark
-//    public HttpHeaders neta_qpackDecodeManyHeaders() {
-//        net.hasor.neta.codec.http3.QpackDecoder decoder = new net.hasor.neta.codec.http3.QpackDecoder(4096, 65536);
-//        return decoder.decode(manyQpackBytes, 0, manyQpackBytes.length);
-//    }
-//
-//    // ========================= HPACK vs QPACK Comparison =========================
-//
-//    @Benchmark
-//    public byte[] neta_hpackVsQpack_hpackEncode() {
-//        HpackEncoder encoder = new HpackEncoder(4096, true);
-//        HttpHeaders headers = new DefaultHttpHeaders();
-//        headers.add(":method", "GET");
-//        headers.add(":path", "/api/resource");
-//        headers.add(":scheme", "https");
-//        headers.add(":authority", "example.com");
-//        headers.add("accept", "application/json");
-//        headers.add("user-agent", "Neta/1.0");
-//        return encoder.encode(headers);
-//    }
-//
-//    @Benchmark
-//    public byte[] neta_hpackVsQpack_qpackEncode() {
-//        net.hasor.neta.codec.http3.QpackEncoder encoder = new net.hasor.neta.codec.http3.QpackEncoder(4096, false);
-//        HttpHeaders headers = new DefaultHttpHeaders();
-//        headers.add(":method", "GET");
-//        headers.add(":path", "/api/resource");
-//        headers.add(":scheme", "https");
-//        headers.add(":authority", "example.com");
-//        headers.add("accept", "application/json");
-//        headers.add("user-agent", "Neta/1.0");
-//        return encoder.encode(headers);
-//    }
-//
-//    // ========================= QuicVarInt Benchmark =========================
-//
-//    @Benchmark
-//    public byte[] neta_quicVarIntEncode() {
-//        byte[] result = new byte[0];
-//        result = net.hasor.neta.codec.quic.QuicVarInt.encode(0);
-//        result = net.hasor.neta.codec.quic.QuicVarInt.encode(63);
-//        result = net.hasor.neta.codec.quic.QuicVarInt.encode(16383);
-//        result = net.hasor.neta.codec.quic.QuicVarInt.encode(1073741823L);
-//        result = net.hasor.neta.codec.quic.QuicVarInt.encode(4611686018427387903L);
-//        return result;
-//    }
-//
-//    private static final byte[] VARINT_1BYTE = net.hasor.neta.codec.quic.QuicVarInt.encode(37);
-//    private static final byte[] VARINT_2BYTE = net.hasor.neta.codec.quic.QuicVarInt.encode(15293);
-//    private static final byte[] VARINT_4BYTE = net.hasor.neta.codec.quic.QuicVarInt.encode(494878333);
-//    private static final byte[] VARINT_8BYTE = net.hasor.neta.codec.quic.QuicVarInt.encode(151288809941952652L);
-//
-//    @Benchmark
-//    public long neta_quicVarIntDecode() {
-//        long r = 0;
-//        r += net.hasor.neta.codec.quic.QuicVarInt.decode(VARINT_1BYTE, 0)[0];
-//        r += net.hasor.neta.codec.quic.QuicVarInt.decode(VARINT_2BYTE, 0)[0];
-//        r += net.hasor.neta.codec.quic.QuicVarInt.decode(VARINT_4BYTE, 0)[0];
-//        r += net.hasor.neta.codec.quic.QuicVarInt.decode(VARINT_8BYTE, 0)[0];
-//        return r;
-//    }
-//
-//    // ========================= Main =========================
-//
-//    public static void main(String[] args) throws RunnerException {
-//        Options opt = new OptionsBuilder().include(Http2CodecBenchmark.class.getSimpleName()).build();
-//        new Runner(opt).run();
-//    }
-//}
+package net.hasor.neta.http2;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.http2.*;
+import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.SoUtils;
+import net.hasor.neta.channel.transport.virtual.VrtChannel;
+import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
+import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
+import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
+import org.openjdk.jmh.annotations.*;
+
+/** Steady-state HTTP/2 server exchanges over an established connection. */
+@BenchmarkMode(Mode.Throughput)
+@OutputTimeUnit(TimeUnit.SECONDS)
+@State(Scope.Thread)
+public class Http2CodecBenchmark {
+    private static final byte[] PREFACE  = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+    private static final String PATH     = "/api/items";
+    private static final byte[] RESPONSE = "ok".getBytes(StandardCharsets.US_ASCII);
+    private static final int    EXPECTED = PATH.length() + 7 + RESPONSE.length;
+
+    @Param({ "get", "post", "fragmentedPost", "huffmanPost" })
+    public        String                 profile;
+    private       byte[]                 body;
+    private       byte[][]               fragments;
+    private       int                    dataStreamOffset;
+    private       int                    streamId;
+    private       NetManager             manager;
+    private       VrtChannel             neta;
+    private       EmbeddedChannel        netty;
+    private       Http2ConnectionHandler nettyCodec;
+    private       ChannelHandlerContext  nettyContext;
+    private final RequestObservation     netaRequest  = new RequestObservation();
+    private final RequestObservation     nettyRequest = new RequestObservation();
+
+    @Setup(Level.Trial)
+    public void prepareRequests() throws Exception {
+        this.body = this.profile.equals("get") ? new byte[0] : new byte[1024];
+        Arrays.fill(this.body, (byte) 7);
+        DefaultHttp2Headers fields = new DefaultHttp2Headers();
+        fields.method(this.body.length == 0 ? "GET" : "POST");
+        fields.scheme("http");
+        fields.path(PATH);
+        fields.authority("example.test");
+        fields.add("accept", "application/json");
+        if (this.body.length > 0) {
+            fields.add("content-type", "application/octet-stream");
+            fields.addInt("content-length", this.body.length);
+        }
+
+        // Never-indexed fields make the request block independent of the previous streams.
+        int huffmanThreshold = this.profile.equals("huffmanPost") ? 0 : 512;
+        DefaultHttp2HeadersEncoder encoder = new DefaultHttp2HeadersEncoder(Http2HeadersEncoder.ALWAYS_SENSITIVE, false, 16, huffmanThreshold);
+        io.netty.buffer.ByteBuf output = Unpooled.buffer();
+        try {
+            encoder.encodeHeaders(1, fields, output);
+            byte[] fieldsBlock = new byte[output.readableBytes()];
+            output.readBytes(fieldsBlock);
+            this.prepareWireRequests(fieldsBlock);
+        } finally {
+            output.release();
+        }
+    }
+
+    @Setup(Level.Iteration)
+    public void openConnections() throws Throwable {
+        this.streamId = 3;
+        this.manager = new NetManager();
+        this.neta = (VrtChannel) this.manager.connectSync(new VrtSocketAddress(301), ctx -> {
+            ctx.addLast("frame", new Http2FrameDuplex(true));
+            ctx.addLast("message", new Http2ObjectDuplex(true));
+            ctx.addLastDecoder("observe", (context, input, output) -> {
+                while (input.hasMore()) {
+                    Object item = input.takeMessage();
+                    try {
+                        if (item instanceof HttpRequest request) {
+                            check(request.streamId() == this.streamId - 2 && !request.isBad(), "unexpected Neta request");
+                            this.netaRequest.headers(request.uri(), request.method() == HttpMethod.POST);
+                        }
+                        if (item instanceof HttpContent content) {
+                            ByteBuf bytes = content.content();
+                            int length = bytes.readableBytes();
+                            this.netaRequest.body(length, length == 0 ? 0 : bytes.getByte(length - 1));
+                            this.netaRequest.ended = item instanceof LastHttpContent;
+                        }
+                    } finally {
+                        SoUtils.release(item);
+                    }
+                }
+                return ProtoStatus.Next;
+            });
+        }, VrtSoConfig.asServer());
+
+        this.nettyCodec = new Http2ConnectionHandlerBuilder().server(true).frameListener(new NettyRequestReader()).build();
+        this.netty = new EmbeddedChannel(this.nettyCodec);
+        this.nettyContext = this.netty.pipeline().context(this.nettyCodec);
+
+        byte[] settings = frame(4, 0, 0, new byte[0]);
+        byte[] startup = Arrays.copyOf(PREFACE, PREFACE.length + settings.length);
+        System.arraycopy(settings, 0, startup, PREFACE.length, settings.length);
+        for (Object item : this.neta.receiveDataAndReturning(ByteBuf.wrap(startup))) {
+            SoUtils.release(item);
+        }
+        this.netty.writeInbound(Unpooled.wrappedBuffer(startup));
+        this.drainNettyOutput();
+
+        // Keep outbound connection credit available for the long-lived response stream sequence.
+        byte[] credit = frame(8, 0, 0, new byte[] { 0x3f, (byte) 0xff, 0, 0 });
+        for (Object item : this.neta.receiveDataAndReturning(ByteBuf.wrap(credit))) {
+            SoUtils.release(item);
+        }
+        this.netty.writeInbound(Unpooled.wrappedBuffer(credit));
+        this.drainNettyOutput();
+    }
+
+    @TearDown(Level.Iteration)
+    public void closeConnections() throws Exception {
+        try {
+            this.netty.finishAndReleaseAll();
+        } finally {
+            this.manager.shutdown();
+        }
+    }
+
+    @Benchmark
+    public int neta_exchange() throws Throwable {
+        int stream = this.nextStream();
+        this.netaRequest.reset();
+        this.setStreamId(stream);
+        for (byte[] fragment : this.fragments) {
+            for (Object item : this.neta.receiveDataAndReturning(ByteBuf.wrap(fragment))) {
+                SoUtils.release(item);
+            }
+        }
+        this.netaRequest.verify(this.body.length);
+
+        DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, ByteBuf.wrap(RESPONSE));
+        response.streamId(stream);
+        int responseBytes = 0;
+        for (Object item : this.neta.sendDataAndReturning(response)) {
+            try {
+                check(item instanceof ByteBuf, "unexpected Neta output");
+                responseBytes += ((ByteBuf) item).readableBytes();
+            } finally {
+                SoUtils.release(item);
+            }
+        }
+        check(responseBytes >= 9 + RESPONSE.length, "Neta did not emit a response");
+        return EXPECTED;
+    }
+
+    @Benchmark
+    public int netty_exchange() {
+        int stream = this.nextStream();
+        this.nettyRequest.reset();
+        this.setStreamId(stream);
+        for (byte[] fragment : this.fragments) {
+            this.netty.writeInbound(Unpooled.wrappedBuffer(fragment));
+        }
+        this.nettyRequest.verify(this.body.length);
+        this.nettyCodec.encoder().writeHeaders(this.nettyContext, stream, new DefaultHttp2Headers().status("200"), 0, false, this.nettyContext.newPromise());
+        var written = this.nettyCodec.encoder().writeData(this.nettyContext, stream, Unpooled.wrappedBuffer(RESPONSE), 0, true, this.nettyContext.newPromise());
+        this.nettyCodec.flush(this.nettyContext);
+        written.syncUninterruptibly();
+        check(this.drainNettyOutput() >= 9 + RESPONSE.length, "Netty did not emit a response");
+        return EXPECTED;
+    }
+
+    private int nextStream() {
+        int id = this.streamId;
+        this.streamId += 2;
+        return id;
+    }
+
+    private void prepareWireRequests(byte[] fieldsBlock) {
+        byte[] headerFrame = frame(1, this.body.length == 0 ? 5 : 4, 0, fieldsBlock);
+        if (this.body.length == 0) {
+            this.fragments = new byte[][] { headerFrame };
+            return;
+        }
+
+        byte[] dataFrame = frame(0, 1, 0, this.body);
+        if (this.profile.equals("fragmentedPost")) {
+            this.fragments = new byte[][] { headerFrame, Arrays.copyOf(dataFrame, 13), Arrays.copyOfRange(dataFrame, 13, dataFrame.length) };
+            return;
+        }
+
+        byte[] message = Arrays.copyOf(headerFrame, headerFrame.length + dataFrame.length);
+        System.arraycopy(dataFrame, 0, message, headerFrame.length, dataFrame.length);
+        this.fragments = new byte[][] { message };
+        this.dataStreamOffset = headerFrame.length + 5;
+    }
+
+    private void setStreamId(int stream) {
+        writeStreamId(this.fragments[0], 5, stream);
+        if (this.body.length > 0) {
+            if (this.fragments.length > 1) {
+                writeStreamId(this.fragments[1], 5, stream);
+            } else {
+                writeStreamId(this.fragments[0], this.dataStreamOffset, stream);
+            }
+        }
+    }
+
+    private static void writeStreamId(byte[] wire, int offset, int stream) {
+        wire[offset] = (byte) (stream >>> 24);
+        wire[offset + 1] = (byte) (stream >>> 16);
+        wire[offset + 2] = (byte) (stream >>> 8);
+        wire[offset + 3] = (byte) stream;
+    }
+
+    private static byte[] frame(int type, int flags, int stream, byte[] payload) {
+        byte[] wire = new byte[9 + payload.length];
+        wire[0] = (byte) (payload.length >>> 16);
+        wire[1] = (byte) (payload.length >>> 8);
+        wire[2] = (byte) payload.length;
+        wire[3] = (byte) type;
+        wire[4] = (byte) flags;
+        writeStreamId(wire, 5, stream);
+        System.arraycopy(payload, 0, wire, 9, payload.length);
+        return wire;
+    }
+
+    private int drainNettyOutput() {
+        int length = 0;
+        io.netty.buffer.ByteBuf bytes;
+        while ((bytes = this.netty.readOutbound()) != null) {
+            length += bytes.readableBytes();
+            bytes.release();
+        }
+        return length;
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) {
+            throw new IllegalStateException(message);
+        }
+    }
+
+    private final class NettyRequestReader extends Http2FrameAdapter {
+        @Override
+        public void onHeadersRead(ChannelHandlerContext ctx, int stream, Http2Headers fields, int dependency, short weight, boolean exclusive, int padding, boolean endStream) {
+            check(stream == streamId - 2, "unexpected Netty request");
+            nettyRequest.headers(fields.path().toString(), "POST".contentEquals(fields.method()));
+            nettyRequest.ended = endStream;
+        }
+
+        @Override
+        public int onDataRead(ChannelHandlerContext ctx, int stream, io.netty.buffer.ByteBuf content, int padding, boolean endStream) {
+            check(stream == streamId - 2, "unexpected Netty content");
+            int length = content.readableBytes();
+            nettyRequest.body(length, length == 0 ? 0 : content.getByte(content.writerIndex() - 1));
+            nettyRequest.ended = endStream;
+            return length + padding;
+        }
+    }
+
+    private static final class RequestObservation {
+        private int     headers;
+        private int     length;
+        private int     lastByte;
+        private boolean post;
+        private boolean ended;
+
+        private void reset() {
+            this.headers = 0;
+            this.length = 0;
+            this.lastByte = 0;
+            this.post = false;
+            this.ended = false;
+        }
+
+        private void headers(String path, boolean post) {
+            check(PATH.equals(path), "unexpected request target");
+            this.headers++;
+            this.post = post;
+        }
+
+        private void body(int length, int lastByte) {
+            if (length > 0) {
+                this.length += length;
+                this.lastByte = lastByte;
+            }
+        }
+
+        private void verify(int expectedLength) {
+            // Check response framing and body length.
+            check(this.headers == 1 && this.ended && this.length == expectedLength &&
+                    // Verify the request method and final payload byte.
+                    this.post == (expectedLength > 0) && this.lastByte == (expectedLength > 0 ? 7 : 0), "request was not decoded completely");
+        }
+    }
+}

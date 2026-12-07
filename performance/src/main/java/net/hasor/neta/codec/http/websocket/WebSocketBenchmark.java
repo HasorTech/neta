@@ -11,10 +11,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import io.netty.channel.ChannelFuture;
@@ -26,6 +23,7 @@ import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.websocketx.*;
 import io.netty.util.ReferenceCounted;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
@@ -56,11 +54,38 @@ import org.openjdk.jmh.runner.options.OptionsBuilder;
 public class WebSocketBenchmark {
     private static final class HandshakeRequestSnapshot {
         private final String requestText;
-        private final int    outboundBytes;
+        private final int outboundBytes;
 
         private HandshakeRequestSnapshot(String requestText, int outboundBytes) {
             this.requestText = requestText;
             this.outboundBytes = outboundBytes;
+        }
+
+        public String getRequestText() {
+            return this.requestText;
+        }
+
+        public int getOutboundBytes() {
+            return this.outboundBytes;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof HandshakeRequestSnapshot other
+                && java.util.Objects.equals(this.requestText, other.requestText)
+                && this.outboundBytes == other.outboundBytes;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = java.util.Objects.hashCode(this.requestText);
+            hash = 31 * hash + Integer.hashCode(this.outboundBytes);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "HandshakeRequestSnapshot[requestText=" + this.requestText + ", outboundBytes=" + this.outboundBytes + "]";
         }
     }
 
@@ -834,12 +859,13 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_handshakeServerRfc6455(NetaServerHandshakeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning(state.request);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning(state.request);
         state.request = null;
         int observed = releaseReturned(out);
-        if (!WebSocketUtils.isReady(state.pipe().channel())) {
+        if (!WebSocketUtils.isReady(state.pipe().getChannel())) {
             throw new IllegalStateException("neta websocket server handshake was not marked ready");
         }
+
         return observed;
     }
 
@@ -854,11 +880,12 @@ public class WebSocketBenchmark {
     public int neta_handshakeClientRfc6455(NetaClientHandshakeState state) throws Throwable {
         FullHttpRequest request = WebSocketUtils.createHandshake(WebSocketVersion.V13, WS_URI);
         String key = request.getString(HttpHeaderNames.SEC_WEBSOCKET_KEY);
-        int observed = releaseReturned(state.pipe().channel().sendDataAndReturning(request));
-        observed += releaseReturned(state.pipe().channel().receiveDataAndReturning(newUpgradeResponse(key)));
-        if (!WebSocketUtils.isReady(state.pipe().channel())) {
+        int observed = releaseReturned(state.pipe().getChannel().sendDataAndReturning(request));
+        observed += releaseReturned(state.pipe().getChannel().receiveDataAndReturning(newUpgradeResponse(key)));
+        if (!WebSocketUtils.isReady(state.pipe().getChannel())) {
             throw new IllegalStateException("neta websocket client handshake was not marked ready");
         }
+
         return observed;
     }
 
@@ -885,7 +912,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameEncodeText(NetaFrameEncodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().sendDataAndReturning(state.textFrame);
+        Object[] out = state.pipe().getChannel().sendDataAndReturning(state.textFrame);
         state.textFrame = null;
         return releaseReturned(out);
     }
@@ -899,7 +926,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameDecodeMaskedText(NetaFrameDecodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning(state.maskedTextFrame);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning(state.maskedTextFrame);
         state.maskedTextFrame = null;
         return releaseReturned(out);
     }
@@ -913,7 +940,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameEncodeBinary4k(NetaFrameEncodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().sendDataAndReturning(state.binaryFrame);
+        Object[] out = state.pipe().getChannel().sendDataAndReturning(state.binaryFrame);
         state.binaryFrame = null;
         return releaseReturned(out);
     }
@@ -927,7 +954,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameDecodeMaskedBinary4k(NetaFrameDecodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning(state.maskedBinaryFrame);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning(state.maskedBinaryFrame);
         state.maskedBinaryFrame = null;
         return releaseReturned(out);
     }
@@ -943,9 +970,10 @@ public class WebSocketBenchmark {
     public int neta_frameDecodePartialMaskedText(NetaPartialFrameDecodeState state) throws Throwable {
         Object[] out = null;
         for (int i = 0; i < state.chunks.length; i++) {
-            out = state.pipe().channel().receiveDataAndReturning(state.chunks[i]);
+            out = state.pipe().getChannel().receiveDataAndReturning(state.chunks[i]);
             state.chunks[i] = null;
         }
+
         return requireObserved(releaseReturned(out), decodedTextObservation(), "neta partial masked text");
     }
 
@@ -960,7 +988,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameDecodeSticky4MaskedText(NetaStickyFrameDecodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning(state.stickyFrames);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning(state.stickyFrames);
         state.stickyFrames = null;
         return requireObserved(releaseReturned(out), decodedTextObservation() * MULTI_OBJECT_COUNT, "neta sticky masked text");
     }
@@ -974,7 +1002,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameDecodeMultiObject4MaskedText(NetaMultiObjectDecodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning((Object[]) state.frames);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning((Object[]) state.frames);
         state.frames = null;
         return requireObserved(releaseReturned(out), decodedTextObservation() * MULTI_OBJECT_COUNT, "neta multi-object masked text");
     }
@@ -988,7 +1016,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameDecodeHixieText(NetaHixieDecodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().receiveDataAndReturning(state.frame);
+        Object[] out = state.pipe().getChannel().receiveDataAndReturning(state.frame);
         state.frame = null;
         return requireObserved(releaseReturned(out), decodedTextObservation(), "neta Hixie text decode");
     }
@@ -1002,7 +1030,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_frameEncodeHixieText(NetaHixieEncodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().sendDataAndReturning(state.frame);
+        Object[] out = state.pipe().getChannel().sendDataAndReturning(state.frame);
         state.frame = null;
         return requirePositive(releaseReturned(out), "neta Hixie text encode");
     }
@@ -1016,7 +1044,7 @@ public class WebSocketBenchmark {
 
     @Benchmark
     public int neta_messageEncodeTextAutoFragment(NetaMessageEncodeState state) throws Throwable {
-        Object[] out = state.pipe().channel().sendDataAndReturning(state.textMessage);
+        Object[] out = state.pipe().getChannel().sendDataAndReturning(state.textMessage);
         state.textMessage = null;
         return releaseReturned(out);
     }
@@ -1028,6 +1056,7 @@ public class WebSocketBenchmark {
             state.channel().writeOutbound(fragmentedFrames[i]);
             fragmentedFrames[i] = null;
         }
+
         return releaseNettyOutbound(state.channel());
     }
 
@@ -1035,9 +1064,10 @@ public class WebSocketBenchmark {
     public int neta_messageDecodeFragmentedText(NetaMessageDecodeState state) throws Throwable {
         Object[] out = null;
         for (int i = 0; i < state.fragmentedFrames.length; i++) {
-            out = state.pipe().channel().receiveDataAndReturning(state.fragmentedFrames[i]);
+            out = state.pipe().getChannel().receiveDataAndReturning(state.fragmentedFrames[i]);
             state.fragmentedFrames[i] = null;
         }
+
         return releaseReturned(out);
     }
 
@@ -1075,7 +1105,7 @@ public class WebSocketBenchmark {
             return;
         }
 
-        VrtChannel channel = pipe.channel();
+        VrtChannel channel = pipe.getChannel();
         if (channel != null && !channel.isClose()) {
             channel.closeNow();
         }
@@ -1104,6 +1134,7 @@ public class WebSocketBenchmark {
         if (template == null) {
             return null;
         }
+
         byte[] result = target;
         if (result == null || result.length != template.length) {
             result = new byte[template.length];
@@ -1115,6 +1146,7 @@ public class WebSocketBenchmark {
     private static byte[][] splitBytes(byte[] value, int parts) {
         byte[][] result = new byte[parts][];
         int offset = 0;
+
         for (int i = 0; i < parts; i++) {
             int remaining = value.length - offset;
             int length = (remaining + parts - i - 1) / (parts - i);
@@ -1122,6 +1154,7 @@ public class WebSocketBenchmark {
             System.arraycopy(value, offset, result[i], 0, length);
             offset += length;
         }
+
         return result;
     }
 
@@ -1130,6 +1163,7 @@ public class WebSocketBenchmark {
         for (int i = 0; i < count; i++) {
             System.arraycopy(value, 0, result, i * value.length, value.length);
         }
+
         return result;
     }
 
@@ -1163,6 +1197,7 @@ public class WebSocketBenchmark {
         List<byte[]> frames = new ArrayList<>();
         int offset = 0;
         boolean first = true;
+
         while (offset < payload.length) {
             int len = Math.min(chunkSize, payload.length - offset);
             boolean fin = offset + len >= payload.length;
@@ -1173,6 +1208,7 @@ public class WebSocketBenchmark {
             offset += len;
             first = false;
         }
+
         return frames.toArray(new byte[0][]);
     }
 
@@ -1239,8 +1275,7 @@ public class WebSocketBenchmark {
         int outboundBytes = 0;
         Object outbound;
         while ((outbound = channel.readOutbound()) != null) {
-            if (outbound instanceof io.netty.buffer.ByteBuf) {
-                io.netty.buffer.ByteBuf buffer = (io.netty.buffer.ByteBuf) outbound;
+            if (outbound instanceof io.netty.buffer.ByteBuf buffer) {
                 outboundBytes += buffer.readableBytes();
                 request.append(buffer.toString(StandardCharsets.US_ASCII));
             } else {
@@ -1254,7 +1289,7 @@ public class WebSocketBenchmark {
 
     private static String extractSecWebSocketKey(String request) {
         String prefix = "sec-websocket-key:";
-        String lowerRequest = request.toLowerCase();
+        String lowerRequest = StringUtils.lowerCase(request, Locale.ROOT);
         int start = lowerRequest.indexOf(prefix);
         if (start < 0) {
             throw new IllegalStateException("missing Sec-WebSocket-Key in netty handshake request");
@@ -1273,6 +1308,7 @@ public class WebSocketBenchmark {
         List<io.netty.handler.codec.http.websocketx.WebSocketFrame> frames = new ArrayList<>();
         int offset = 0;
         boolean first = true;
+
         while (offset < payload.length) {
             int len = Math.min(chunkSize, payload.length - offset);
             boolean fin = offset + len >= payload.length;
@@ -1285,6 +1321,7 @@ public class WebSocketBenchmark {
             }
             offset += len;
         }
+
         return frames.toArray(new io.netty.handler.codec.http.websocketx.WebSocketFrame[0]);
     }
 
@@ -1292,6 +1329,7 @@ public class WebSocketBenchmark {
         if (channel == null) {
             return;
         }
+
         Object inbound;
         while ((inbound = channel.readInbound()) != null) {
             releaseNettyObject(inbound);
@@ -1348,6 +1386,7 @@ public class WebSocketBenchmark {
             }
             releaseNettyObject(msg);
         }
+
         return observed;
     }
 
@@ -1358,6 +1397,7 @@ public class WebSocketBenchmark {
             observed += measureNettyObject(msg);
             releaseNettyObject(msg);
         }
+
         return observed;
     }
 
@@ -1365,22 +1405,19 @@ public class WebSocketBenchmark {
         if (item instanceof Integer) {
             return (Integer) item;
         }
-        if (item instanceof ByteBuf) {
-            ByteBuf buffer = (ByteBuf) item;
+        if (item instanceof ByteBuf buffer) {
             int readable = buffer.readableBytes();
             if (!buffer.isFree()) {
                 buffer.release();
             }
             return readable;
         }
-        if (item instanceof WebSocketFrame) {
-            WebSocketFrame frame = (WebSocketFrame) item;
+        if (item instanceof WebSocketFrame frame) {
             int observed = 1 + frame.content().readableBytes();
             frame.release();
             return observed;
         }
-        if (item instanceof WebSocketMessage) {
-            WebSocketMessage message = (WebSocketMessage) item;
+        if (item instanceof WebSocketMessage message) {
             int observed = 1 + message.content().readableBytes();
             message.release();
             return observed;
@@ -1396,6 +1433,7 @@ public class WebSocketBenchmark {
             ((HttpObject) item).release();
             return observed;
         }
+
         return 1;
     }
 
@@ -1403,19 +1441,18 @@ public class WebSocketBenchmark {
         if (msg instanceof io.netty.buffer.ByteBuf) {
             return ((io.netty.buffer.ByteBuf) msg).readableBytes();
         }
-        if (msg instanceof io.netty.handler.codec.http.websocketx.WebSocketFrame) {
-            io.netty.handler.codec.http.websocketx.WebSocketFrame frame = (io.netty.handler.codec.http.websocketx.WebSocketFrame) msg;
+        if (msg instanceof io.netty.handler.codec.http.websocketx.WebSocketFrame frame) {
             return 1 + frame.content().readableBytes();
         }
         if (msg instanceof io.netty.handler.codec.http.HttpContent) {
             return 1 + ((io.netty.handler.codec.http.HttpContent) msg).content().readableBytes();
         }
+
         return 1;
     }
 
     private static void releaseNettyObject(Object msg) {
-        if (msg instanceof ReferenceCounted) {
-            ReferenceCounted ref = (ReferenceCounted) msg;
+        if (msg instanceof ReferenceCounted ref) {
             if (ref.refCnt() > 0) {
                 ref.release();
             }
@@ -1423,46 +1460,78 @@ public class WebSocketBenchmark {
     }
 
     private static final class ReadyWebSocketBinder implements ProtoDuplex<Object, Object, Object, Object> {
-        private final boolean          server;
+        private final boolean server;
         private final WebSocketVersion version;
-
-        private ReadyWebSocketBinder(boolean server) {
-            this(server, WebSocketVersion.V13);
-        }
 
         private ReadyWebSocketBinder(boolean server, WebSocketVersion version) {
             this.server = server;
             this.version = version;
         }
 
-        @Override
-        public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
-            WebSocketContext wsContext = new WebSocketContextImpl(this.server, null, this.version.code(), "/chat", "example.com", "http://example.com", Collections.<String>emptyList());
-            context.context(WebSocketContext.class, wsContext);
-            context.rootContext(WebSocketContext.class, wsContext);
-            WebSocketRegistry.bind(context, WebSocketRegistryKey.connectionScope(), wsContext);
-        }
-
-        @Override
-        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<Object> sndDown) {
-            ProtoRcvQueue<Object> src = isRcv ? rcvUp : sndUp;
-            ProtoSndQueue<Object> dst = isRcv ? rcvDown : sndDown;
-            while (src != null && src.hasMore()) {
-                dst.offerMessage(src.takeMessage());
+            private ReadyWebSocketBinder(boolean server) {
+                this(server, WebSocketVersion.V13);
             }
-            return ProtoStatus.Next;
+
+        @Override
+            public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
+                WebSocketContext wsContext = new WebSocketContextImpl(this.server, null, this.version.code(), "/chat", "example.com", "http://example.com", Collections.emptyList());
+                context.context(WebSocketContext.class, wsContext);
+                context.rootContext(WebSocketContext.class, wsContext);
+                new WebSocketRegistry().attach(context).bind(context, WebSocketRegistryKey.connectionScope(), wsContext);
+            }
+
+            @Override
+            public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<Object> sndDown) {
+                ProtoRcvQueue<Object> src = isRcv ? rcvUp : sndUp;
+                ProtoSndQueue<Object> dst = isRcv ? rcvDown : sndDown;
+
+                while (src != null && src.hasMore()) {
+                    dst.offerMessage(src.takeMessage());
+                }
+
+                return ProtoStatus.Next;
+            }
+
+            @Override
+            public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) {
+                return ProtoStatus.Next;
+            }
+
+            @Override
+            public void onClose(ProtoContext context) {
+                WebSocketRegistry registry = WebSocketRegistry.get(context);
+                if (registry != null) {
+                    registry.remove(WebSocketRegistryKey.connectionScope());
+                }
+                context.context(WebSocketContext.class, null);
+                context.rootContext(WebSocketContext.class, null);
+            }
+
+        public boolean isServer() {
+            return this.server;
+        }
+
+        public WebSocketVersion getVersion() {
+            return this.version;
         }
 
         @Override
-        public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) {
-            return ProtoStatus.Next;
+        public boolean equals(Object obj) {
+            return obj instanceof ReadyWebSocketBinder other
+                && this.server == other.server
+                && java.util.Objects.equals(this.version, other.version);
         }
 
         @Override
-        public void onClose(ProtoContext context) {
-            WebSocketRegistry.remove(context, WebSocketRegistryKey.connectionScope());
-            context.context(WebSocketContext.class, null);
-            context.rootContext(WebSocketContext.class, null);
+        public int hashCode() {
+            int hash = Boolean.hashCode(this.server);
+            hash = 31 * hash + java.util.Objects.hashCode(this.version);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "ReadyWebSocketBinder[server=" + this.server + ", version=" + this.version + "]";
         }
     }
 
@@ -1473,8 +1542,24 @@ public class WebSocketBenchmark {
             this.channel = channel;
         }
 
-        private VrtChannel channel() {
+        public VrtChannel getChannel() {
             return this.channel;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof VirtualPipe other
+                && java.util.Objects.equals(this.channel, other.channel);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hashCode(this.channel);
+        }
+
+        @Override
+        public String toString() {
+            return "VirtualPipe[channel=" + this.channel + "]";
         }
     }
 }

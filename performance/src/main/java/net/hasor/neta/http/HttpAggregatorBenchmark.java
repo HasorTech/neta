@@ -145,16 +145,18 @@ public class HttpAggregatorBenchmark {
     private static int aggregateNetaRequest(VirtualPipe pipe, byte[][] chunks) throws Throwable {
         Object[] out = null;
         for (int i = 0; i < chunks.length; i++) {
-            out = pipe.channel().receiveDataAndReturning(ByteBuf.wrap(chunks[i]));
+            out = pipe.getChannel().receiveDataAndReturning(ByteBuf.wrap(chunks[i]));
         }
+
         return releaseAggregatedReturned(out, true);
     }
 
     private static int aggregateNetaResponse(VirtualPipe pipe, byte[][] chunks) throws Throwable {
         Object[] out = null;
         for (int i = 0; i < chunks.length; i++) {
-            out = pipe.channel().receiveDataAndReturning(ByteBuf.wrap(chunks[i]));
+            out = pipe.getChannel().receiveDataAndReturning(ByteBuf.wrap(chunks[i]));
         }
+
         return releaseAggregatedReturned(out, false);
     }
 
@@ -186,23 +188,24 @@ public class HttpAggregatorBenchmark {
         if (count != 1) {
             throw new IllegalStateException("expected exactly one aggregated inbound object but got " + count);
         }
+
         return observed;
     }
 
     private static int measureAggregatedVirtual(Object item, boolean request) {
         if (request) {
-            if (!(item instanceof FullHttpRequest)) {
+            if (!(item instanceof FullHttpRequest fullRequest)) {
                 throw new IllegalStateException("expected FullHttpRequest but got " + item.getClass().getName());
             }
-            FullHttpRequest fullRequest = (FullHttpRequest) item;
+
             int observed = fullRequest.uri().length() + fullRequest.content().readableBytes();
             fullRequest.release();
             return observed;
         }
-        if (!(item instanceof FullHttpResponse)) {
+        if (!(item instanceof FullHttpResponse fullResponse)) {
             throw new IllegalStateException("expected FullHttpResponse but got " + item.getClass().getName());
         }
-        FullHttpResponse fullResponse = (FullHttpResponse) item;
+
         int observed = fullResponse.status().code() + fullResponse.content().readableBytes();
         fullResponse.release();
         return observed;
@@ -219,23 +222,24 @@ public class HttpAggregatorBenchmark {
         if (count != 1) {
             throw new IllegalStateException("expected exactly one aggregated netty inbound object but got " + count);
         }
+
         return observed;
     }
 
     private static int measureAggregatedNetty(Object item, boolean request) {
         if (request) {
-            if (!(item instanceof io.netty.handler.codec.http.FullHttpRequest)) {
+            if (!(item instanceof io.netty.handler.codec.http.FullHttpRequest fullRequest)) {
                 throw new IllegalStateException("expected netty FullHttpRequest but got " + item.getClass().getName());
             }
-            io.netty.handler.codec.http.FullHttpRequest fullRequest = (io.netty.handler.codec.http.FullHttpRequest) item;
+
             int observed = fullRequest.uri().length() + fullRequest.content().readableBytes();
             releaseNettyObject(fullRequest);
             return observed;
         }
-        if (!(item instanceof io.netty.handler.codec.http.FullHttpResponse)) {
+        if (!(item instanceof io.netty.handler.codec.http.FullHttpResponse fullResponse)) {
             throw new IllegalStateException("expected netty FullHttpResponse but got " + item.getClass().getName());
         }
-        io.netty.handler.codec.http.FullHttpResponse fullResponse = (io.netty.handler.codec.http.FullHttpResponse) item;
+
         int observed = fullResponse.status().code() + fullResponse.content().readableBytes();
         releaseNettyObject(fullResponse);
         return observed;
@@ -312,6 +316,7 @@ public class HttpAggregatorBenchmark {
 
         byte[][] chunks = new byte[prefixSizes.length + 1][];
         int offset = 0;
+
         for (int i = 0; i < prefixSizes.length; i++) {
             int size = prefixSizes[i];
             byte[] chunk = new byte[size];
@@ -339,8 +344,24 @@ public class HttpAggregatorBenchmark {
             this.channel = channel;
         }
 
-        private VrtChannel channel() {
+        public VrtChannel getChannel() {
             return this.channel;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof VirtualPipe other
+                && java.util.Objects.equals(this.channel, other.channel);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hashCode(this.channel);
+        }
+
+        @Override
+        public String toString() {
+            return "VirtualPipe[channel=" + this.channel + "]";
         }
     }
 }

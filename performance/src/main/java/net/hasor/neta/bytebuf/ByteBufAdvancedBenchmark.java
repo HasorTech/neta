@@ -6,7 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  *
  * Complements ByteBufBenchmark.java with NEW scenarios not already covered:
- *   1.  Ring buffer write + read cycle (Neta unique vs Netty unpooled direct)
+ *   1.  Ring buffer write + read cycle (Neta ring heap and Netty unpooled heap)
  *   2.  Deep copy (buf.copy())
  *   3.  Slice / SliceOff
  *   4.  ByteOrder switch (LITTLE_ENDIAN write + read)
@@ -63,12 +63,6 @@ public class ByteBufAdvancedBenchmark {
         new Runner(opt).run();
     }
 
-    // ========================================================================
-    // 1. Ring Buffer Write + Read Cycle
-    //    Neta ring buffer is a unique feature — compare with Netty unpooled direct.
-    //    Both operate on same-sized buffers for fair comparison.
-    // ========================================================================
-
     @Setup(Level.Trial)
     public void setup() {
         Random rng = new Random(42);
@@ -90,6 +84,8 @@ public class ByteBufAdvancedBenchmark {
         nioDstBuffer = ByteBuffer.allocate(SMALL);
     }
 
+    // Ring Buffer Write + Read Cycle
+    // Both variants use heap storage of the same size.
     @Benchmark
     public long ringBuffer_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.ringHeapBuffer(SMALL);
@@ -103,11 +99,6 @@ public class ByteBufAdvancedBenchmark {
         buf.free();
         return sum;
     }
-
-    // ========================================================================
-    // 2. Deep Copy (buf.copy())
-    //    Copy a 256-byte buffer, read from copy, release both.
-    // ========================================================================
 
     @Benchmark
     public long ringBuffer_netty() {
@@ -123,6 +114,8 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
+    // Deep Copy (buf.copy())
+    // Copy a 256-byte buffer, read from copy, release both.
     @Benchmark
     public long deepCopy_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL, SMALL);
@@ -131,6 +124,7 @@ public class ByteBufAdvancedBenchmark {
 
         net.hasor.neta.bytebuf.ByteBuf copy = buf.copy();
         long sum = 0;
+
         for (int i = 0; i < 16; i++) {
             sum += copy.readByte();
         }
@@ -139,14 +133,6 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 3. Slice / SliceOff
-    //    Neta sliceOff(n): extract first n readable bytes into new buffer.
-    //    Netty readSlice(n): zero-copy slice sharing underlying memory.
-    //    Different semantics (copy vs zero-copy), but both represent the
-    //    "extract a sub-buffer" user intent.
-    // ========================================================================
-
     @Benchmark
     public long deepCopy_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(SMALL);
@@ -154,6 +140,7 @@ public class ByteBufAdvancedBenchmark {
 
         io.netty.buffer.ByteBuf copy = buf.copy();
         long sum = 0;
+
         for (int i = 0; i < 16; i++) {
             sum += copy.readByte();
         }
@@ -162,6 +149,11 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
+    // Slice / SliceOff
+    // Neta sliceOff(n): extract first n readable bytes into new buffer.
+    // Netty readSlice(n): zero-copy slice sharing underlying memory.
+    // Different semantics (copy vs zero-copy), but both represent the
+    // "extract a sub-buffer" user intent.
     @Benchmark
     public long sliceOff_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL, SMALL);
@@ -170,6 +162,7 @@ public class ByteBufAdvancedBenchmark {
 
         net.hasor.neta.bytebuf.ByteBuf slice = buf.sliceOff(64);
         long sum = 0;
+
         for (int i = 0; i < 64; i++) {
             sum += slice.readByte();
         }
@@ -178,11 +171,6 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 4. ByteOrder Switch (LITTLE_ENDIAN write + read)
-    //    Write int32 values in LE order, then read back.
-    // ========================================================================
-
     @Benchmark
     public long slice_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(SMALL);
@@ -190,6 +178,7 @@ public class ByteBufAdvancedBenchmark {
 
         io.netty.buffer.ByteBuf slice = buf.readSlice(64);
         long sum = 0;
+
         for (int i = 0; i < 64; i++) {
             sum += slice.readByte();
         }
@@ -198,6 +187,8 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
+    // ByteOrder Switch (LITTLE_ENDIAN write + read)
+    // Write int32 values in LE order, then read back.
     @Benchmark
     public long byteOrderLE_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(512, 512);
@@ -215,12 +206,6 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 5. discardReadBytes Compaction
-    //    Write 200 bytes, read 100, discardReadBytes, write 100 more, read all.
-    //    Tests memory compaction efficiency.
-    // ========================================================================
-
     @SuppressWarnings("deprecation")
     @Benchmark
     public long byteOrderLE_netty() {
@@ -237,6 +222,9 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
+    // discardReadBytes Compaction
+    // Write 200 bytes, read 100, discardReadBytes, write 100 more, read all.
+    // Tests memory compaction efficiency.
     @Benchmark
     public long discardReadBytes_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL, SMALL);
@@ -263,11 +251,6 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 6. String Encode / Decode (protocol text handling)
-    //    Write an HTTP-like header string and read it back.
-    // ========================================================================
-
     @Benchmark
     public long discardReadBytes_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(SMALL);
@@ -288,6 +271,8 @@ public class ByteBufAdvancedBenchmark {
         return sum;
     }
 
+    // String Encode / Decode (protocol text handling)
+    // Write an HTTP-like header string and read it back.
     @Benchmark
     public int stringEncodeDecode_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(256, 256);
@@ -299,13 +284,6 @@ public class ByteBufAdvancedBenchmark {
         buf.free();
         return len;
     }
-
-    // ========================================================================
-    // 7. Complex Protocol Frame (multi-field struct encode/decode)
-    //    Simulates a binary RPC frame:
-    //      magic(2B) + version(1B) + flags(1B) + msgId(4B) + bodyLen(4B) + body(256B)
-    //    Total frame = 268 bytes. Encode + decode in one op.
-    // ========================================================================
 
     @Benchmark
     public int stringEncodeDecode_netty() {
@@ -320,6 +298,10 @@ public class ByteBufAdvancedBenchmark {
         return len;
     }
 
+    // Complex Protocol Frame (multi-field struct encode/decode)
+    // Simulates a binary RPC frame:
+    // magic(2B) + version(1B) + flags(1B) + msgId(4B) + bodyLen(4B) + body(256B)
+    // Total frame = 268 bytes. Encode + decode in one op.
     @Benchmark
     public long protocolFrame_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(512, 512);
@@ -344,12 +326,6 @@ public class ByteBufAdvancedBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
-    // ========================================================================
-    // 8. Buffer auto-growth (write beyond initial capacity)
-    //    Start with 64-byte buffer, write 1024 bytes to force expansion.
-    //    Tests auto-resize efficiency.
-    // ========================================================================
-
     @Benchmark
     public long protocolFrame_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(512);
@@ -373,6 +349,9 @@ public class ByteBufAdvancedBenchmark {
         return magic + version + flags + msgId + bodyLen + readDst[0];
     }
 
+    // Buffer auto-growth (write beyond initial capacity)
+    // Start with 64-byte buffer, write 1024 bytes to force expansion.
+    // Tests auto-resize efficiency.
     @Benchmark
     public int autoGrowth_neta() {
         // Neta auto-expanding buffer: initial=64, max=Integer.MAX_VALUE
@@ -384,11 +363,6 @@ public class ByteBufAdvancedBenchmark {
         buf.free();
         return w;
     }
-
-    // ========================================================================
-    // 9. Byte-by-byte sequential write (worst-case per-byte overhead)
-    //    Writes 1024 individual bytes one at a time.
-    // ========================================================================
 
     @Benchmark
     public int autoGrowth_netty() {
@@ -402,6 +376,8 @@ public class ByteBufAdvancedBenchmark {
         return w;
     }
 
+    // Byte-by-byte sequential write (worst-case per-byte overhead)
+    // Writes 1024 individual bytes one at a time.
     @Benchmark
     public int byteByByteWrite_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(1024, 1024);
@@ -412,12 +388,6 @@ public class ByteBufAdvancedBenchmark {
         buf.free();
         return w;
     }
-
-    // ========================================================================
-    // 10. Bulk NIO ByteBuffer Transfer
-    //     Write from java.nio.ByteBuffer into ByteBuf, then read back into
-    //     another java.nio.ByteBuffer. Tests NIO interop performance.
-    // ========================================================================
 
     @Benchmark
     public int byteByByteWrite_netty() {
@@ -430,6 +400,9 @@ public class ByteBufAdvancedBenchmark {
         return w;
     }
 
+    // Bulk NIO ByteBuffer Transfer
+    // Write from java.nio.ByteBuffer into ByteBuf, then read back into
+    // another java.nio.ByteBuffer. Tests NIO interop performance.
     @Benchmark
     public int nioTransfer_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL, SMALL);
@@ -442,10 +415,6 @@ public class ByteBufAdvancedBenchmark {
         buf.free();
         return nioDstBuffer.position();
     }
-
-    // ========================================================================
-    // Runner
-    // ========================================================================
 
     @Benchmark
     public int nioTransfer_netty() {

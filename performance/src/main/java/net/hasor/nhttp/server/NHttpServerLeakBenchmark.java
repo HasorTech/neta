@@ -71,6 +71,7 @@ public class NHttpServerLeakBenchmark {
 
         FullHttpRequest request = buildMultipartRequest("/api/upload", encoder);
         StreamingServletRequest servletRequest = null;
+
         try {
             servletRequest = StreamingServletRequest.fromFullHttpRequest(request, this.channel, false, this.sessionManager);
             return servletRequest.getFileUploads().size() + servletRequest.getParameterMap().size();
@@ -86,6 +87,7 @@ public class NHttpServerLeakBenchmark {
     public int discardUnreadBodyLifecycle() {
         FullHttpRequest request = buildFormRequest("/api/form", "username=alice&email=alice%40example.com&comment=body-not-read");
         StreamingServletRequest servletRequest = null;
+
         try {
             servletRequest = StreamingServletRequest.fromFullHttpRequest(request, this.channel, false, this.sessionManager);
             servletRequest.discardUnreadBody();

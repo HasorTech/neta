@@ -37,16 +37,13 @@ public class ByteBufMultiThreadBenchmark {
         new Runner(opt).run();
     }
 
-    // ========================================================================
-    // Pooled Heap Allocation - 4 threads (heap vs heap)
-    // ========================================================================
-
     @Setup(Level.Trial)
     public void setup() {
         payload = new byte[SMALL_SIZE];
         new Random(42).nextBytes(payload);
     }
 
+    // Pooled Heap Allocation - 4 threads (heap vs heap)
     @Benchmark
     @Threads(4)
     public int pooledHeapAlloc_4t_neta() {
@@ -55,10 +52,6 @@ public class ByteBufMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // Pooled Heap Allocation - 16 threads
-    // ========================================================================
 
     @Benchmark
     @Threads(4)
@@ -69,6 +62,7 @@ public class ByteBufMultiThreadBenchmark {
         return cap;
     }
 
+    // Pooled Heap Allocation - 16 threads
     @Benchmark
     @Threads(16)
     public int pooledHeapAlloc_16t_neta() {
@@ -77,10 +71,6 @@ public class ByteBufMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // Pooled Heap Allocation - 32 threads
-    // ========================================================================
 
     @Benchmark
     @Threads(16)
@@ -91,6 +81,7 @@ public class ByteBufMultiThreadBenchmark {
         return cap;
     }
 
+    // Pooled Heap Allocation - 32 threads
     @Benchmark
     @Threads(32)
     public int pooledHeapAlloc_32t_neta() {
@@ -99,11 +90,6 @@ public class ByteBufMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // Multi-thread Write+Read pipeline - 8 threads (pooled heap)
-    //   Write 256 bytes, markWriter, read 32 bytes back
-    // ========================================================================
 
     @Benchmark
     @Threads(32)
@@ -114,6 +100,8 @@ public class ByteBufMultiThreadBenchmark {
         return cap;
     }
 
+    // Multi-thread Write+Read pipeline - 8 threads (pooled heap)
+    // Write 256 bytes, markWriter, read 32 bytes back
     @Benchmark
     @Threads(8)
     public long mixedPipeline_8t_neta() {
@@ -129,10 +117,6 @@ public class ByteBufMultiThreadBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // Multi-thread Unpooled Heap - 8 threads
-    // ========================================================================
-
     @Benchmark
     @Threads(8)
     public long mixedPipeline_8t_netty() {
@@ -147,6 +131,7 @@ public class ByteBufMultiThreadBenchmark {
         return sum;
     }
 
+    // Multi-thread Unpooled Heap - 8 threads
     @Benchmark
     @Threads(8)
     public int heapAlloc_8t_neta() {
@@ -155,10 +140,6 @@ public class ByteBufMultiThreadBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // Runner
-    // ========================================================================
 
     @Benchmark
     @Threads(8)

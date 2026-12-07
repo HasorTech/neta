@@ -47,6 +47,7 @@ public class ByteBufLeakBenchmark {
                 buf.release();
             }
         }
+
         return written;
     }
 
@@ -62,6 +63,7 @@ public class ByteBufLeakBenchmark {
                 buf.release();
             }
         }
+
         return written;
     }
 

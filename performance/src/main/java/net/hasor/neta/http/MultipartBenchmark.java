@@ -61,13 +61,12 @@ public class MultipartBenchmark {
         COMPLEX_BODY_BYTES = COMPLEX_MULTIPART_BODY.getBytes(StandardCharsets.UTF_8);
     }
 
-    // ========================= Neta Multipart Decode =========================
-
     public static void main(String[] args) throws RunnerException {
         Options opt = new OptionsBuilder().include(MultipartBenchmark.class.getSimpleName()).build();
         new Runner(opt).run();
     }
 
+    // Multipart Decode
     @Benchmark
     public int neta_decodeSimpleMultipart() {
         ByteBuf body = ByteBufAllocator.DEFAULT.buffer(SIMPLE_BODY_BYTES.length, Integer.MAX_VALUE);
@@ -75,6 +74,7 @@ public class MultipartBenchmark {
         body.markWriter();
         List<FileUpload> parts = MultipartDecoder.decode(body, BOUNDARY);
         int size = parts.size();
+
         for (FileUpload part : parts) {
             part.content().free();
         }
@@ -103,14 +103,13 @@ public class MultipartBenchmark {
         body.markWriter();
         List<FileUpload> parts = MultipartDecoder.decode(body, BOUNDARY);
         int size = parts.size();
+
         for (FileUpload part : parts) {
             part.content().free();
         }
         body.free();
         return size;
     }
-
-    // ========================= Neta Multipart Encode =========================
 
     @Benchmark
     public int netty_decodeComplexMultipart() {
@@ -126,6 +125,7 @@ public class MultipartBenchmark {
         return size;
     }
 
+    // Multipart Encode
     @Benchmark
     public byte[] neta_encodeSimpleMultipart() {
         MultipartEncoder encoder = new MultipartEncoder(BOUNDARY, StandardCharsets.UTF_8);
@@ -162,8 +162,6 @@ public class MultipartBenchmark {
         return encoder.encode();
     }
 
-    // ========================= Boundary Extraction =========================
-
     @Benchmark
     public io.netty.buffer.ByteBuf netty_encodeFileMultipart() throws Exception {
         io.netty.handler.codec.http.DefaultFullHttpRequest request = new io.netty.handler.codec.http.DefaultFullHttpRequest(io.netty.handler.codec.http.HttpVersion.HTTP_1_1, io.netty.handler.codec.http.HttpMethod.POST, "/upload");
@@ -186,8 +184,7 @@ public class MultipartBenchmark {
         return content;
     }
 
-    // ========================= Main =========================
-
+    // Boundary Extraction
     @Benchmark
     public String neta_extractBoundary() {
         return MultipartDecoder.extractBoundary("multipart/form-data; boundary=----WebKitFormBoundaryABC123");

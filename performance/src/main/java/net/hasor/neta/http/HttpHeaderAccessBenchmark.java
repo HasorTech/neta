@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCountUtil;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
@@ -37,9 +38,8 @@ public class HttpHeaderAccessBenchmark {
     @Param({ "decode", "lookup", "first", "repeat" })
     public String access;
 
-    private final byte[][]           packets  = new byte[16][];
-    private final String[][]         queries  = new String[16][];
-    private final int[]              expected = new int[16];
+    private final byte[][]           packets = new byte[16][];
+    private final String[][]         queries = new String[16][];
     private       int                cursor;
     private       NetManager         manager;
     private       VrtChannel         channel;
@@ -50,31 +50,24 @@ public class HttpHeaderAccessBenchmark {
     public void setupTrial() throws IOException {
         for (int variant = 0; variant < this.packets.length; variant++) {
             String[] names = new String[this.headerCount];
-            String[] values = new String[this.headerCount];
             StringBuilder wire = new StringBuilder("GET /headers/" + variant + " HTTP/1.1\r\n");
+
             for (int i = 0; i < this.headerCount; i++) {
                 names[i] = "X-" + variant + '-' + i + "-a".repeat(1 + (i + variant) % 7);
-                values[i] = "value-" + variant + '-' + i;
+                String value = "value-" + variant + '-' + i;
                 if (i == 1) {
                     names[i] = "Host";
-                    values[i] = "headers-" + variant + ".example";
+                    value = "headers-" + variant + ".example";
                 }
                 if (i == this.headerCount - 2) {
-                    names[i] = names[0].toLowerCase(Locale.ROOT);
+                    names[i] = StringUtils.lowerCase(names[0], Locale.ROOT);
                 }
-                wire.append(names[i]).append(": ").append(values[i]).append("\r\n");
+                wire.append(names[i]).append(": ").append(value).append("\r\n");
             }
             this.packets[variant] = wire.append("\r\n").toString().getBytes(StandardCharsets.US_ASCII);
-            this.queries[variant] = new String[] { names[0].toUpperCase(Locale.ROOT), names[this.headerCount / 2 - 1], names[this.headerCount - 1], "X-absent-" + variant };
-            int value = this.headerCount;
-            if ("lookup".equals(this.access)) {
-                value += 3;
-            } else if (!"decode".equals(this.access)) {
-                int passes = "repeat".equals(this.access) ? 4 : 1;
-                value += passes * (values[0].hashCode() + values[this.headerCount / 2 - 1].hashCode() + values[this.headerCount - 1].hashCode());
-            }
-            this.expected[variant] = value;
+            this.queries[variant] = new String[] { StringUtils.upperCase(names[0], Locale.ROOT), names[this.headerCount / 2 - 1], names[this.headerCount - 1], "X-absent-" + variant };
         }
+
         this.manager = new NetManager();
         this.channel = (VrtChannel) this.manager.connectSync(new VrtSocketAddress(183), ctx -> ctx.addLastDecoder("decoder", new HttpRequestDecoder()), VrtSoConfig.asServer());
         this.netty = new EmbeddedChannel(new io.netty.handler.codec.http.HttpRequestDecoder());
@@ -104,16 +97,17 @@ public class HttpHeaderAccessBenchmark {
         int index = this.cursor++ & 15;
         Object[] out = this.channel.receiveDataAndReturning(ByteBuf.wrap(this.packets[index]));
         int observed = 0;
+
         try {
             for (Object item : out) {
                 if (item instanceof HttpHeaders headers) {
                     observed += headers.headerSize();
-                    if ("lookup".equals(this.access)) {
+                    if (StringUtils.equalsIgnoreCase("lookup", this.access)) {
                         for (String name : this.queries[index]) {
                             observed += headers.containsHeader(name) ? 1 : 0;
                         }
-                    } else if (!"decode".equals(this.access)) {
-                        for (int pass = 0; pass < ("repeat".equals(this.access) ? 4 : 1); pass++) {
+                    } else if (!StringUtils.equalsIgnoreCase("decode", this.access)) {
+                        for (int pass = 0; pass < (StringUtils.equalsIgnoreCase("repeat", this.access) ? 4 : 1); pass++) {
                             for (String name : this.queries[index]) {
                                 String value = headers.getString(name);
                                 observed += value != null ? value.hashCode() : 0;
@@ -145,12 +139,12 @@ public class HttpHeaderAccessBenchmark {
                 if (item instanceof io.netty.handler.codec.http.HttpMessage message) {
                     io.netty.handler.codec.http.HttpHeaders headers = message.headers();
                     observed += headers.size();
-                    if ("lookup".equals(this.access)) {
+                    if (StringUtils.equalsIgnoreCase("lookup", this.access)) {
                         for (String name : this.queries[index]) {
                             observed += headers.contains(name) ? 1 : 0;
                         }
-                    } else if (!"decode".equals(this.access)) {
-                        for (int pass = 0; pass < ("repeat".equals(this.access) ? 4 : 1); pass++) {
+                    } else if (!StringUtils.equalsIgnoreCase("decode", this.access)) {
+                        for (int pass = 0; pass < (StringUtils.equalsIgnoreCase("repeat", this.access) ? 4 : 1); pass++) {
                             for (String name : this.queries[index]) {
                                 String value = headers.get(name);
                                 observed += value != null ? value.hashCode() : 0;
@@ -162,10 +156,7 @@ public class HttpHeaderAccessBenchmark {
                 ReferenceCountUtil.release(item);
             }
         }
-        return observed;
-    }
 
-    int expectedNext() {
-        return this.expected[this.cursor & 15];
+        return observed;
     }
 }

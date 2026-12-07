@@ -32,7 +32,6 @@
  *   write-then-read. Netty does not require this step.
  */
 package net.hasor.neta.bytebuf;
-
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -78,10 +77,6 @@ public class ByteBufBenchmark {
         new Runner(opt).run();
     }
 
-    // ========================================================================
-    // 1. Pooled Heap Buffer Allocation (heap vs heap, fair comparison)
-    // ========================================================================
-
     @Setup(Level.Trial)
     public void setup() {
         Random rng = new Random(42);
@@ -110,6 +105,7 @@ public class ByteBufBenchmark {
         frag4 = new byte[] { 13, 14, 15, 16 };
     }
 
+    // Pooled Heap Buffer Allocation (heap vs heap, fair comparison)
     @Benchmark
     public int pooledHeapAlloc_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.POOLED_HEAP_ALLOCATOR.pooledBuffer(SMALL_SIZE);
@@ -117,10 +113,6 @@ public class ByteBufBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 2. Pooled Direct Buffer Allocation (direct vs direct, fair comparison)
-    // ========================================================================
 
     @Benchmark
     public int pooledHeapAlloc_netty() {
@@ -130,6 +122,7 @@ public class ByteBufBenchmark {
         return cap;
     }
 
+    // Pooled Direct Buffer Allocation (direct vs direct, fair comparison)
     @Benchmark
     public int pooledDirectAlloc_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.POOLED_DIRECT_ALLOCATOR.pooledBuffer(SMALL_SIZE);
@@ -137,10 +130,6 @@ public class ByteBufBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 3. Unpooled Heap Buffer Allocation
-    // ========================================================================
 
     @Benchmark
     public int pooledDirectAlloc_netty() {
@@ -150,6 +139,7 @@ public class ByteBufBenchmark {
         return cap;
     }
 
+    // Unpooled Heap Buffer Allocation
     @Benchmark
     public int heapAlloc_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL_SIZE, SMALL_SIZE);
@@ -157,10 +147,6 @@ public class ByteBufBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 4. Unpooled Direct Buffer Allocation
-    // ========================================================================
 
     @Benchmark
     public int heapAlloc_netty() {
@@ -170,6 +156,7 @@ public class ByteBufBenchmark {
         return cap;
     }
 
+    // Unpooled Direct Buffer Allocation
     @Benchmark
     public int directAlloc_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_DIRECT_ALLOCATOR.buffer(SMALL_SIZE, SMALL_SIZE);
@@ -177,11 +164,6 @@ public class ByteBufBenchmark {
         buf.free();
         return cap;
     }
-
-    // ========================================================================
-    // 5. Sequential Write (byte + int32 + int64 + byte[])
-    //    100 rounds of (1+4+8)=13 bytes + 256 bytes = 1556 bytes total.
-    // ========================================================================
 
     @Benchmark
     public int directAlloc_netty() {
@@ -191,6 +173,8 @@ public class ByteBufBenchmark {
         return cap;
     }
 
+    // Sequential Write (byte + int32 + int64 + byte[])
+    // 100 rounds of (1+4+8)=13 bytes + 256 bytes = 1556 bytes total.
     @Benchmark
     public int seqWrite_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(MEDIUM_SIZE, MEDIUM_SIZE);
@@ -204,11 +188,6 @@ public class ByteBufBenchmark {
         buf.free();
         return written;
     }
-
-    // ========================================================================
-    // 6. Sequential Read (byte + int32 + int64 + byte[])
-    //    Includes buffer alloc + data write + markWriter() as setup overhead.
-    // ========================================================================
 
     @Benchmark
     public int seqWrite_netty() {
@@ -224,6 +203,8 @@ public class ByteBufBenchmark {
         return written;
     }
 
+    // Sequential Read (byte + int32 + int64 + byte[])
+    // Includes buffer alloc + data write + markWriter() as setup overhead.
     @Benchmark
     public long seqRead_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(MEDIUM_SIZE, MEDIUM_SIZE);
@@ -242,13 +223,6 @@ public class ByteBufBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 7. Random Access Read (getByte at 1024 random offsets)
-    //    Neta getByte(offset) is relative to readerIndex.
-    //    Netty getByte(index) is absolute from index 0.
-    //    Both read 1024 random positions from a 256-byte buffer.
-    // ========================================================================
-
     @Benchmark
     public long seqRead_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(MEDIUM_SIZE);
@@ -266,6 +240,10 @@ public class ByteBufBenchmark {
         return sum;
     }
 
+    // Random Access Read (getByte at 1024 random offsets)
+    // Neta getByte(offset) is relative to readerIndex.
+    // Netty getByte(index) is absolute from index 0.
+    // Both read 1024 random positions from a 256-byte buffer.
     @Benchmark
     public long randomAccessRead_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(SMALL_SIZE, SMALL_SIZE);
@@ -280,11 +258,6 @@ public class ByteBufBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 8. Mixed Read-Write Pipeline (simulate protocol encode/decode)
-    //    Writes a length-prefixed message then reads it back.
-    // ========================================================================
-
     @Benchmark
     public long randomAccessRead_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(SMALL_SIZE);
@@ -298,6 +271,8 @@ public class ByteBufBenchmark {
         return sum;
     }
 
+    // Mixed Read-Write Pipeline (simulate protocol encode/decode)
+    // Writes a length-prefixed message then reads it back.
     @Benchmark
     public long mixedPipeline_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(1024, 1024);
@@ -314,17 +289,6 @@ public class ByteBufBenchmark {
         return len + payload[0];
     }
 
-    // ========================================================================
-    // 9. Composite Buffer (assemble 4 fragments, sequential read)
-    //    Both frameworks: wrap + composite assembly + read all + release.
-    //    Neta: addComponents() calls retain() on each component (refCnt: 1->2).
-    //          Releasing original refs transfers ownership to composite, so
-    //          composite.free() fully cleans up (refCnt: 1->0 for each).
-    //    Netty: addComponent(true, wrappedBuf) takes ownership directly.
-    //          composite.release() fully releases all components.
-    //    Neta: addComponent(...) transfers ownership directly.
-    // ========================================================================
-
     @Benchmark
     public long mixedPipeline_netty() {
         io.netty.buffer.ByteBuf buf = UnpooledByteBufAllocator.DEFAULT.heapBuffer(1024);
@@ -340,6 +304,7 @@ public class ByteBufBenchmark {
         return len + payload[0];
     }
 
+    // Both adapters transfer the four wrapped fragments to the composite; releasing it releases them.
     @Benchmark
     public long compositeRead_neta() {
         net.hasor.neta.bytebuf.ByteBuf b1 = net.hasor.neta.bytebuf.ByteBuf.wrap(frag1);
@@ -363,11 +328,6 @@ public class ByteBufBenchmark {
         return sum;
     }
 
-    // ========================================================================
-    // 10. Large Payload Write & Read (64KB)
-    //     Uses pre-allocated dst array to avoid measuring array allocation.
-    // ========================================================================
-
     @Benchmark
     public long compositeRead_netty() {
         io.netty.buffer.CompositeByteBuf composite = io.netty.buffer.Unpooled.compositeBuffer(4);
@@ -386,6 +346,8 @@ public class ByteBufBenchmark {
         return sum;
     }
 
+    // Large Payload Write & Read (64KB)
+    // Uses pre-allocated dst array to avoid measuring array allocation.
     @Benchmark
     public long largePayload_neta() {
         net.hasor.neta.bytebuf.ByteBuf buf = ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR.buffer(LARGE_SIZE, LARGE_SIZE);
@@ -396,10 +358,6 @@ public class ByteBufBenchmark {
         buf.free();
         return largeDst[0] + largeDst[LARGE_SIZE - 1];
     }
-
-    // ========================================================================
-    // Runner
-    // ========================================================================
 
     @Benchmark
     public long largePayload_netty() {

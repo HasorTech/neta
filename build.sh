@@ -19,13 +19,17 @@ Usage:
   ./build.sh install [test] [gradle options...]
   ./build.sh deploy  [test] [gradle options...]
   ./build.sh release [deploy] [test] [gradle options...]
+  ./build.sh test [gradle options...]
+  ./build.sh performance [gradle options...] [--args 'JMH options']
 
 Commands:
   package    Clean and build packages; tests are skipped unless test is present.
   install    Build packages and publish to the local repository.
   deploy     Build and publish locally, then upload signed packages to Maven Central.
   release    Prepare a release commit and tag, then the next development version.
-  test       Enable unit tests; can also be used alone to build and test.
+  test       Build and run the test suite, or enable it for package/install/deploy/release.
+  performance  Build and run JMH benchmarks. Use --args '-l' to list them.
+               Choose test or performance; run them as separate commands.
 EOF
     if [[ -n "$web_project" || ${#web_command[@]} -gt 0 ]]; then
         echo '  web        Build the project frontend.'
@@ -53,6 +57,7 @@ Windows (CMD or PowerShell, JDK 17):
   .\gradlew.bat build
 EOF
     printf '  .\\gradlew.bat %s\n' "$local_publish_task"
+    echo '  .\gradlew.bat :performance:jmh'
     if [[ -n "$plugin_build" ]]; then
         printf '  .\\gradlew.bat --include-build %s :%s:publishToMavenLocal\n' "$plugin_build" "${plugin_build##*/}"
     fi
@@ -177,6 +182,7 @@ mode_explicit=false
 run_tests=false
 run_nxn=false
 web_only=false
+performance_only=false
 dry_run=false
 release_deploy=false
 gradle_args=()
@@ -199,6 +205,12 @@ while [[ $# -gt 0 ]]; do
         test) run_tests=true ;;
         web) web_only=true ;;
         nxn) run_nxn=true ;;
+        performance) performance_only=true ;;
+        --args)
+            if [[ $# -lt 2 ]]; then echo "$1 requires a value." >&2; exit 2; fi
+            gradle_args+=("--args=$2")
+            shift
+            ;;
         --dry-run|-m) dry_run=true; gradle_args+=("$1") ;;
         -p|--project-dir|--include-build|--project-cache-dir|--priority|\
         -g|--gradle-user-home|-x|--exclude-task|-P|--project-prop|-D|--system-prop|\
@@ -214,6 +226,14 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+
+if [[ "$performance_only" == true ]]; then
+    if [[ "$mode_explicit" == true || "$run_tests" == true || "$web_only" == true || "$run_nxn" == true ]]; then
+        echo 'Use performance as a standalone benchmark command.' >&2
+        exit 2
+    fi
+    exec ./gradlew :performance:jmh "${gradle_args[@]}"
+fi
 
 if [[ "$web_only" == true ]]; then
     if [[ ${#web_command[@]} -gt 0 ]]; then
