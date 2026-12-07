@@ -25,6 +25,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
+
 /**
  * Selector-driven server-side transport implementation built on the JDK SCTP API.
  * <p>The server owns a listening {@link SctpServerChannel}, accepts native SCTP sockets,
@@ -52,16 +53,16 @@ import net.hasor.neta.channel.*;
  * @see SctpSoConfig
  */
 class SctpAsyncServerChannel implements AsyncServerChannel {
-    private static final Logger     logger = Logger.getLogger(SctpAsyncServerChannel.class);
-    private final long              channelId;
-    private final SctpServerChannel channel;
-    private final Selector          selector;
-    private final SoContextService  context;
-    private final InetSocketAddress listenAddr;
-    private final SctpSoConfig      soConfig;
+    private static final Logger            logger = Logger.getLogger(SctpAsyncServerChannel.class);
+    private final        long              channelId;
+    private final        SctpServerChannel channel;
+    private final        Selector          selector;
+    private final        SoContextService  context;
+    private final        InetSocketAddress listenAddr;
+    private final        SctpSoConfig      soConfig;
     //
-    private final ByteBufAllocator bufAllocator;
-    private final ByteBuffer       receiveBuffer;
+    private final        ByteBufAllocator  bufAllocator;
+    private final        ByteBuffer        receiveBuffer;
 
     SctpAsyncServerChannel(long channelId, SctpServerChannel channel, SoContext context, SocketAddress listenAddr, SoConfig soConfig) throws IOException {
         this.channelId = channelId;
@@ -127,18 +128,9 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
      */
     @Override
     public NetListen bind(ProtoInitializer initializer) throws IOException {
-        // create
         SctpSoConfigUtils.configListen(this.soConfig, this.channel);
-        NetListen listen = new SctpNetListen(//
-                this.channelId,              //
-                this.listenAddr,             //
-                this.listenAddr.getPort(),   //
-                this,                        //
-                initializer,                 //
-                this.context,                //
-                this.soConfig);
+        NetListen listen = new SctpNetListen(this.listenAddr, this, initializer, this.context);
 
-        // init & start
         Map<Object, SctpChannel> channelMap = new ConcurrentHashMap<>();
         Set<SocketAddress> localAddr;
         try {
@@ -147,7 +139,6 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             this.channel.configureBlocking(false);
             this.channel.register(this.selector, SelectionKey.OP_ACCEPT);
 
-            // start receive loop
             localAddr = this.channel.getAllLocalAddresses();
         } catch (Throwable e) {
             SoBindException ee = e instanceof SoBindException ? (SoBindException) e : new SoBindException(e.getMessage(), e);
@@ -219,26 +210,17 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             return;
         }
 
-        this.receiveBuffer.clear();
-        MessageInfo info = socket.receive(this.receiveBuffer, this.context, channel.notificationHandler());
-        if (info == null) {
-            return;
-        }
-
-        this.fireRcvData(channel, info, this.receiveBuffer);
-        if (!info.isComplete()) {
-            while (true) {
-                this.receiveBuffer.clear();
-                info = socket.receive(this.receiveBuffer, this.context, channel.notificationHandler());
-                if (info == null) {
-                    break;
-                }
-                this.fireRcvData(channel, info, this.receiveBuffer);
-                if (info.isComplete()) {
-                    break;
-                }
+        // An SCTP message may span several receives. Deliver each fragment with its own metadata.
+        MessageInfo info;
+        do {
+            this.receiveBuffer.clear();
+            info = socket.receive(this.receiveBuffer, channel, SctpNotificationHandler.INSTANCE);
+            if (info == null) {
+                return;
             }
-        }
+
+            this.fireRcvData(channel, info, this.receiveBuffer);
+        } while (!info.isComplete());
     }
 
     private void fireRcvData(SctpChannel socket, MessageInfo info, ByteBuffer receiveBuffer) {
@@ -246,8 +228,9 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
         receiveBuffer.flip();
         byteBuf.writeBuffer(receiveBuffer);
         byteBuf.markWriter();
+
         int readableBytes = byteBuf.readableBytes();
-        socket.getNetMonitor().updateRcvCounter(readableBytes);
+        socket.getMonitor().updateRcvCounter(readableBytes);
         if (logger.isDebugEnabled()) {
             logger.debug("rcv(" + this.channelId + ") the receive " + readableBytes + " bytes");
         }
@@ -274,16 +257,14 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             return null;
         }
 
-        // create & init
         long newChannelId = this.context.nextID();
         try {
-            channel = this.newChannel(listen, new SctpAsyncChannel(newChannelId, sctpChannel, localAddr, remoteAddr, this.context, this.soConfig));
+            SctpAsyncChannel accepted = new SctpAsyncChannel(newChannelId, sctpChannel, localAddr, remoteAddr, this.context, this.soConfig);
+            channel = new SctpChannel(listen, listen.getInitializer(), accepted, this.context);
             this.context.initChannel(channel, true);
 
-            //
-            final com.sun.nio.sctp.SctpChannel sctpKey = sctpChannel;
-            channelMap.put(sctpKey, channel);
-            channel.onClose(c -> channelMap.remove(sctpKey));
+            channelMap.put(sctpChannel, channel);
+            channel.onClose(c -> channelMap.remove(sctpChannel));
             return channel;
         } catch (Throwable e) {
             logger.error("ERROR: AcceptFailed, " + e.getMessage(), e);
@@ -315,24 +296,6 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             } catch (Exception ignored) {
             }
         }
-    }
-
-    /**
-     * Create the framework-level channel object for an accepted native SCTP channel.
-     * @param forListen the source listener
-     * @param realChannel the underlying asynchronous channel adapter
-     * @return the newly created framework channel
-     * @throws IOException if an I/O error occurs during creation
-     */
-    protected SctpChannel newChannel(NetListen forListen, SctpAsyncChannel realChannel) throws IOException {
-        return new SctpChannel(             //
-                realChannel.getChannelId(), //
-                new NetMonitor(),           //
-                forListen,                  //
-                forListen.getInitializer(), //
-                realChannel,                //
-                this.context                //
-        );
     }
 
     private Future<?> submitTask(DefaultSoTask task) {

@@ -6,13 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.sctp;
-
 import java.net.InetSocketAddress;
-
-import org.junit.Test;
-
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.channel.*;
+import org.junit.jupiter.api.Test;
 
 /**
  * @author 赵永春 (zyc@hasor.net)

@@ -6,24 +6,19 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.sctp;
-
-import static net.hasor.neta.channel.AbstractSoTest.globalConf;
-import static net.hasor.neta.channel.AbstractSoTest.safePort;
-
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
-
-import org.junit.Test;
-
 import com.sun.nio.sctp.MessageInfo;
 import com.sun.nio.sctp.SctpChannel;
-
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import org.junit.jupiter.api.Test;
+import static net.hasor.neta.channel.AbstractSoTest.globalConf;
+import static net.hasor.neta.channel.AbstractSoTest.safePort;
 
 public class SctpJvm2NetaTest {
     private boolean checkSupport() {
@@ -46,20 +41,24 @@ public class SctpJvm2NetaTest {
         NetManager neta = new NetManager(globalConf());
 
         AtomicBoolean sctpRead = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<ByteBuf> observed = new java.util.concurrent.atomic.AtomicReference<>();
+
         ProtoInitializer initializer = ProtoHelper.typed(SctpMessage.class, ByteBuf.class).nextDecoder((ProtoHandler<SctpMessage, String>) (context, src, dst) -> {
             while (src.hasMore()) {
                 SctpMessage msg = src.takeMessage();
                 ByteBuf data = msg.getByteBuf();
-                int len = data.readableBytes();
-                byte[] bytes = new byte[len];
-                data.readBytes(bytes);
-                // The frame decoder usually splits lines or we just read raw bytes.
-                // Assuming Neta SCTP handler delivers ByteBuf payload.
-                String rcv = new String(bytes);
-                if (StringUtils.equals(rcv, "Hello SCTP")) {
-                    sctpRead.set(true);
+                observed.set(data.retain());
+                try {
+                    int len = data.readableBytes();
+                    byte[] bytes = new byte[len];
+                    data.readBytes(bytes);
+                    String rcv = new String(bytes);
+                    if (StringUtils.equals(rcv, "Hello SCTP")) {
+                        sctpRead.set(true);
+                    }
+                } finally {
+                    data.release();
                 }
-                data.markReader();
             }
             return ProtoStatus.Next;
         }).build();
@@ -88,11 +87,21 @@ public class SctpJvm2NetaTest {
                     break;
                 }
             }
+
             if (!sctpRead.get()) {
                 throw new RuntimeException("Test timed out - did not receive data");
             }
         } finally {
-            neta.shutdown();
+            try {
+                neta.shutdown();
+                if (observed.get() != null) {
+                    org.junit.jupiter.api.Assertions.assertEquals(1, observed.get().refCnt(), "only the observer may retain received content");
+                }
+            } finally {
+                if (observed.get() != null) {
+                    observed.get().release();
+                }
+            }
         }
     }
 }

@@ -15,7 +15,9 @@ import com.sun.nio.sctp.SctpServerChannel;
 import com.sun.nio.sctp.SctpSocketOption;
 import com.sun.nio.sctp.SctpStandardSocketOptions;
 import com.sun.nio.sctp.SctpStandardSocketOptions.InitMaxStreams;
+import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * Helper utilities for SCTP configuration.
  * <p>Responsible for detecting the SCTP socket options supported by the current platform and for
@@ -24,7 +26,7 @@ import net.hasor.cobble.logging.Logger;
  * @version : 2023-09-24
  * @see SctpSoConfig
  */
-class SctpSoConfigUtils {
+final class SctpSoConfigUtils {
     private static final Logger                           logger    = Logger.getLogger(SctpSoConfigUtils.class);
     private static final SctpSocketOption<Integer>        SO_SNDBUF = SctpStandardSocketOptions.SO_SNDBUF;
     private static final SctpSocketOption<Integer>        SO_RCVBUF = SctpStandardSocketOptions.SO_RCVBUF;
@@ -56,27 +58,27 @@ class SctpSoConfigUtils {
         try (SctpChannel c = SctpChannel.open()) {
             Set<SctpSocketOption<?>> options = c.supportedOptions();
             for (SctpSocketOption<?> opt : options) {
-                if (opt.name().equals("SCTP_DISABLE_FRAGMENTS")) {
+                if (StringUtils.equalsIgnoreCase("SCTP_DISABLE_FRAGMENTS", opt.name())) {
                     sctpDisableFragments = (SctpSocketOption<Boolean>) opt;
-                } else if (opt.name().equals("SCTP_EXPLICIT_COMPLETE")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_EXPLICIT_COMPLETE", opt.name())) {
                     sctpExplicitComplete = (SctpSocketOption<Boolean>) opt;
-                } else if (opt.name().equals("SCTP_FRAGMENT_INTERLEAVE")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_FRAGMENT_INTERLEAVE", opt.name())) {
                     sctpFragmentInterleave = (SctpSocketOption<Integer>) opt;
-                } else if (opt.name().equals("SCTP_INIT_MAXSTREAMS")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_INIT_MAXSTREAMS", opt.name())) {
                     sctpInitMaxStreams = (SctpSocketOption<InitMaxStreams>) opt;
-                } else if (opt.name().equals("SCTP_NODELAY")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_NODELAY", opt.name())) {
                     sctpNoDelay = (SctpSocketOption<Boolean>) opt;
-                } else if (opt.name().equals("SCTP_PRIMARY_ADDR")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_PRIMARY_ADDR", opt.name())) {
                     sctpPrimaryAddr = (SctpSocketOption<SocketAddress>) opt;
-                } else if (opt.name().equals("SCTP_SET_PEER_PRIMARY_ADDR")) {
+                } else if (StringUtils.equalsIgnoreCase("SCTP_SET_PEER_PRIMARY_ADDR", opt.name())) {
                     sctpSetPeerPrimaryAddr = (SctpSocketOption<SocketAddress>) opt;
-                } else if (opt.name().equals("SO_KEEPALIVE")) {
+                } else if (StringUtils.equalsIgnoreCase("SO_KEEPALIVE", opt.name())) {
                     soKeepAlive = (SctpSocketOption<Boolean>) opt;
-                } else if (opt.name().equals("TCP_KEEPIDLE")) {
+                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPIDLE", opt.name())) {
                     tcpKeepIdle = (SctpSocketOption<Integer>) opt;
-                } else if (opt.name().equals("TCP_KEEPINTERVAL")) {
+                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPINTERVAL", opt.name())) {
                     tcpKeepInterval = (SctpSocketOption<Integer>) opt;
-                } else if (opt.name().equals("TCP_KEEPCOUNT")) {
+                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPCOUNT", opt.name())) {
                     tcpKeepCount = (SctpSocketOption<Integer>) opt;
                 }
             }
@@ -95,6 +97,9 @@ class SctpSoConfigUtils {
             TCP_KEEPINTERVAL = tcpKeepInterval;
             TCP_KEEPCOUNT = tcpKeepCount;
         }
+    }
+
+    private SctpSoConfigUtils() {
     }
 
     private static <T> void setOption(SctpServerChannel channel, SctpSocketOption<T> option, T value, String optionName) throws IOException {

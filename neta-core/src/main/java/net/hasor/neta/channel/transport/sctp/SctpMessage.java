@@ -7,14 +7,16 @@
  */
 package net.hasor.neta.channel.transport.sctp;
 import com.sun.nio.sctp.MessageInfo;
+import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+
 /**
  * Represents one SCTP message, including both {@link MessageInfo} and the message body.
  * <p>This type passes SCTP-specific metadata and the actual payload through the protocol pipeline.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
-public class SctpMessage {
+public class SctpMessage implements Release {
     private final MessageInfo info;
     private final ByteBuf     byteBuf;
 
@@ -26,7 +28,7 @@ public class SctpMessage {
     /**
      * Create an SCTP message object.
      * @param info the SCTP message metadata
-     * @param byteBuf the message body buffer
+     * @param byteBuf the owned message body buffer
      * @return the newly created message object
      */
     public static SctpMessage of(MessageInfo info, ByteBuf byteBuf) {
@@ -47,5 +49,11 @@ public class SctpMessage {
      */
     public ByteBuf getByteBuf() {
         return this.byteBuf;
+    }
+
+    /** Release the payload when the pipeline discards the message or completes its send. */
+    @Override
+    public void release() {
+        this.byteBuf.release();
     }
 }

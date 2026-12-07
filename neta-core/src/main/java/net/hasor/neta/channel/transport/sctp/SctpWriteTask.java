@@ -14,50 +14,21 @@ import java.util.concurrent.TimeUnit;
 import com.sun.nio.sctp.MessageInfo;
 import com.sun.nio.sctp.SctpChannel;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+
 /**
- * Task that synchronously sends SCTP messages on a framework task thread and drains the
- * {@link SoSndContext} queue for a single channel.
- * <p>Unlike TCP, every SCTP message carries its own {@link com.sun.nio.sctp.MessageInfo} metadata,
- * including stream ID, sequence information, PPID, and unordered-delivery flags. The framework
- * packages that metadata together with the payload as an {@link SctpMessage}.
- * <p><b>Send loop (following the {@link #doWork(int)} contract inherited from
- * {@link DefaultSoTask}):</b>
- * <pre>
- *   SoSndContext (queue)
- *       │  peekData()
- *       ▼
- *   SoSndData.transferTake() ──▶ SctpMessage (MessageInfo + ByteBuf)
- *       │
- *       ▼
- *   ByteBuf → sndSwapBuf (heap ByteBuffer that expands when needed)
- *       │
- *       ▼
- *   SctpChannel.send(sndSwapBuf, messageInfo)
- *       ├──▶ write > 0: advance the queue and continue if more data exists
- *       ├──▶ write == 0: send buffer is full, retry after delayTask(50ms)
- *       └──▶ exception: handleException() performs retry or cleanup
- * </pre>
- * <p><b>Type handling:</b> when the application writes a raw
- * {@link net.hasor.neta.bytebuf.ByteBuf} instead of an {@link SctpMessage}, the framework wraps it
- * automatically as an {@code SctpMessage} that uses the default outgoing {@code MessageInfo}
- * (stream 0).
- * <p><b>Exception strategy:</b>
- * a send timeout ({@link java.nio.channels.InterruptedByTimeoutException}) triggers retries when {@code sndWriteRetryCount > 0};
- * a closed channel ({@link java.nio.channels.ClosedChannelException}) clears the remaining send queue through {@link net.hasor.neta.channel.SoUnfinishedSndException}.
- * @author 赵永春 (zyc@hasor.net)
- * @version : 2023-09-24
- * @see SctpMessage
- * @see SoSndContext
- * @see net.hasor.neta.channel.DefaultSoTask
+ * Drains outbound SCTP messages on the task executor. Each retry keeps the
+ * original message body, stream, and metadata until the socket accepts it or
+ * the send fails. The queue owns the message until its send future completes.
  */
 class SctpWriteTask extends DefaultSoTask {
-    protected final SoContextService context;
-    private final NetChannel         netChannel;
-    private final NetMonitor         monitor;
-    private final SctpChannel        channel;
-    private final SoSndContext       wContext;
-    //
+    private final SoContextService context;
+    private final NetChannel       netChannel;
+    private final NetMonitor       monitor;
+    private final SctpChannel      channel;
+    private final SoSndContext     wContext;
+
     private SctpMessage sendData;
     private ByteBuffer  sndSwapBuf;
     private int         timeoutRetryCnt = 0;
@@ -86,119 +57,101 @@ class SctpWriteTask extends DefaultSoTask {
      */
     @Override
     protected void doWork(int retryCnt) {
-        // test exit
-        if (this.wContext.isEmpty()) {
+        SoSndData pending = this.wContext.peekData();
+        if (pending == null) {
             this.finishTask();
             return;
         }
         if (!this.channel.isOpen()) {
-            SoUnfinishedSndException err = new SoUnfinishedSndException("channel is closed.");
-            context.notifySndChannelException(this.netChannel.getChannelId(), true, err);
-            this.wContext.purge(err);
-            this.finishTask();
+            SoUnfinishedSndException failure = new SoUnfinishedSndException("channel is closed.");
+            this.stopSending(failure, failure);
             return;
         }
 
-        // prepare
         if (this.sendData == null) {
-            SoSndData sndData = this.wContext.peekData();
-            Object rawData = sndData.transferTake();
-            if (rawData instanceof SctpMessage) {
-                this.sendData = (SctpMessage) rawData;
-            } else if (rawData instanceof net.hasor.neta.bytebuf.ByteBuf) {
-                this.sendData = SctpMessage.of(MessageInfo.createOutgoing(null, 0), (net.hasor.neta.bytebuf.ByteBuf) rawData);
+            Object next = pending.transferTake();
+            if (next instanceof SctpMessage message) {
+                this.sendData = message;
+            } else if (next instanceof ByteBuf payload) {
+                this.sendData = SctpMessage.of(MessageInfo.createOutgoing(null, 0), payload);
             }
         }
 
-        // send
         if (this.sendData != null) {
             try {
-                int readable = this.sendData.getByteBuf().readableBytes();
-                if (this.sndSwapBuf == null || this.sndSwapBuf.capacity() < readable) {
+                ByteBuf payload = this.sendData.getByteBuf();
+                int readable = payload.readableBytes();
+                if (this.sndSwapBuf.capacity() < readable) {
                     this.sndSwapBuf = ByteBuffer.allocate(readable);
                 } else {
                     this.sndSwapBuf.clear();
                     this.sndSwapBuf.limit(readable);
                 }
-                this.sendData.getByteBuf().readBuffer(this.sndSwapBuf);
-                this.sndSwapBuf.flip();
 
-                int write = this.channel.send(this.sndSwapBuf, this.sendData.getInfo());
-                if (write == 0) {
+                // Leave the payload cursor in place until this message has finished.
+                payload.getBuffer(0, this.sndSwapBuf, readable);
+                this.sndSwapBuf.flip();
+                int written = this.channel.send(this.sndSwapBuf, this.sendData.getInfo());
+                if (written == 0) {
                     this.delayTask(50, TimeUnit.MILLISECONDS);
                     return;
-                } else {
-                    this.monitor.updateSndCounter(write);
-                    this.sendData = null;
                 }
-            } catch (Exception e) {
-                if (this.handleException(e, this.wContext)) {
-                    return;
-                }
+
+                this.monitor.updateSndCounter(written);
+                this.sendData = null;
+                this.timeoutRetryCnt = 0;
+            } catch (Exception failure) {
+                this.handleException(failure);
+                return;
             }
         }
 
-        // try finish
-        if (this.sendData == null) {
-            SoSndData sndData = this.wContext.peekData();
-            if (!sndData.hasReadable()) {
-                this.wContext.popData();
-                this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-                    sndData.completed();
-                });
+        if (!pending.hasReadable()) {
+            SoSndData sent = this.wContext.popData();
+            if (sent != null) {
+                this.submitTask(new SoDelayTask(0)).onFinal(f -> sent.completed());
             }
         }
-
-        // loop
         this.continueTask();
     }
 
-    /**
-     * Handle an exception thrown during the send phase.
-     * @param e the captured exception
-     * @param wContext the send context
-     * @return true if the current doWork call should stop immediately, or false to continue with
-     * the remaining cleanup logic
-     */
-    private boolean handleException(Throwable e, SoSndContext wContext) {
-        long channelId = this.netChannel.getChannelId();
-
-        if (e instanceof InterruptedByTimeoutException) {
-            SctpSoConfig cfg = (SctpSoConfig) this.netChannel.getConfig();
-            int maxRetry = cfg.getSndWriteRetryCount();
-            if (maxRetry > 0 && this.timeoutRetryCnt < maxRetry) {
+    private void handleException(Exception cause) {
+        if (cause instanceof InterruptedByTimeoutException) {
+            SctpSoConfig config = (SctpSoConfig) this.netChannel.getConfig();
+            if (this.timeoutRetryCnt < config.getSndWriteRetryCount()) {
                 this.timeoutRetryCnt++;
-                this.delayTask(cfg.getSndWriteRetryIntervalMs(), TimeUnit.MILLISECONDS);
-                return true; // retry after delay
+                this.delayTask(config.getSndWriteRetryIntervalMs(), TimeUnit.MILLISECONDS);
+                return;
             }
-            // retries exhausted (or maxRetry = 0): notify and discard this message
-            String retryInfo = maxRetry > 0 ? ", tried " + this.timeoutRetryCnt + " time(s)" : "";
-            this.timeoutRetryCnt = 0;
-            this.sendData = null;
-            String errorMsg = "send data timeout with " + this.netChannel.getConfig().getSoWriteTimeoutMs() + " milliseconds" + retryInfo + ".";
-            this.context.notifySndChannelException(channelId, false, new SoWriteTimeoutException(errorMsg));
-            return false; // fall through: try-finish will pop the discarded item
-        }
 
-        SoException finalErr;
-        if (e instanceof ClosedChannelException || e instanceof ShutdownChannelGroupException) {
-            finalErr = new SoCloseException(e.getMessage(), e);
-            this.context.notifySndChannelException(channelId, true, finalErr);
-            this.purgeSndData(e, wContext);
+            String retryInfo = this.timeoutRetryCnt > 0 ? ", tried " + this.timeoutRetryCnt + " time(s)" : "";
+            String error = "send data timeout with " + config.getSoWriteTimeoutMs() + " milliseconds" + retryInfo + ".";
+            this.failCurrentSend(new SoWriteTimeoutException(error));
+        } else if (cause instanceof ClosedChannelException || cause instanceof ShutdownChannelGroupException) {
+            this.stopSending(new SoCloseException(cause.getMessage(), cause), cause);
         } else {
-            finalErr = new SoSndException(e.getMessage(), e);
-            this.context.notifySndChannelException(channelId, false, finalErr);
+            this.failCurrentSend(new SoSndException(cause.getMessage(), cause));
         }
-        return false;
     }
 
-    private void purgeSndData(Throwable e, SoSndContext wContext) {
-        while (!wContext.isEmpty()) {
-            SoSndData sndData = wContext.popData();
-            this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-                sndData.failed(e);
-            });
+    private void failCurrentSend(SoException failure) {
+        this.sendData = null;
+        this.timeoutRetryCnt = 0;
+        SoSndData pending = this.wContext.popData();
+        if (pending != null) {
+            pending.failed(failure);
         }
+
+        this.context.notifySndChannelException(this.netChannel.getChannelId(), false, failure);
+        this.continueTask();
+    }
+
+    private void stopSending(SoException failure, Throwable cause) {
+        this.sendData = null;
+        this.timeoutRetryCnt = 0;
+        this.wContext.purge(cause);
+        this.context.notifySndChannelException(this.netChannel.getChannelId(), true, failure);
+        this.finishTask();
     }
 
     private Future<?> submitTask(DefaultSoTask task) {

@@ -6,250 +6,373 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.sctp;
-
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.InterruptedByTimeoutException;
+import java.nio.channels.spi.SelectorProvider;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import com.sun.nio.sctp.Association;
+import com.sun.nio.sctp.MessageInfo;
+import com.sun.nio.sctp.NotificationHandler;
+import com.sun.nio.sctp.SctpSocketOption;
+import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.DefaultSoTask.SoTaskStatus;
+import net.hasor.neta.channel.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.Test;
-
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.SoContextService;
-import net.hasor.neta.channel.SoSndContext;
-import net.hasor.neta.channel.WriteRetryTestHelper;
-
-/**
- * Unit tests for the write-timeout retry parameters added to {@link SctpSoConfig}
- * and the corresponding retry logic in {@link SctpWriteTask}.
- * <p>The config-parameter tests are always executed. The write-task behavioral tests
- * require {@code com.sun.nio.sctp.SctpChannel} to be loadable (i.e., on Linux with
- * lksctp-tools installed). They are silently skipped on platforms without SCTP support
- * (e.g., stock macOS), consistent with the pattern used in other SCTP tests.</p>
- * @author 赵永春 (zyc@hasor.net)
- */
+@Timeout(15)
 public class SctpSndWriteRetryTest {
+    @Test
+    public void retryConfigurationPreservesSwapCapacities() {
+        SctpSoConfig config = new SctpSoConfig();
+        assertEquals(0, config.getSndWriteRetryCount());
+        assertEquals(50, config.getSndWriteRetryIntervalMs());
 
-    // -------------------------------------------------------------------------
-    // Section 1 – SctpSoConfig parameter defaults & setters (no SCTP needed)
-    // -------------------------------------------------------------------------
+        config.setSwapRcvBuf(32768);
+        config.setSwapSndBuf(8192);
+        config.setSndWriteRetryCount(2);
+        config.setSndWriteRetryIntervalMs(75);
+        assertEquals(2, config.getSndWriteRetryCount());
+        assertEquals(75, config.getSndWriteRetryIntervalMs());
+        assertEquals(32768, config.getSwapRcvBuf());
+        assertEquals(8192, config.getSwapSndBuf());
+    }
 
-    private static boolean isSctpAvailable() {
-        try {
-            Class.forName("com.sun.nio.sctp.SctpChannel");
-            com.sun.nio.sctp.SctpChannel ch = com.sun.nio.sctp.SctpChannel.open();
-            ch.close();
-            return true;
-        } catch (Throwable t) {
+    @Test
+    public void defaultTimeoutFailsTheSendAndReleasesTheBody() throws Throwable {
+        try (Fixture f = new Fixture(new SctpSoConfig())) {
+            MessageInfo info = MessageInfo.createOutgoing(null, 3);
+            ByteBuf buffer = ByteBuf.wrap(new byte[] { 1, 2, 3 });
+            Future<?> sent = f.send(SctpMessage.of(info, buffer));
+            f.socket.outcomes.add(Result.TIMEOUT);
+
+            f.task.run();
+            f.assertAttempt(0, info, new byte[] { 1, 2, 3 });
+            assertEquals(0, f.task.getDelayTime());
+            assertInstanceOf(SoWriteTimeoutException.class, sent.getCause());
+            assertTrue(buffer.isFree());
+
+            f.task.run();
+            assertEquals(SoTaskStatus.Finish, f.task.getStatus());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 10, 50, 150, 300 })
+    public void keepsPayloadAndMetadataUntilRetryExhaustion(int intervalMs) throws Throwable {
+        SctpSoConfig config = new SctpSoConfig();
+        config.setSwapSndBuf(8192);
+        config.setSndWriteRetryCount(3);
+        config.setSndWriteRetryIntervalMs(intervalMs);
+
+        try (Fixture f = new Fixture(config)) {
+            for (int packet = 0; packet < 2; packet++) {
+                byte[] payload = { 7, (byte) packet, 9 };
+                MessageInfo info = MessageInfo.createOutgoing(null, 3 + packet).payloadProtocolID(12).unordered(true);
+                ByteBuf buffer = ByteBuf.wrap(payload);
+                Future<?> sent = f.send(SctpMessage.of(info, buffer));
+                f.socket.attempts.clear();
+                for (int i = 0; i < 4; i++) {
+                    f.socket.outcomes.add(Result.TIMEOUT);
+                }
+
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    f.task.run();
+                    f.assertAttempt(attempt, info, payload);
+                    assertEquals(8192, f.socket.attempts.get(attempt).capacity);
+                    assertEquals(intervalMs, f.task.getDelayTime());
+                    assertEquals(TimeUnit.MILLISECONDS, f.task.getDelayUnit());
+                    assertFalse(sent.isDone());
+                    assertFalse(buffer.isFree());
+                }
+
+                f.task.run();
+                f.assertAttempt(3, info, payload);
+                assertEquals(0, f.task.getDelayTime());
+                assertInstanceOf(SoWriteTimeoutException.class, sent.getCause());
+                assertTrue(buffer.isFree());
+            }
+
+            f.task.run();
+            assertEquals(SoTaskStatus.Finish, f.task.getStatus());
+        }
+    }
+
+    @Test
+    public void successfulRetryDoesNotConsumeTheNextMessagesRetryBudget() throws Throwable {
+        SctpSoConfig config = new SctpSoConfig();
+        config.setSndWriteRetryCount(1);
+        config.setSndWriteRetryIntervalMs(25);
+
+        try (Fixture f = new Fixture(config)) {
+            for (int packet = 0; packet < 2; packet++) {
+                byte[] payload = { 4, (byte) packet };
+                ByteBuf buffer = ByteBuf.wrap(new byte[] { 99, payload[0], payload[1] });
+                buffer.skipReadableBytes(1);
+                Future<?> sent = f.send(buffer);
+                f.socket.attempts.clear();
+                f.socket.outcomes.add(Result.TIMEOUT);
+                f.socket.outcomes.add(Result.BLOCKED);
+                f.socket.outcomes.add(Result.SENT);
+
+                f.task.run();
+                assertEquals(25, f.task.getDelayTime());
+                assertFalse(sent.isDone());
+
+                f.task.run();
+                assertEquals(50, f.task.getDelayTime());
+                assertFalse(sent.isDone());
+
+                f.task.run();
+                assertSame(f.channel, sent.get(3, TimeUnit.SECONDS));
+                assertEquals(3, f.socket.attempts.size());
+                MessageInfo info = f.socket.attempts.get(0).info;
+                assertEquals(0, info.streamNumber());
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    f.assertAttempt(attempt, info, payload);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void socketFailureDropsOnlyTheCurrentBatch() throws Throwable {
+        try (Fixture f = new Fixture(new SctpSoConfig())) {
+            ByteBuf failedBody = ByteBuf.wrap(new byte[] { 11 });
+            ByteBuf discardedTail = ByteBuf.wrap(new byte[] { 12 });
+            Future<?> failed = f.send(failedBody, discardedTail);
+            Future<?> following = f.send(ByteBuf.wrap(new byte[] { 13 }));
+            f.socket.outcomes.add(Result.ERROR);
+            f.socket.outcomes.add(Result.SENT);
+
+            f.task.run();
+            assertInstanceOf(SoSndException.class, failed.getCause());
+            assertTrue(failedBody.isFree());
+            assertTrue(discardedTail.isFree());
+            assertFalse(following.isDone());
+            assertFalse(f.channel.isClose());
+
+            f.task.run();
+            assertSame(f.channel, following.get(3, TimeUnit.SECONDS));
+            assertEquals(2, f.socket.attempts.size());
+            assertArrayEquals(new byte[] { 11 }, f.socket.attempts.get(0).payload);
+            assertArrayEquals(new byte[] { 13 }, f.socket.attempts.get(1).payload);
+        }
+    }
+
+    @Test
+    public void closedSocketFailsEveryPendingBatch() throws Throwable {
+        try (Fixture f = new Fixture(new SctpSoConfig())) {
+            ByteBuf first = ByteBuf.wrap(new byte[] { 21 });
+            ByteBuf second = ByteBuf.wrap(new byte[] { 22 });
+            Future<?> active = f.send(first);
+            Future<?> following = f.send(second);
+            f.socket.outcomes.add(Result.CLOSED);
+
+            f.task.run();
+            assertInstanceOf(ClosedChannelException.class, active.getCause());
+            assertInstanceOf(ClosedChannelException.class, following.getCause());
+            assertTrue(first.isFree());
+            assertTrue(second.isFree());
+            assertTrue(f.channel.isClose());
+            assertEquals(SoTaskStatus.Finish, f.task.getStatus());
+            assertEquals(1, f.socket.attempts.size());
+        }
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        private final SoContextService context = WriteRetryTestHelper.createContextService();
+        private final ProbeSocket      socket  = new ProbeSocket();
+        private final NetChannel       channel;
+        private       SctpWriteTask    task;
+
+        private Fixture(SctpSoConfig config) throws Throwable {
+            SocketAddress address = new InetSocketAddress("127.0.0.1", 12345);
+            try {
+                SctpAsyncChannel transport = new SctpAsyncChannel(1, this.socket, address, address, this.context, config) {
+                    @Override
+                    public void write(NetChannel channel, SoSndContext queue) {
+                        // Keep control of task steps while the channel supplies its real outbound queue.
+                        if (Fixture.this.task == null) {
+                            Fixture.this.task = new SctpWriteTask(channel, Fixture.this.socket, queue, Fixture.this.context);
+                        }
+                    }
+                };
+                this.channel = new SctpChannel(null, stack -> {
+                }, transport, this.context);
+                this.context.initChannel(this.channel, true);
+            } catch (Throwable failure) {
+                this.socket.close();
+                this.context.shutdown();
+                throw failure;
+            }
+        }
+
+        private Future<?> send(Object... data) {
+            Future<?> result = this.channel.sendData(data);
+            assertNotNull(this.task);
+            assertFalse(result.isDone());
+            return result;
+        }
+
+        private void assertAttempt(int index, MessageInfo expected, byte[] bytes) {
+            Attempt attempt = this.socket.attempts.get(index);
+            assertSame(expected, attempt.info);
+            assertArrayEquals(bytes, attempt.payload);
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.channel.closeNow();
+            this.context.shutdown();
+        }
+    }
+
+    private enum Result {
+        TIMEOUT,
+        BLOCKED,
+        SENT,
+        ERROR,
+        CLOSED
+    }
+
+    private static final class Attempt {
+        private final byte[]      payload;
+        private final MessageInfo info;
+        private final int         capacity;
+
+        private Attempt(ByteBuffer source, MessageInfo info) {
+            this.payload = new byte[source.remaining()];
+            source.duplicate().get(this.payload);
+            this.info = info;
+            this.capacity = source.capacity();
+        }
+    }
+
+    private static final class ProbeSocket extends com.sun.nio.sctp.SctpChannel {
+        private final List<Attempt>      attempts = new ArrayList<>();
+        private final ArrayDeque<Result> outcomes = new ArrayDeque<>();
+
+        private ProbeSocket() {
+            super(SelectorProvider.provider());
+        }
+
+        @Override
+        public int send(ByteBuffer source, MessageInfo info) throws IOException {
+            this.attempts.add(new Attempt(source, info));
+            Result result = this.outcomes.remove();
+            if (result == Result.TIMEOUT) {
+                throw new InterruptedByTimeoutException();
+            }
+            if (result == Result.BLOCKED) {
+                return 0;
+            }
+            if (result == Result.ERROR) {
+                throw new IOException("send failed");
+            }
+            if (result == Result.CLOSED) {
+                throw new ClosedChannelException();
+            }
+
+            int bytes = source.remaining();
+            source.position(source.limit());
+            return bytes;
+        }
+
+        @Override
+        public <T> com.sun.nio.sctp.SctpChannel setOption(SctpSocketOption<T> name, T value) {
+            return this;
+        }
+
+        @Override
+        protected void implCloseSelectableChannel() {
+        }
+
+        @Override
+        protected void implConfigureBlocking(boolean block) {
+        }
+
+        @Override
+        public Association association() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public com.sun.nio.sctp.SctpChannel bind(SocketAddress address) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public com.sun.nio.sctp.SctpChannel bindAddress(InetAddress address) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public com.sun.nio.sctp.SctpChannel unbindAddress(InetAddress address) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean connect(SocketAddress address) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean connect(SocketAddress address, int maxOut, int maxIn) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean isConnectionPending() {
             return false;
         }
-    }
 
-    private static SctpMessage makeSctpMessage() {
-        return SctpMessage.of(com.sun.nio.sctp.MessageInfo.createOutgoing(null, 0), net.hasor.neta.bytebuf.ByteBuf.wrap(new byte[] { 1, 2, 3 }));
-    }
-
-    private static SctpWriteTask buildTask(SctpSoConfig cfg) throws Exception {
-        SoContextService ctx = WriteRetryTestHelper.createContextService();
-        NetChannel channel = WriteRetryTestHelper.createNetChannel(cfg, ctx);
-        // SctpChannel and SoSndContext are not accessed by handleException on the
-        // InterruptedByTimeoutException path, so null is safe here.
-        return new SctpWriteTask(channel, null, null, ctx);
-    }
-
-    // -------------------------------------------------------------------------
-    // Section 2 – SctpWriteTask retry logic (via reflection, SCTP platform required)
-    // -------------------------------------------------------------------------
-
-    private static boolean invokeHandleTimeout(SctpWriteTask task) throws Exception {
-        Method m = SctpWriteTask.class.getDeclaredMethod("handleException", Throwable.class, SoSndContext.class);
-        m.setAccessible(true);
-        return (Boolean) m.invoke(task, new InterruptedByTimeoutException(), null);
-    }
-
-    private static void setSendData(SctpWriteTask task, SctpMessage msg) throws Exception {
-        Field f = SctpWriteTask.class.getDeclaredField("sendData");
-        f.setAccessible(true);
-        f.set(task, msg);
-    }
-
-    private static SctpMessage getSendData(SctpWriteTask task) throws Exception {
-        Field f = SctpWriteTask.class.getDeclaredField("sendData");
-        f.setAccessible(true);
-        return (SctpMessage) f.get(task);
-    }
-
-    private static int getTimeoutRetryCnt(SctpWriteTask task) throws Exception {
-        Field f = SctpWriteTask.class.getDeclaredField("timeoutRetryCnt");
-        f.setAccessible(true);
-        return (int) f.get(task);
-    }
-
-    private static ByteBuffer getSndSwapBuf(SctpWriteTask task) throws Exception {
-        Field f = SctpWriteTask.class.getDeclaredField("sndSwapBuf");
-        f.setAccessible(true);
-        return (ByteBuffer) f.get(task);
-    }
-
-    // -------------------------------------------------------------------------
-    // Helpers
-    // -------------------------------------------------------------------------
-
-    @Test
-    public void config_defaultValues() {
-        SctpSoConfig cfg = new SctpSoConfig();
-        assert cfg.getSndWriteRetryCount() == 0 : "default sndWriteRetryCount should be 0";
-        assert cfg.getSndWriteRetryIntervalMs() == 50 : "default sndWriteRetryIntervalMs should be 50";
-    }
-
-    @Test
-    public void config_setters() {
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSndWriteRetryCount(4);
-        cfg.setSndWriteRetryIntervalMs(120);
-        assert cfg.getSndWriteRetryCount() == 4;
-        assert cfg.getSndWriteRetryIntervalMs() == 120;
-    }
-
-    @Test
-    public void config_setterPreservesOtherFields() {
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSwapRcvBuf(32768);
-        cfg.setSwapSndBuf(16384);
-        cfg.setSndWriteRetryCount(2);
-        cfg.setSndWriteRetryIntervalMs(75);
-        assert cfg.getSwapRcvBuf() == 32768;
-        assert cfg.getSwapSndBuf() == 16384;
-        assert cfg.getSndWriteRetryCount() == 2;
-        assert cfg.getSndWriteRetryIntervalMs() == 75;
-    }
-
-    @Test
-    public void writeTask_usesConfiguredSwapSndBuf() throws Exception {
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSwapSndBuf(8192);
-
-        SctpWriteTask task = buildTask(cfg);
-        assert getSndSwapBuf(task).capacity() == 8192 : "sndSwapBuf should honor swapSndBuf";
-    }
-
-    /**
-     * When {@code sndWriteRetryCount == 0} (default), a write timeout must NOT
-     * schedule a retry: {@code handleException} returns {@code false} immediately
-     * and sets {@code sendData} to {@code null}.
-     */
-    @Test
-    public void writeTask_noRetry_timeoutDiscardsImmediately() throws Exception {
-        if (!isSctpAvailable()) {
-            System.out.println("[SKIP] SCTP not available on this platform – skipping writeTask test");
-            return;
+        @Override
+        public boolean finishConnect() {
+            throw new UnsupportedOperationException();
         }
 
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSndWriteRetryCount(0);
-
-        SctpWriteTask task = buildTask(cfg);
-        setSendData(task, makeSctpMessage());
-
-        boolean keepRetrying = invokeHandleTimeout(task);
-
-        assert !keepRetrying : "retryCount=0 → should NOT retry (return false)";
-        assert getSendData(task) == null : "retryCount=0 → sendData must be null (discarded)";
-        assert getTimeoutRetryCnt(task) == 0 : "retryCount=0 → counter stays at 0";
-        assert task.getDelayTime() == 0 : "retryCount=0 → no delay should be scheduled";
-    }
-
-    /**
-     * When {@code sndWriteRetryCount == N}, the first N timeouts schedule retries
-     * and the (N+1)-th discards.
-     */
-    @Test
-    public void writeTask_retryCount3_retriesNTimesThenDiscards() throws Exception {
-        if (!isSctpAvailable()) {
-            System.out.println("[SKIP] SCTP not available on this platform – skipping writeTask test");
-            return;
+        @Override
+        public Set<SocketAddress> getAllLocalAddresses() {
+            return Set.of();
         }
 
-        int maxRetry = 3;
-        int intervalMs = 20;
-
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSndWriteRetryCount(maxRetry);
-        cfg.setSndWriteRetryIntervalMs(intervalMs);
-
-        SctpWriteTask task = buildTask(cfg);
-        SctpMessage payload = makeSctpMessage();
-        setSendData(task, payload);
-
-        for (int i = 1; i <= maxRetry; i++) {
-            boolean keepRetrying = invokeHandleTimeout(task);
-            assert keepRetrying : "attempt " + i + "/" + maxRetry + " → should retry (return true)";
-            assert getSendData(task) == payload : "packet must NOT be discarded during retry";
-            assert task.getDelayTime() == intervalMs : "delay should equal sndWriteRetryIntervalMs";
-            assert getTimeoutRetryCnt(task) == i : "counter should be " + i + " after attempt " + i;
+        @Override
+        public Set<SocketAddress> getRemoteAddresses() {
+            return Set.of();
         }
 
-        boolean keepRetrying = invokeHandleTimeout(task);
-        assert !keepRetrying : "after retries exhausted → must NOT retry (return false)";
-        assert getSendData(task) == null : "after exhaustion → sendData must be null (discarded)";
-        assert getTimeoutRetryCnt(task) == 0 : "after exhaustion → counter must reset to 0";
-    }
-
-    /**
-     * Configured retry interval appears as the task delay value during retries.
-     */
-    @Test
-    public void writeTask_retryIntervalIsRespected() throws Exception {
-        if (!isSctpAvailable()) {
-            System.out.println("[SKIP] SCTP not available on this platform – skipping writeTask test");
-            return;
+        @Override
+        public com.sun.nio.sctp.SctpChannel shutdown() {
+            throw new UnsupportedOperationException();
         }
 
-        int[] intervals = { 10, 50, 150, 300 };
-
-        for (int intervalMs : intervals) {
-            SctpSoConfig cfg = new SctpSoConfig();
-            cfg.setSndWriteRetryCount(1);
-            cfg.setSndWriteRetryIntervalMs(intervalMs);
-
-            SctpWriteTask task = buildTask(cfg);
-            setSendData(task, makeSctpMessage());
-
-            boolean keepRetrying = invokeHandleTimeout(task);
-            assert keepRetrying : "should retry with intervalMs=" + intervalMs;
-            assert task.getDelayTime() == intervalMs : "delayTime must equal intervalMs=" + intervalMs + ", got " + task.getDelayTime();
-        }
-    }
-
-    /**
-     * After exhaustion the counter resets, so the next packet starts fresh.
-     */
-    @Test
-    public void writeTask_counterResetsForNextPacket() throws Exception {
-        if (!isSctpAvailable()) {
-            System.out.println("[SKIP] SCTP not available on this platform – skipping writeTask test");
-            return;
+        @Override
+        public <T> T getOption(SctpSocketOption<T> name) {
+            throw new UnsupportedOperationException();
         }
 
-        SctpSoConfig cfg = new SctpSoConfig();
-        cfg.setSndWriteRetryCount(1);
-        cfg.setSndWriteRetryIntervalMs(10);
+        @Override
+        public Set<SctpSocketOption<?>> supportedOptions() {
+            return Set.of();
+        }
 
-        SctpWriteTask task = buildTask(cfg);
-
-        // First packet
-        setSendData(task, makeSctpMessage());
-        boolean r1 = invokeHandleTimeout(task); // retry
-        assert r1 && getTimeoutRetryCnt(task) == 1;
-        boolean r2 = invokeHandleTimeout(task); // exhausted
-        assert !r2 && getTimeoutRetryCnt(task) == 0 && getSendData(task) == null;
-
-        // Second packet – counter must have reset
-        setSendData(task, makeSctpMessage());
-        boolean r3 = invokeHandleTimeout(task);
-        assert r3 : "counter must have reset; first timeout of new packet should retry";
-        assert getTimeoutRetryCnt(task) == 1;
-        boolean r4 = invokeHandleTimeout(task);
-        assert !r4 && getSendData(task) == null;
+        @Override
+        public <T> MessageInfo receive(ByteBuffer target, T attachment, NotificationHandler<T> handler) {
+            throw new UnsupportedOperationException();
+        }
     }
 }

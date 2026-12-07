@@ -22,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
+
 /**
  * Asynchronous channel adapter built on top of JDK {@link com.sun.nio.sctp.SctpChannel}.
  * <p>This class has two operating modes:
@@ -53,19 +54,19 @@ import net.hasor.neta.channel.*;
  * @see SctpSoConfig
  */
 class SctpAsyncChannel implements AsyncChannel {
-    private static final Logger      logger = Logger.getLogger(SctpAsyncChannel.class);
-    protected final long             channelId;
-    protected final SctpChannel      channel;
-    protected final SocketAddress    localAddress;
-    protected final SocketAddress    remoteAddress;
-    protected final SoContextService context;
-    protected final SctpSoConfig     soConfig;
+    private static final Logger           logger = Logger.getLogger(SctpAsyncChannel.class);
+    private final        long             channelId;
+    private final        SctpChannel      channel;
+    private final        SocketAddress    localAddress;
+    private final        SocketAddress    remoteAddress;
+    private final        SoContextService context;
+    private final        SctpSoConfig     soConfig;
     //
-    private final AtomicBoolean writing;
-    // Client Mode
-    private final Selector         selector;
-    private final ByteBufAllocator bufAllocator;
-    private final ByteBuffer       receiveBuffer;
+    private final        AtomicBoolean    writing;
+    // Accepted sockets are read by the server selector. Only outgoing sockets own this read loop.
+    private final        Selector         selector;
+    private final        ByteBufAllocator bufAllocator;
+    private final        ByteBuffer       receiveBuffer;
 
     SctpAsyncChannel(long channelId, SctpChannel channel, SocketAddress localAddr, SocketAddress remoteAddr, SoContextService context, SctpSoConfig soConfig) throws IOException {
         this.channelId = channelId;
@@ -136,6 +137,36 @@ class SctpAsyncChannel implements AsyncChannel {
         return this.channel.isOpen();
     }
 
+    @Override
+    public boolean isInputShutdown() {
+        return false;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return false;
+    }
+
+    @Override
+    public boolean supportsInputShutdown() {
+        return false;
+    }
+
+    @Override
+    public Future<Void> shutdownInput() throws IOException {
+        throw new UnsupportedOperationException("Input shutdown is not supported");
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        return false;
+    }
+
+    @Override
+    public void shutdownOutput() throws IOException {
+        throw new UnsupportedOperationException("Output shutdown is not supported");
+    }
+
     /**
      * Close the underlying channel together with its selector and receive-buffer resources.
      * @throws IOException if an I/O error occurs while closing
@@ -179,7 +210,7 @@ class SctpAsyncChannel implements AsyncChannel {
 
     private void completeConnect(ProtoInitializer initializer, Future<NetChannel> future, boolean startLoop) throws Throwable {
         net.hasor.neta.channel.transport.sctp.SctpChannel netChannel =//
-                new net.hasor.neta.channel.transport.sctp.SctpChannel(this.channelId, new NetMonitor(), null, initializer, this, this.context);
+                new net.hasor.neta.channel.transport.sctp.SctpChannel(null, initializer, this, this.context);
         this.context.initChannel(netChannel, true);
         future.completed(netChannel);
 
@@ -194,9 +225,7 @@ class SctpAsyncChannel implements AsyncChannel {
             try {
                 receiveLoop();
             } catch (Throwable e) {
-                // Should be handled in receiveLoop, but just in case
-                SoRcvException ee = e instanceof SoRcvException ? (SoRcvException) e : new SoRcvException(e.getMessage(), e);
-                this.context.notifyRcvChannelException(this.channelId, false, ee);
+                this.notifyReceiveFailure(e);
             }
         });
     }
@@ -215,7 +244,7 @@ class SctpAsyncChannel implements AsyncChannel {
                         if (key.isConnectable()) {
                             this.channel.finishConnect();
                             ConnectContext ctx = (ConnectContext) key.attachment();
-                            finishConnect(ctx.initializer, ctx.future);
+                            this.completeConnect(ctx.initializer, ctx.future, false);
                         }
                         if (key.isReadable()) {
                             net.hasor.neta.channel.transport.sctp.SctpChannel sctpChannel = (net.hasor.neta.channel.transport.sctp.SctpChannel) key.attachment();
@@ -225,13 +254,7 @@ class SctpAsyncChannel implements AsyncChannel {
                         if (key.attachment() instanceof ConnectContext) {
                             ((ConnectContext) key.attachment()).future.failed(e);
                         } else {
-                            SoRcvException ee;
-                            if (e instanceof SoRcvException) {
-                                ee = (SoRcvException) e;
-                            } else {
-                                ee = new SoRcvException(e.getMessage(), e);
-                            }
-                            this.context.notifyRcvChannelException(this.channelId, false, ee);
+                            this.notifyReceiveFailure(e);
                         }
                     }
                 }
@@ -239,44 +262,30 @@ class SctpAsyncChannel implements AsyncChannel {
 
             startReceiveLoop();
         } catch (Throwable e) {
-            SoRcvException ee;
-            if (e instanceof SoRcvException) {
-                ee = (SoRcvException) e;
-            } else {
-                ee = new SoRcvException(e.getMessage(), e);
-            }
-            this.context.notifyRcvChannelException(this.channelId, false, ee);
+            this.notifyReceiveFailure(e);
             if (isOpen()) {
                 startReceiveLoop();
             }
         }
     }
 
-    private void finishConnect(ProtoInitializer initializer, Future<NetChannel> future) throws Throwable {
-        this.completeConnect(initializer, future, false);
+    private void notifyReceiveFailure(Throwable cause) {
+        SoRcvException failure = cause instanceof SoRcvException ? (SoRcvException) cause : new SoRcvException(cause.getMessage(), cause);
+        this.context.notifyRcvChannelException(this.channelId, false, failure);
     }
 
     private void readSocket(net.hasor.neta.channel.transport.sctp.SctpChannel sctpChannel) throws IOException {
-        this.receiveBuffer.clear();
-        MessageInfo info = this.channel.receive(this.receiveBuffer, this.context, sctpChannel.notificationHandler());
-        if (info == null) {
-            return;
-        }
-
-        this.fireRcvData(sctpChannel, info, this.receiveBuffer);
-        if (!info.isComplete()) {
-            while (true) {
-                this.receiveBuffer.clear();
-                info = this.channel.receive(this.receiveBuffer, this.context, sctpChannel.notificationHandler());
-                if (info == null) {
-                    break;
-                }
-                this.fireRcvData(sctpChannel, info, this.receiveBuffer);
-                if (info.isComplete()) {
-                    break;
-                }
+        // An SCTP message may span several receives. Deliver each fragment with its own metadata.
+        MessageInfo info;
+        do {
+            this.receiveBuffer.clear();
+            info = this.channel.receive(this.receiveBuffer, sctpChannel, SctpNotificationHandler.INSTANCE);
+            if (info == null) {
+                return;
             }
-        }
+
+            this.fireRcvData(sctpChannel, info, this.receiveBuffer);
+        } while (!info.isComplete());
     }
 
     private void fireRcvData(net.hasor.neta.channel.transport.sctp.SctpChannel socket, MessageInfo info, ByteBuffer receiveBuffer) {
@@ -284,8 +293,9 @@ class SctpAsyncChannel implements AsyncChannel {
         receiveBuffer.flip();
         byteBuf.writeBuffer(receiveBuffer);
         byteBuf.markWriter();
+
         int readableBytes = byteBuf.readableBytes();
-        socket.getNetMonitor().updateRcvCounter(readableBytes);
+        socket.getMonitor().updateRcvCounter(readableBytes);
         if (logger.isDebugEnabled()) {
             logger.debug("rcv(" + this.channelId + ") the receive " + readableBytes + " bytes");
         }
@@ -319,13 +329,6 @@ class SctpAsyncChannel implements AsyncChannel {
         });
     }
 
-    private static class ConnectContext {
-        final ProtoInitializer   initializer;
-        final Future<NetChannel> future;
-
-        ConnectContext(ProtoInitializer initializer, Future<NetChannel> future) {
-            this.initializer = initializer;
-            this.future = future;
-        }
+    private record ConnectContext(ProtoInitializer initializer, Future<NetChannel> future) {
     }
 }

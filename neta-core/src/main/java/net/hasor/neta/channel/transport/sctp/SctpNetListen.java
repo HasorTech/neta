@@ -6,8 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.sctp;
-import java.net.SocketAddress;
-import net.hasor.neta.channel.*;
+import java.net.InetSocketAddress;
+import net.hasor.neta.channel.AsyncServerChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoContextService;
+
 /**
  * Wrapper object for the listen handle bound by an SCTP server. The actual accept loop and the
  * lifecycle of the underlying socket are managed by {@link SctpAsyncServerChannel}.
@@ -15,8 +19,7 @@ import net.hasor.neta.channel.*;
  * @version 2025-08-06
  */
 class SctpNetListen extends NetListen {
-    SctpNetListen(long channelId, SocketAddress listenAddr, int listenPort, AsyncServerChannel channel,//
-            ProtoInitializer initializer, SoContextService context, SoConfig soConfig) {
-        super(channelId, listenAddr, listenPort, channel, initializer, context, soConfig);
+    SctpNetListen(InetSocketAddress listenAddr, AsyncServerChannel channel, ProtoInitializer initializer, SoContextService context) {
+        super(channel.getChannelId(), listenAddr, listenAddr.getPort(), channel, initializer, context, channel.getSoConfig());
     }
 }
