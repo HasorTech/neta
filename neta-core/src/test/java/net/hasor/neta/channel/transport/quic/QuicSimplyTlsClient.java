@@ -18,6 +18,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
+import net.hasor.neta.channel.transport.quic.frame.codec.QuicControlFrames;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 
 /**
@@ -50,33 +54,33 @@ public class QuicSimplyTlsClient implements Closeable {
 
     // ── 握手状态 ───────────────────────────────────────────────────────
     // ── 实例字段 ───────────────────────────────────────────────────────
-    private final byte[]            localCid;
-    private final AtomicLong        initialPn   = new AtomicLong(0);
-    private final AtomicLong        handshakePn = new AtomicLong(0);
-    private final AtomicLong        appPn       = new AtomicLong(0);
-    private final DatagramSocket    socket;
-    private final InetSocketAddress serverAddr;
+    private final byte[]               localCid;
+    private final AtomicLong           initialPn          = new AtomicLong(0);
+    private final AtomicLong           handshakePn        = new AtomicLong(0);
+    private final AtomicLong           appPn              = new AtomicLong(0);
+    private final DatagramSocket       socket;
+    private final InetSocketAddress    serverAddr;
     // TLS engine and keys
-    private final QuicTlsEngine tlsEngine;
+    private final QuicTlsEngine        tlsEngine;
     // 握手事件追踪
     private final List<HandshakeEvent> handshakeEvents    = new ArrayList<HandshakeEvent>();
-    private byte[]                     remoteCid;
-    private byte[][]                   clientInitialKeys;
-    private byte[][]                   serverInitialKeys;
-    private byte[][]                   clientHandshakeKeys;
-    private byte[][]                   serverHandshakeKeys;
-    private byte[][]                   clientAppKeys;
-    private byte[][]                   serverAppKeys;
-    private long                       largestInitialPn   = -1;
-    private long                       largestHandshakePn = -1;
-    private long                       largestAppPn       = -1;
-    private boolean                    established        = false;
+    private       byte[]               remoteCid;
+    private       byte[][]             clientInitialKeys;
+    private       byte[][]             serverInitialKeys;
+    private       byte[][]             clientHandshakeKeys;
+    private       byte[][]             serverHandshakeKeys;
+    private       byte[][]             clientAppKeys;
+    private       byte[][]             serverAppKeys;
+    private       long                 largestInitialPn   = -1;
+    private       long                 largestHandshakePn = -1;
+    private       long                 largestAppPn       = -1;
+    private       boolean              established        = false;
     /**
      * 可选：覆盖发送给服务端的 {@code initial_source_connection_id} transport parameter
      * （RFC 9000 §7.3）。默认 {@code null} → 使用真实 {@link #localCid}。测试可通过
      * {@link #setInitialSourceConnectionIdOverride(byte[])} 显式制造不匹配，验证服务端受端校验。
      */
-    private byte[]                     iscidOverride      = null;
+    private       byte[]               iscidOverride      = null;
 
     /**
      * 创建一个 TLS 模式的 QUIC 客户端。
@@ -94,15 +98,17 @@ public class QuicSimplyTlsClient implements Closeable {
         // 创建 QuicSoConfig 用于 TLS 引擎
         QuicSoConfig soConfig = new QuicSoConfig();
         soConfig.setSslConfig(sslConfig != null ? sslConfig : new SslCertConfig());
-        this.tlsEngine = new QuicTlsEngine(sslConfig, soConfig, null, true);
+        this.tlsEngine = QuicTlsTestSupport.engine(sslConfig, soConfig, null, true, serverAddr.getHostString());
     }
 
     // ── 构造 ───────────────────────────────────────────────────────────
 
     /** 检查 payload 中是否包含 HANDSHAKE_DONE 帧（类型 0x1e）。 */
     private static boolean containsHandshakeDone(byte[] payload) {
-        if (payload == null)
+        if (payload == null) {
             return false;
+        }
+
         int pos = 0;
         while (pos < payload.length) {
             int frameType = payload[pos] & 0xFF;
@@ -117,9 +123,11 @@ public class QuicSimplyTlsClient implements Closeable {
                 pos++; // PING
                 continue;
             }
+
             // 其他帧：无法精确跳过，但 HANDSHAKE_DONE 通常在最前面
             break;
         }
+
         return false;
     }
 
@@ -128,11 +136,13 @@ public class QuicSimplyTlsClient implements Closeable {
     /** 构建 STREAM 帧字节。 */
     private static byte[] buildStreamFrameBytes(long streamId, long offset, byte[] data, boolean fin) {
         byte type = (byte) 0x08;
-        if (offset > 0)
+        if (offset > 0) {
             type |= 0x04;   // OFF bit
+        }
         type |= 0x02;                    // LEN bit
-        if (fin)
+        if (fin) {
             type |= 0x01;          // FIN bit
+        }
 
         byte[] siEnc = encodeVarInt(streamId);
         byte[] offEnc = (offset > 0) ? encodeVarInt(offset) : new byte[0];
@@ -156,7 +166,7 @@ public class QuicSimplyTlsClient implements Closeable {
     // ── 1-RTT 帧操作 ──────────────────────────────────────────────────
 
     /** VarInt 编码（RFC 9000 §16）。 */
-    static byte[] encodeVarInt(long value) {
+    private static byte[] encodeVarInt(long value) {
         if (value < 0x40) {
             return new byte[] { (byte) value };
         } else if (value < 0x4000) {
@@ -190,8 +200,10 @@ public class QuicSimplyTlsClient implements Closeable {
             if (msgEnd > received) {
                 return -1; // 当前消息尚未完全接收
             }
+
             pos = msgEnd;
         }
+
         return -1; // 还没见到 Finished
     }
 
@@ -214,7 +226,7 @@ public class QuicSimplyTlsClient implements Closeable {
         // RFC 9000 §7.3: 客户端必须在 transport parameters 中声明 initial_source_connection_id。
         tlsEngine.setConnectionIds(iscidOverride != null ? iscidOverride : localCid, null);
         byte[] clientHello = tlsEngine.generateClientHello();
-        byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, clientHello);
+        byte[] cryptoFrame = QuicControlFrames.buildCryptoFrame(0, clientHello);
         long pn = initialPn.getAndIncrement();
         byte[] packet = QuicPacket.buildLongHeaderPacket(TYPE_INITIAL, QUIC_V1, remoteCid, localCid, new byte[0], pn, cryptoFrame, clientInitialKeys[0], clientInitialKeys[1], clientInitialKeys[2], 1200);
         send(packet);
@@ -263,15 +275,16 @@ public class QuicSimplyTlsClient implements Closeable {
                     if (!ok) {
                         throw new IOException("Failed to decrypt Server Initial packet");
                     }
+
                     largestInitialPn = Math.max(largestInitialPn, parsed.packetNumber);
 
                     // 更新 remoteCid 为 server 的 SCID
-                    if (parsed.scid != null && parsed.scid.length > 0) {
+                    if (ArrayUtils.isNotEmpty(parsed.scid)) {
                         this.remoteCid = parsed.scid;
                     }
 
                     // 提取 ServerHello CRYPTO 帧
-                    long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, 0);
+                    long[] cryptoInfo = QuicControlFrames.parseCryptoFrame(parsed.payload, 0);
                     if (cryptoInfo != null) {
                         int dataOffset = (int) cryptoInfo[1];
                         int dataLength = (int) cryptoInfo[2];
@@ -281,6 +294,7 @@ public class QuicSimplyTlsClient implements Closeable {
                         if (!tlsEngine.processServerHello(serverHello)) {
                             throw new IOException("Failed to process ServerHello");
                         }
+
                         // 获取 Handshake 密钥
                         this.clientHandshakeKeys = tlsEngine.getClientHandshakeKeys();
                         this.serverHandshakeKeys = tlsEngine.getServerHandshakeKeys();
@@ -292,19 +306,22 @@ public class QuicSimplyTlsClient implements Closeable {
                     if (serverHandshakeKeys == null) {
                         throw new IOException("Received Handshake packet before deriving keys");
                     }
+
                     boolean ok = QuicPacket.decryptLongHeaderPacket(resp, offset, parsed, serverHandshakeKeys[0], serverHandshakeKeys[1], serverHandshakeKeys[2], largestHandshakePn);
                     if (!ok) {
                         throw new IOException("Failed to decrypt Server Handshake packet");
                     }
+
                     largestHandshakePn = Math.max(largestHandshakePn, parsed.packetNumber);
 
                     // 提取所有 CRYPTO 帧并累加到重组缓冲区（支持分片）
                     int scanOffset = 0;
                     while (true) {
-                        long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, scanOffset);
+                        long[] cryptoInfo = QuicControlFrames.parseCryptoFrame(parsed.payload, scanOffset);
                         if (cryptoInfo == null) {
                             break;
                         }
+
                         long fragStreamOff = cryptoInfo[0];
                         int dataOffset = (int) cryptoInfo[1];
                         int dataLength = (int) cryptoInfo[2];
@@ -359,12 +376,12 @@ public class QuicSimplyTlsClient implements Closeable {
         }
 
         // 获取 App 密钥
-        this.clientAppKeys = tlsEngine.getClientAppKeys();
-        this.serverAppKeys = tlsEngine.getServerAppKeys();
+        this.clientAppKeys = QuicCrypto.derivePacketKeys(tlsEngine.getClientAppTrafficSecret(), QuicVersion.V1);
+        this.serverAppKeys = QuicCrypto.derivePacketKeys(tlsEngine.getServerAppTrafficSecret(), QuicVersion.V1);
 
         // ── Step 4: 发送 client Finished（加密 Handshake 包）──────────
-        byte[] clientFinished = tlsEngine.getClientFinishedBytes();
-        byte[] finCrypto = QuicPacket.buildCryptoFrame(0, clientFinished);
+        byte[] clientFinished = tlsEngine.clientHandshakeFlight();
+        byte[] finCrypto = QuicControlFrames.buildCryptoFrame(0, clientFinished);
         long hsPn = handshakePn.getAndIncrement();
         byte[] finPacket = QuicPacket.buildLongHeaderPacket(QuicVersion.V1, TYPE_HANDSHAKE, remoteCid, localCid, null, hsPn, finCrypto, clientHandshakeKeys[0], clientHandshakeKeys[1], clientHandshakeKeys[2], 0);
         send(finPacket);
@@ -408,7 +425,7 @@ public class QuicSimplyTlsClient implements Closeable {
         // 如果第一次没收到 HANDSHAKE_DONE，再读一次
         if (!established) {
             resp = receiveRaw(5000);
-            if (resp != null && resp.length > 0 && !QuicPacket.isLongHeader(new byte[] { resp[0] })) {
+            if (ArrayUtils.isNotEmpty(resp) && !QuicPacket.isLongHeader(new byte[] { resp[0] })) {
                 int dcidLen = localCid.length;
                 QuicPacket.ParsedPacket appParsed = QuicPacket.decryptShortHeaderPacket(resp, 0, resp.length, dcidLen, serverAppKeys[0], serverAppKeys[1], serverAppKeys[2], largestAppPn);
                 if (appParsed != null) {
@@ -444,7 +461,7 @@ public class QuicSimplyTlsClient implements Closeable {
         // RFC 9000 §7.3: 客户端必须在 transport parameters 中声明 initial_source_connection_id。
         tlsEngine.setConnectionIds(localCid, null);
         byte[] clientHello = tlsEngine.generateClientHello();
-        byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, clientHello);
+        byte[] cryptoFrame = QuicControlFrames.buildCryptoFrame(0, clientHello);
         long pn = initialPn.getAndIncrement();
         byte[] packet = QuicPacket.buildLongHeaderPacket(TYPE_INITIAL, QUIC_V1, remoteCid, localCid, new byte[0], pn, cryptoFrame, clientInitialKeys[0], clientInitialKeys[1], clientInitialKeys[2], 1200);
         send(packet);
@@ -468,10 +485,12 @@ public class QuicSimplyTlsClient implements Closeable {
             if (!QuicPacket.isLongHeader(new byte[] { resp[offset] })) {
                 break;
             }
+
             QuicPacket.ParsedPacket parsed = QuicPacket.parseLongHeader(resp, offset, resp.length - offset);
             if (parsed == null) {
                 break;
             }
+
             int packetType = QuicPacket.longHeaderType(resp[offset]);
             int totalLen = parsed.headerLength + parsed.payloadLength;
 
@@ -480,11 +499,12 @@ public class QuicSimplyTlsClient implements Closeable {
                 if (!ok) {
                     throw new IOException("Failed to decrypt Server Initial packet");
                 }
+
                 largestInitialPn = Math.max(largestInitialPn, parsed.packetNumber);
-                if (parsed.scid != null && parsed.scid.length > 0) {
+                if (ArrayUtils.isNotEmpty(parsed.scid)) {
                     this.remoteCid = parsed.scid;
                 }
-                long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, 0);
+                long[] cryptoInfo = QuicControlFrames.parseCryptoFrame(parsed.payload, 0);
                 if (cryptoInfo != null) {
                     int dataOffset = (int) cryptoInfo[1];
                     int dataLength = (int) cryptoInfo[2];
@@ -493,6 +513,7 @@ public class QuicSimplyTlsClient implements Closeable {
                     if (!tlsEngine.processServerHello(serverHello)) {
                         throw new IOException("Failed to process ServerHello");
                     }
+
                     this.clientHandshakeKeys = tlsEngine.getClientHandshakeKeys();
                     this.serverHandshakeKeys = tlsEngine.getServerHandshakeKeys();
                 }
@@ -501,17 +522,21 @@ public class QuicSimplyTlsClient implements Closeable {
                 if (serverHandshakeKeys == null) {
                     throw new IOException("Received Handshake packet before deriving keys");
                 }
+
                 boolean ok = QuicPacket.decryptLongHeaderPacket(resp, offset, parsed, serverHandshakeKeys[0], serverHandshakeKeys[1], serverHandshakeKeys[2], largestHandshakePn);
                 if (!ok) {
                     throw new IOException("Failed to decrypt Server Handshake packet");
                 }
+
                 largestHandshakePn = Math.max(largestHandshakePn, parsed.packetNumber);
                 // Accumulate CRYPTO fragments into reassembly buffer
                 int scanOff = 0;
                 while (scanOff < parsed.payload.length) {
-                    long[] ci = QuicPacket.parseCryptoFrame(parsed.payload, scanOff);
-                    if (ci == null)
+                    long[] ci = QuicControlFrames.parseCryptoFrame(parsed.payload, scanOff);
+                    if (ci == null) {
                         break;
+                    }
+
                     int fragStreamOff = (int) ci[0];
                     int dataOff = (int) ci[1];
                     int dataLen = (int) ci[2];
@@ -555,14 +580,19 @@ public class QuicSimplyTlsClient implements Closeable {
             if (resp == null) {
                 throw new IOException("TLS QUIC handshake timeout: no Handshake packet from server");
             }
+
             // Process all packets in this datagram
             int off2 = 0;
             while (off2 < resp.length) {
-                if (!QuicPacket.isLongHeader(new byte[] { resp[off2] }))
+                if (!QuicPacket.isLongHeader(new byte[] { resp[off2] })) {
                     break;
+                }
+
                 QuicPacket.ParsedPacket p2 = QuicPacket.parseLongHeader(resp, off2, resp.length - off2);
-                if (p2 == null)
+                if (p2 == null) {
                     break;
+                }
+
                 int total2 = p2.headerLength + p2.payloadLength;
                 int pt2 = QuicPacket.longHeaderType(resp[off2]);
                 if (pt2 == TYPE_HANDSHAKE && serverHandshakeKeys != null) {
@@ -571,9 +601,11 @@ public class QuicSimplyTlsClient implements Closeable {
                         largestHandshakePn = Math.max(largestHandshakePn, p2.packetNumber);
                         int scanOff = 0;
                         while (scanOff < p2.payload.length) {
-                            long[] ci = QuicPacket.parseCryptoFrame(p2.payload, scanOff);
-                            if (ci == null)
+                            long[] ci = QuicControlFrames.parseCryptoFrame(p2.payload, scanOff);
+                            if (ci == null) {
                                 break;
+                            }
+
                             int fragStreamOff = (int) ci[0];
                             int dataOff = (int) ci[1];
                             int dataLen = (int) ci[2];
@@ -609,9 +641,10 @@ public class QuicSimplyTlsClient implements Closeable {
         if (!tlsEngine.processServerHandshakeMessages(serverHandshakeData)) {
             throw new IOException("Failed to process server Handshake messages (TLS verification failed)");
         }
+
         // 派生 App 密钥（第二阶段发送 Finished 时使用）
-        this.clientAppKeys = tlsEngine.getClientAppKeys();
-        this.serverAppKeys = tlsEngine.getServerAppKeys();
+        this.clientAppKeys = QuicCrypto.derivePacketKeys(tlsEngine.getClientAppTrafficSecret(), QuicVersion.V1);
+        this.serverAppKeys = QuicCrypto.derivePacketKeys(tlsEngine.getServerAppTrafficSecret(), QuicVersion.V1);
     }
 
     // ── Getters ────────────────────────────────────────────────────────
@@ -624,8 +657,8 @@ public class QuicSimplyTlsClient implements Closeable {
      */
     public void handshakePhase2() throws Exception {
         // ── Step 4: 发送 client Finished ─────────────────────────────────
-        byte[] clientFinished = tlsEngine.getClientFinishedBytes();
-        byte[] finCrypto = QuicPacket.buildCryptoFrame(0, clientFinished);
+        byte[] clientFinished = tlsEngine.clientHandshakeFlight();
+        byte[] finCrypto = QuicControlFrames.buildCryptoFrame(0, clientFinished);
         long hsPn = handshakePn.getAndIncrement();
         byte[] finPacket = QuicPacket.buildLongHeaderPacket(QuicVersion.V1, TYPE_HANDSHAKE, remoteCid, localCid, null, hsPn, finCrypto, clientHandshakeKeys[0], clientHandshakeKeys[1], clientHandshakeKeys[2], 0);
         send(finPacket);
@@ -661,7 +694,7 @@ public class QuicSimplyTlsClient implements Closeable {
         }
         if (!established) {
             resp = receiveRaw(5000);
-            if (resp != null && resp.length > 0 && !QuicPacket.isLongHeader(new byte[] { resp[0] })) {
+            if (ArrayUtils.isNotEmpty(resp) && !QuicPacket.isLongHeader(new byte[] { resp[0] })) {
                 int dcidLen = localCid.length;
                 QuicPacket.ParsedPacket appParsed = QuicPacket.decryptShortHeaderPacket(resp, 0, resp.length, dcidLen, serverAppKeys[0], serverAppKeys[1], serverAppKeys[2], largestAppPn);
                 if (appParsed != null) {
@@ -705,20 +738,24 @@ public class QuicSimplyTlsClient implements Closeable {
      */
     public byte[] receive1RttPayload(int timeoutMs) throws Exception {
         byte[] raw = receiveRaw(timeoutMs);
-        if (raw == null)
+        if (raw == null) {
             return null;
+        }
 
         // 跳过可能前置的 Long Header 包
         int offset = 0;
         while (offset < raw.length && QuicPacket.isLongHeader(new byte[] { raw[offset] })) {
             QuicPacket.ParsedPacket parsed = QuicPacket.parseLongHeader(raw, offset, raw.length - offset);
-            if (parsed == null)
+            if (parsed == null) {
                 break;
+            }
+
             offset += parsed.headerLength + parsed.payloadLength;
         }
 
-        if (offset >= raw.length)
+        if (offset >= raw.length) {
             return null;
+        }
 
         // 解密 Short Header 包
         int dcidLen = localCid.length;
@@ -727,6 +764,7 @@ public class QuicSimplyTlsClient implements Closeable {
             largestAppPn = Math.max(largestAppPn, appParsed.packetNumber);
             return appParsed.payload;
         }
+
         return null;
     }
 

@@ -6,9 +6,17 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
+import java.security.cert.Certificate;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.SoChannel;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslProtocol;
+
 /**
  * Public {@link SslContext} view exposed by a QUIC connection after the handshake completes.
  * <p>This object wraps the TLS metadata produced by {@link QuicTlsEngine}, such as certificate configuration,
@@ -19,26 +27,41 @@ import net.hasor.neta.codec.ssl.SslContext;
  * @version : 2025-01-01
  */
 public class QuicSslContext implements SslContext {
-    private final SoChannel<?>  channel;
-    private final SslCertConfig certConfig;
-    private final boolean       clientMode;
-    private final String        negotiatedAlpn;
-    private final String        peerHost;
-    private final int           peerPort;
-    private final String        sniHostName;    // SNI server_name extracted during the TLS handshake phase
-    private volatile boolean    ready;
+    private final    SoChannel<?>  channel;
+    private final    SslCertConfig certConfig;
+    private final    boolean       clientMode;
+    private final    String        negotiatedAlpn;
+    private final    String        peerHost;
+    private final    int           peerPort;
+    private final    String        sniHostName;    // SNI server_name extracted during the TLS handshake phase
+    private final    Certificate[] peerCertificates;
+    private final    Certificate[] localCertificates;
+    private volatile boolean       ready;
 
     /**
      * Creates the SSL context view from a completed QUIC handshake result.
      */
-    QuicSslContext(SoChannel<?> channel, SslCertConfig certConfig, boolean clientMode, String negotiatedAlpn, String peerHost, int peerPort, String sniHostName) {
+    QuicSslContext(SoChannel<?> channel, SslCertConfig certConfig, boolean clientMode, SocketAddress remote, QuicTlsEngine tlsEngine) {
         this.channel = channel;
         this.certConfig = certConfig;
         this.clientMode = clientMode;
-        this.negotiatedAlpn = negotiatedAlpn;
-        this.peerHost = peerHost;
-        this.peerPort = peerPort;
-        this.sniHostName = sniHostName;
+        this.negotiatedAlpn = tlsEngine.getNegotiatedAlpn();
+        this.sniHostName = tlsEngine.getPeerSniHost();
+
+        // Preserve the TLS name when present and use the transport address as its fallback.
+        String host = StringUtils.defaultIfEmpty(this.sniHostName, null);
+        if (remote instanceof InetSocketAddress inet) {
+            this.peerHost = host != null ? host : inet.getHostString();
+            this.peerPort = inet.getPort();
+        } else {
+            this.peerHost = host != null || remote == null ? host : remote.toString();
+            this.peerPort = 0;
+        }
+
+        Certificate[] peerCertificates = tlsEngine.getPeerCertChain();
+        Certificate[] localCertificates = tlsEngine.getLocalCertChain();
+        this.peerCertificates = peerCertificates == null ? new Certificate[0] : peerCertificates.clone();
+        this.localCertificates = localCertificates == null ? new Certificate[0] : localCertificates.clone();
         this.ready = true;
     }
 
@@ -82,17 +105,31 @@ public class QuicSslContext implements SslContext {
         return this.ready;
     }
 
+    /** This view is constructed after the QUIC engine's TLS-1.3-only handshake completes. */
+    @Override
+    public String getProtocol() {
+        return SslProtocol.TLS_v1_3;
+    }
+
+    @Override
+    public Certificate[] getPeerCertificates() throws SSLPeerUnverifiedException {
+        if (!this.ready || this.peerCertificates.length == 0) {
+            throw new SSLPeerUnverifiedException("No peer certificates available from a ready QUIC TLS session");
+        }
+        return this.peerCertificates.clone();
+    }
+
+    @Override
+    public Certificate[] getLocalCertificates() {
+        return this.ready ? this.localCertificates.clone() : new Certificate[0];
+    }
+
     /**
-     * Returns the negotiated application-layer protocol.
-     * <p>If the negotiation result is empty, it falls back to the default protocol in the certificate configuration.
+     * Returns the handshake's application-layer protocol metadata, or {@code null} when absent.
      */
     @Override
     public String getApplicationProtocol() {
-        if (this.negotiatedAlpn != null) {
-            return this.negotiatedAlpn;
-        }
-        // Fall back to the default protocol from the configuration.
-        return this.certConfig.resolveDefaultProtocol();
+        return StringUtils.defaultIfEmpty(this.negotiatedAlpn, null);
     }
 
     /**

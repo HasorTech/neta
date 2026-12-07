@@ -6,9 +6,12 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
-
 import java.util.List;
-import org.junit.Test;
+import java.util.concurrent.TimeUnit;
+import net.hasor.neta.channel.transport.quic.frame.QuicAckFrame;
+import net.hasor.neta.channel.transport.quic.frame.codec.QuicAckFrames;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * QuicAckTracker 单元测试 — RFC 9000 §13.2 / §19.3 ACK 帧生成。
@@ -28,6 +31,152 @@ import org.junit.Test;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class QuicAckTrackerTest {
+
+    @Test
+    void duplicatesNeitherRestartAckDelayNorReachTheImmediateThreshold() {
+        QuicAckTracker tracker = new QuicAckTracker();
+        long arrival = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        assertTrue(tracker.admit(10));
+        tracker.onPacketReceived(10, true, arrival);
+        tracker.generateAckFrame(false);
+        assertTrue(tracker.admit(11));
+        tracker.onPacketReceived(11, true, arrival);
+        assertFalse(tracker.admit(11));
+        tracker.onPacketReceived(11, true, System.nanoTime() - TimeUnit.SECONDS.toNanos(1));
+        assertFalse(tracker.shouldSendAck());
+        assertTrue(tracker.admit(12));
+        tracker.onPacketReceived(12, true, arrival);
+        assertTrue(tracker.shouldSendAck());
+        byte[] ack = tracker.generateAckFrame(false);
+        assertArrayEquals(new long[] { 10, 12 }, QuicAckFrames.decode(ack, 1, false).getRanges().get(0));
+        assertFalse(tracker.hasPendingAck());
+    }
+
+    @Test
+    public void reorderedPaddingCannotTriggerAnAckForAPendingPing() {
+        QuicAckTracker tracker = new QuicAckTracker();
+        tracker.onPacketReceived(0, true);
+        tracker.generateAckFrame(false);
+        // Hold the independent delayed-ACK deadline beyond this sequence.
+        long arrival = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        tracker.onPacketReceived(1, true, arrival);
+        tracker.onPacketReceived(4, false, arrival);
+        assertFalse(tracker.shouldSendAck());
+        tracker.onPacketReceived(5, true, arrival);
+        assertTrue(tracker.shouldSendAck());
+    }
+
+    @Test
+    public void immediateAckUsesGapsBetweenAckElicitingPackets() {
+        for (boolean skip : new boolean[] { false, true }) {
+            QuicAckTracker tracker = new QuicAckTracker();
+            tracker.onPacketReceived(10, true);
+            tracker.generateAckFrame(false);
+            long arrival = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            if (!skip) {
+                tracker.onPacketReceived(11, false, arrival);
+            }
+            tracker.onPacketReceived(12, false, arrival);
+            tracker.onPacketReceived(13, true, arrival);
+            assertEquals(skip, tracker.shouldSendAck());
+        }
+    }
+
+    @Test
+    public void delayedProcessingUsesArrivalOfLargestAcknowledgedPacket() {
+        QuicAckTracker tracker = new QuicAckTracker();
+        tracker.onPacketReceived(1, true);
+        tracker.generateAckFrame();
+        long arrival = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(100);
+        tracker.onPacketReceived(3, true, arrival);
+        assertEquals(0, tracker.remainingAckDelayNanos());
+        tracker.onPacketReceived(2, true, System.nanoTime());
+        QuicAckFrame ack = QuicAckFrames.decode(tracker.generateAckFrame(), 1, false);
+        assertArrayEquals(new long[] { 1, 3 }, ack.getRanges().get(0));
+        assertTrue(ack.delayMicros(3) >= 100_000);
+        assertEquals(Long.MAX_VALUE, tracker.remainingAckDelayNanos());
+    }
+
+    @Test
+    public void ackConfirmationUsesTheSnapshotInTheAcknowledgedPacket() {
+        QuicAckTracker tracker = new QuicAckTracker();
+        for (long pn = 0; pn <= 10; pn++) {
+            assertTrue(tracker.admit(pn));
+            tracker.onPacketReceived(pn, true);
+        }
+        byte[] first = tracker.generateAckFrame();
+        tracker.onPacketReceived(11, true);
+        tracker.ackSent(20, first);
+        tracker.ackSent(22, tracker.generateAckFrame());
+        assertFalse(tracker.confirmAcks(List.of(new long[] { 19, 19 }, new long[] { 21, 21 })));
+        assertTrue(tracker.confirmAcks(List.of(new long[] { 20, 20 })));
+        assertFalse(tracker.admit(10));
+        assertTrue(tracker.admit(12));
+        tracker.onPacketReceived(12, true);
+        assertArrayEquals(new long[] { 11, 12 }, QuicAckFrames.decodeRanges(tracker.generateAckFrame(), 1).get(0));
+        assertFalse(tracker.confirmAcks(List.of(new long[] { 20, 20 })));
+        assertTrue(tracker.confirmAcks(List.of(new long[] { 22, 22 })));
+        assertArrayEquals(new long[] { 12, 12 }, QuicAckFrames.decodeRanges(tracker.generateAckFrame(), 1).get(0));
+    }
+
+    @Test
+    public void forgottenAckCarrierCannotRetireUnconfirmedRanges() {
+        QuicAckTracker tracker = new QuicAckTracker();
+        tracker.onPacketReceived(1, true);
+        tracker.onPacketReceived(9, true);
+        byte[] ack = tracker.generateAckFrame();
+        for (long pn = 0; pn <= 64; pn++) {
+            tracker.ackSent(pn, ack);
+        }
+        assertFalse(tracker.confirmAcks(List.of(new long[] { 0, 0 })));
+        assertEquals(2, QuicAckFrames.decodeRanges(tracker.generateAckFrame(), 1).size());
+        assertTrue(tracker.confirmAcks(List.of(new long[] { 62, 64 })));
+        assertFalse(tracker.admit(8));
+        assertEquals(9, tracker.getLargestReceivedPn());
+        assertArrayEquals(new long[] { 9, 9 }, QuicAckFrames.decodeRanges(tracker.generateAckFrame(), 1).get(0));
+    }
+
+    @Test
+    public void contiguousAndBridgedNumbersShareRangeCapacity() {
+        QuicAckTracker tracker = new QuicAckTracker(2);
+        for (long pn = 1; pn <= 4096; pn++) {
+            assertTrue(tracker.admit(pn));
+            tracker.onPacketReceived(pn, true);
+        }
+        assertTrue(tracker.admit(4098));
+        assertFalse(tracker.admit(4098));
+        List<long[]> ranges = QuicAckFrames.decodeRanges(tracker.generateAckFrame(false), 1);
+        assertEquals(1, ranges.size());
+        assertArrayEquals(new long[] { 1, 4096 }, ranges.get(0));
+        tracker.onPacketReceived(4098, true);
+        assertTrue(tracker.admit(4097));
+        tracker.onPacketReceived(4097, true);
+        assertTrue(tracker.admit(0));
+        tracker.onPacketReceived(0, true);
+        ranges = QuicAckFrames.decodeRanges(tracker.generateAckFrame(false), 1);
+        assertEquals(1, ranges.size());
+        assertArrayEquals(new long[] { 0, 4098 }, ranges.get(0));
+    }
+
+    @Test
+    public void retiringRangesRaisesTheAdmissionFloorForTheirSpace() {
+        QuicAckTracker space = new QuicAckTracker(2);
+        long maximum = (1L << 62) - 1;
+        for (long pn : new long[] { 4, 3, maximum - 2, maximum }) {
+            assertTrue(space.admit(pn));
+            space.onPacketReceived(pn, true);
+        }
+        for (long discarded : new long[] { 1, 3, 4 }) {
+            assertFalse(space.admit(discarded));
+            space.onPacketReceived(discarded, true);
+        }
+        List<long[]> ranges = QuicAckFrames.decodeRanges(space.generateAckFrame(false), 1);
+        assertEquals(2, ranges.size());
+        assertArrayEquals(new long[] { maximum, maximum }, ranges.get(0));
+        assertArrayEquals(new long[] { maximum - 2, maximum - 2 }, ranges.get(1));
+        assertTrue(space.admit(maximum - 1));
+        assertTrue(new QuicAckTracker(2).admit(4));
+    }
 
     /** A2-1: 收到 1 个 ack-eliciting 包后 shouldSendAck() = false；0 个包也为 false。 */
     @Test
@@ -89,7 +238,7 @@ public class QuicAckTrackerTest {
         // Parse: skip frame type (first varint)
         long[] typeRes = QuicVarInt.decode(ackFrame, 0);
         int pos = (int) typeRes[1];
-        List<long[]> ranges = QuicAckTracker.parseAckRanges(ackFrame, pos);
+        List<long[]> ranges = QuicAckFrames.decodeRanges(ackFrame, pos);
 
         assert ranges.size() == 1 : "Expected 1 contiguous range, got " + ranges.size();
         assert ranges.get(0)[0] == 0 : "Range low should be 0, got " + ranges.get(0)[0];
@@ -108,7 +257,7 @@ public class QuicAckTrackerTest {
 
         long[] typeRes = QuicVarInt.decode(ackFrame, 0);
         int pos = (int) typeRes[1];
-        List<long[]> ranges = QuicAckTracker.parseAckRanges(ackFrame, pos);
+        List<long[]> ranges = QuicAckFrames.decodeRanges(ackFrame, pos);
 
         assert ranges.size() == 2 : "Expected 2 ranges (gap at pn=2), got " + ranges.size();
         // First range (highest): [4, 3]

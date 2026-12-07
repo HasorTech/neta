@@ -6,34 +6,86 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+import java.util.concurrent.atomic.AtomicLong;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
-import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetMonitor;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoSubChannel;
 import net.hasor.neta.codec.ssl.SslContext;
+
 /**
  * QUIC stream-level channel with an independent pipeline, created and managed by its parent {@link QuicChannel}.
  * @author 赵永春 (zyc@hasor.net)
  * @see QuicChannel
  */
 public class QuicStreamChannel extends NetChannel implements SoSubChannel {
-    private final long        streamId;
-    private final QuicChannel parent;
-    private volatile long     maxDataSize;
-    /** Timestamp of the most recent send or receive activity on this stream, in milliseconds, used for stream-level idle timeout checks. */
-    private volatile long     lastActivityTime;
+    private final    long        streamId;
+    private final    QuicChannel parent;
+    private final    AtomicLong  maxDataSize;
+    private volatile int         priority = 3;
+    private volatile Runnable    pendingPeerFin;
 
     /**
      * Constructs a stream-level channel from an already created async stream channel.
-     * <p>Only invoked internally by {@link QuicChannel}.
+     * <p>The transport owns the stream ID, and the parent connection owns its listener and context.
      */
-    QuicStreamChannel(long channelId, long streamId, NetMonitor monitor, NetListen forListen, ProtoInitializer initializer,//
-            QuicStreamChannelAsync asyncChannel, SoContextService soContext, QuicChannel parent, long initMaxDataSize) {
-        super(channelId, monitor, forListen, initializer, asyncChannel, soContext);
-        this.streamId = streamId;
+    QuicStreamChannel(QuicChannel parent, QuicStreamChannelAsync asyncChannel, ProtoInitializer initializer, long initMaxDataSize) {
+        this(parent, asyncChannel, initializer, initMaxDataSize, new QuicPipelineInitialization());
+    }
+
+    private QuicStreamChannel(QuicChannel parent, QuicStreamChannelAsync asyncChannel, ProtoInitializer initializer, long initMaxDataSize, QuicPipelineInitialization pipeline) {
+        super(asyncChannel.getChannelId(), new NetMonitor(), parent.getListen(), pipeline, asyncChannel, parent.asyncChannel().getContext());
+        this.streamId = asyncChannel.getStreamId();
         this.parent = parent;
-        this.maxDataSize = initMaxDataSize;
-        this.lastActivityTime = System.currentTimeMillis();
+        this.maxDataSize = new AtomicLong(initMaxDataSize);
+        pipeline.configure(initializer, parent.getSslContext());
+    }
+
+    void abortInitialization() {
+        ((QuicStreamChannelAsync) this.getAsyncChannel()).abortInitialization();
+    }
+
+    boolean receiveAdmissionClosed() {
+        return this.isInputAdmissionClosed();
+    }
+
+    @Override
+    protected void checkPendingRead() {
+        if (this.pendingPeerFin != null && (isClose() || isInputClosed())) {
+            completePeerFin();
+        }
+        this.parent.asyncChannel().resumePendingReads();
+    }
+
+    void markPeerInputReset() {
+        ((QuicStreamChannelAsync) this.getAsyncChannel()).markPeerInputReset();
+    }
+
+    void endPeerInput(Runnable delivered) throws Throwable {
+        notifyInputClosed();
+        if (isClose() || isInputClosed()) {
+            delivered.run();
+            return;
+        }
+        // A decoder deferred EOF. Keep the stream alive until that decoder finishes or its channel closes.
+        this.pendingPeerFin = delivered;
+        onClose(ignored -> completePeerFin());
+        if (isClose() || isInputClosed()) {
+            completePeerFin();
+        }
+    }
+
+    private void completePeerFin() {
+        Runnable delivered;
+        synchronized (this) {
+            delivered = this.pendingPeerFin;
+            this.pendingPeerFin = null;
+        }
+        if (delivered != null) {
+            delivered.run();
+        }
     }
 
     /**
@@ -43,12 +95,26 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
         return this.streamId;
     }
 
+    /** Sets this child channel's relative send priority (0 highest, 7 lowest). */
+    public void setPriority(int priority) {
+        if (priority < 0 || priority > 7) {
+            throw new IllegalArgumentException("QUIC stream priority must be in 0..7");
+        }
+        this.priority = priority;
+        this.parent.asyncChannel().updateStreamPriority(this.streamId, priority);
+    }
+
+    /** Returns this child channel's relative send priority. */
+    public int getPriority() {
+        return this.priority;
+    }
+
     /**
      * Returns the effective data limit for the current stream.
      * <p>This value only increases through {@link #sendMaxDataSize(long)} or MAX_STREAM_DATA received from the peer.
      */
     public long getMaxDataSize() {
-        return this.maxDataSize;
+        return this.maxDataSize.get();
     }
 
     /**
@@ -56,21 +122,7 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
      * <p>Smaller values are ignored silently.
      */
     void updateMaxDataSize(long newMaxDataSize) {
-        this.maxDataSize = Math.max(this.maxDataSize, newMaxDataSize);
-    }
-
-    /**
-     * Returns the most recent activity timestamp.
-     */
-    long getLastActivityTime() {
-        return this.lastActivityTime;
-    }
-
-    /**
-     * Updates the most recent activity timestamp.
-     */
-    void touchActivity() {
-        this.lastActivityTime = System.currentTimeMillis();
+        this.maxDataSize.accumulateAndGet(newMaxDataSize, Math::max);
     }
 
     /**
@@ -109,21 +161,7 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
     public Future<QuicChannel> sendReset(long errorCode, long finalSize) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.RESET_STREAM);
-            byte[] sidBytes = QuicVarInt.encode(this.streamId);
-            byte[] errBytes = QuicVarInt.encode(errorCode);
-            byte[] sizeBytes = QuicVarInt.encode(finalSize);
-            int totalSize = typeBytes.length + sidBytes.length + errBytes.length + sizeBytes.length;
-            byte[] frame = new byte[totalSize];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(errBytes, 0, frame, pos, errBytes.length);
-            pos += errBytes.length;
-            System.arraycopy(sizeBytes, 0, frame, pos, sizeBytes.length);
-            this.parent.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
+            this.parent.asyncChannel().resetStreamSend(this.streamId, errorCode, finalSize, future);
         } catch (Throwable e) {
             future.failed(e);
         }
@@ -136,18 +174,7 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
     public Future<QuicChannel> sendStop(long errorCode) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.STOP_SENDING);
-            byte[] sidBytes = QuicVarInt.encode(this.streamId);
-            byte[] errBytes = QuicVarInt.encode(errorCode);
-            int totalSize = typeBytes.length + sidBytes.length + errBytes.length;
-            byte[] frame = new byte[totalSize];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(errBytes, 0, frame, pos, errBytes.length);
-            this.parent.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
+            this.parent.asyncChannel().stopStreamReceive(this.streamId, errorCode, future);
         } catch (Throwable e) {
             future.failed(e);
         }
@@ -155,27 +182,21 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
     }
 
     /**
-     * Sends raw bytes directly to this QUIC stream as a STREAM frame.
+     * Sends raw bytes directly to this QUIC stream through its transport queue.
      * <p>This method bypasses the upper-layer protocol pipeline.
      */
     public Future<QuicChannel> sendRawData(byte[] data) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            int type = QuicFrameType.STREAM_BASE | QuicFrameType.STREAM_LEN_BIT;
-            byte[] typeBytes = QuicVarInt.encode(type);
-            byte[] sidBytes = QuicVarInt.encode(this.streamId);
-            byte[] lenBytes = QuicVarInt.encode(data.length);
-            int totalSize = typeBytes.length + sidBytes.length + lenBytes.length + data.length;
-            byte[] frame = new byte[totalSize];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(lenBytes, 0, frame, pos, lenBytes.length);
-            pos += lenBytes.length;
-            System.arraycopy(data, 0, frame, pos, data.length);
-            this.parent.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
+            this.sendEncoded(new Object[] { data.clone() }).onFinal(sent -> {
+                if (sent.isCancelled()) {
+                    future.cancel();
+                } else if (sent.getCause() != null) {
+                    future.failed(sent.getCause());
+                } else {
+                    future.completed(this.parent);
+                }
+            });
         } catch (Throwable e) {
             future.failed(e);
         }
@@ -187,25 +208,16 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
      * <p>The new value must be greater than or equal to the current value.
      */
     public Future<QuicChannel> sendMaxDataSize(long newMaxDataSize) {
-        if (newMaxDataSize < this.maxDataSize) {
-            throw new IllegalArgumentException("maxDataSize can only increase: current=" + this.maxDataSize + ", requested=" + newMaxDataSize);
+        long currentDataSize = this.parent.asyncChannel().streamReceiveLimitForUpdate(this);
+        if (newMaxDataSize < currentDataSize) {
+            throw new IllegalArgumentException("maxDataSize can only increase: current=" + currentDataSize + ", requested=" + newMaxDataSize);
         }
 
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.MAX_STREAM_DATA);
-            byte[] sidBytes = QuicVarInt.encode(streamId);
-            byte[] valBytes = QuicVarInt.encode(newMaxDataSize);
-            int totalSize = typeBytes.length + sidBytes.length + valBytes.length;
-            byte[] frame = new byte[totalSize];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(valBytes, 0, frame, pos, valBytes.length);
-            this.parent.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
-            future.onCompleted(f -> this.maxDataSize = Math.max(this.maxDataSize, newMaxDataSize));
+            byte[] frame = QuicFlowControl.buildMaxStreamDataFrame(this.streamId, newMaxDataSize);
+            this.parent.asyncChannel().sendControlFrame(frame, future);
+            future.onCompleted(f -> updateMaxDataSize(newMaxDataSize));
         } catch (Throwable e) {
             future.failed(e);
         }

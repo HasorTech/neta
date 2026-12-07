@@ -7,29 +7,30 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import net.hasor.cobble.logging.Logger;
+
 /**
  * NewReno congestion controller implemented according to RFC 9002 Section 7.
  * <p>Covers slow start, congestion avoidance, and recovery.
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicCongestionControl {
-    /** RFC 9002 §7.2: initial congestion window, 14720 bytes, approximately 10 packets at 1472 MTU. */
-    static final long           INITIAL_WINDOW    = 14720;
-    /** RFC 9002 §7.2: minimum congestion window, equal to 2 times the maximum datagram size. */
-    static final long           MINIMUM_WINDOW    = 2 * 1472;
-    /** Maximum datagram size, approximating Ethernet MTU minus UDP/IP overhead. */
-    static final long           MAX_DATAGRAM_SIZE = 1472;
-    private static final Logger logger            = Logger.getLogger(QuicCongestionControl.class);
+    /** Start with the QUIC base path size until a larger UDP payload is validated. */
+    static final         long   MAX_DATAGRAM_SIZE  = QuicPathValidator.MIN_PATH_DATAGRAM;
+    static final         long   MINIMUM_WINDOW     = 2 * MAX_DATAGRAM_SIZE;
+    /** RFC 9002 §7.2 caps the ten-datagram initial window. */
+    static final         long   INITIAL_WINDOW     = Math.min(10 * MAX_DATAGRAM_SIZE, Math.max(14_720L, MINIMUM_WINDOW));
+    private static final Logger logger             = Logger.getLogger(QuicCongestionControl.class);
     /** Current congestion window in bytes. */
-    private long                cwnd              = INITIAL_WINDOW;
+    private              long   cwnd               = INITIAL_WINDOW;
+    private              long   maxDatagramSize    = MAX_DATAGRAM_SIZE;
+    // Remainder of (maximum datagram size * acknowledged bytes) after division by cwnd.
+    private              long   additiveRemainder;
     /** Current slow-start threshold in bytes. */
-    private long                ssthresh          = Long.MAX_VALUE;
+    private              long   ssthresh           = Long.MAX_VALUE;
     /** Current congestion-control state. */
-    private State               state             = State.SLOW_START;
-    /** Packet number at which recovery started; -1 means the controller is not currently in recovery. */
-    private long                recoveryStartPn   = -1;
-    /** ECN-CE counter corresponding to RFC 9002 Section 7.1. */
-    private long                ecnCeCount        = 0;
+    private              State  state              = State.SLOW_START;
+    /** Last connection-wide send ordinal at the most recent congestion event. */
+    private              long   recoveryStartOrder = -1;
 
     /**
      * Determines whether more data can still be sent based on the current bytes in flight.
@@ -61,16 +62,19 @@ class QuicCongestionControl {
 
     /**
      * Updates the congestion window after acknowledgments are received.
-     * <p>Adjusts cwnd according to the current phase, either slow start or congestion avoidance.
+     * <p>A late ACK for a previously lost packet carries zero bytes of growth credit.
      */
-    synchronized void onPacketsAcked(long ackedBytes, long packetNumber) {
+    synchronized void onPacketsAcked(long ackedBytes, long sendOrder, boolean windowLimited) {
+        if (sendOrder <= this.recoveryStartOrder) {
+            return;
+        }
+
         if (this.state == State.RECOVERY) {
-            // Do not grow cwnd during recovery until recovery ends.
-            if (packetNumber > this.recoveryStartPn) {
-                // Exit recovery.
-                this.state = State.CONGESTION_AVOIDANCE;
-                logger.info("Exiting recovery at PN=" + packetNumber + ", cwnd=" + this.cwnd);
-            }
+            this.state = State.CONGESTION_AVOIDANCE;
+            logger.info("Exiting recovery at send order=" + sendOrder + ", cwnd=" + this.cwnd);
+        }
+
+        if (!windowLimited || ackedBytes <= 0) {
             return;
         }
 
@@ -83,8 +87,9 @@ class QuicCongestionControl {
             }
         } else {
             // Congestion avoidance (RFC 9002 §7.3.3): additive increase.
-            // cwnd += MAX_DATAGRAM_SIZE * ackedBytes / cwnd
-            this.cwnd += MAX_DATAGRAM_SIZE * ackedBytes / this.cwnd;
+            long credit = this.additiveRemainder + this.maxDatagramSize * ackedBytes;
+            this.additiveRemainder = credit % this.cwnd;
+            this.cwnd += credit / this.cwnd;
         }
     }
 
@@ -92,18 +97,18 @@ class QuicCongestionControl {
      * Called when packet loss is detected.
      * <p>Enters recovery, halves cwnd, and sets a new ssthresh.
      */
-    synchronized void onPacketLost(long lostPacketNumber) {
-        if (this.state == State.RECOVERY) {
-            // Already in recovery, so do not reduce cwnd again.
+    synchronized void onCongestionEvent(long lostSendOrder, long lastSendOrder) {
+        if (lostSendOrder <= this.recoveryStartOrder || this.state == State.RECOVERY) {
             return;
         }
 
         // RFC 9002 §7.3.2: enter recovery.
-        this.recoveryStartPn = lostPacketNumber;
-        this.ssthresh = Math.max(this.cwnd / 2, MINIMUM_WINDOW);
-        this.cwnd = this.ssthresh;
+        this.additiveRemainder = 0;
+        this.recoveryStartOrder = lastSendOrder;
+        this.ssthresh = this.cwnd / 2;
+        this.cwnd = Math.min(this.cwnd, Math.max(this.ssthresh, 2 * this.maxDatagramSize));
         this.state = State.RECOVERY;
-        logger.info("Congestion event: packet " + lostPacketNumber + " lost, cwnd=" + this.cwnd + ", ssthresh=" + this.ssthresh);
+        logger.info("Congestion event at send order=" + lostSendOrder + ", cwnd=" + this.cwnd + ", ssthresh=" + this.ssthresh);
     }
 
     /**
@@ -111,22 +116,19 @@ class QuicCongestionControl {
      * <p>Resets cwnd to the minimum window.
      */
     synchronized void onPersistentCongestion() {
-        this.cwnd = MINIMUM_WINDOW;
-        this.ssthresh = this.cwnd;
-        this.state = State.SLOW_START;
+        this.additiveRemainder = 0;
+        this.cwnd = Math.min(this.cwnd, 2 * this.maxDatagramSize);
+        this.recoveryStartOrder = -1;
+        this.state = this.cwnd < this.ssthresh ? State.SLOW_START : State.CONGESTION_AVOIDANCE;
         logger.info("Persistent congestion detected, cwnd reset to " + this.cwnd);
     }
 
-    /**
-     * Called when ECN-CE is reported by an ACK frame.
-     * <p>The current implementation treats it as a single packet-loss event.
-     */
-    synchronized void onEcnCongestion(long ceCount, long sentPacketNumber) {
-        if (ceCount <= this.ecnCeCount) {
-            return; // Not a new congestion signal.
+    synchronized void updateMaxDatagramSize(int size) {
+        if (this.maxDatagramSize != size) {
+            this.maxDatagramSize = size;
+            this.additiveRemainder = 0;
+            // A path size change never increases a live byte window (RFC 8899 §3).
         }
-        this.ecnCeCount = ceCount;
-        onPacketLost(sentPacketNumber); // Treat as a single packet-loss event.
     }
 
     /**
@@ -134,11 +136,15 @@ class QuicCongestionControl {
      * <p>For example, this can be used when estimation needs to restart after connection migration.
      */
     synchronized void reset() {
-        this.cwnd = INITIAL_WINDOW;
+        this.additiveRemainder = 0;
+        this.cwnd = getInitialWindow();
         this.ssthresh = Long.MAX_VALUE;
         this.state = State.SLOW_START;
-        this.recoveryStartPn = -1;
-        this.ecnCeCount = 0;
+        this.recoveryStartOrder = -1;
+    }
+
+    synchronized long getInitialWindow() {
+        return Math.min(10 * this.maxDatagramSize, Math.max(14_720L, 2 * this.maxDatagramSize));
     }
 
     /**

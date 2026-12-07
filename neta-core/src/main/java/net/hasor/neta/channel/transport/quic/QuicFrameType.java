@@ -88,6 +88,10 @@ public final class QuicFrameType {
     public static final int CONNECTION_CLOSE_APP = 0x1d;
     public static final int HANDSHAKE_DONE       = 0x1e;
 
+    static boolean isConnectionClose(long type) {
+        return type == CONNECTION_CLOSE || type == CONNECTION_CLOSE_APP;
+    }
+
     /** DATAGRAM frame without a length field. */
     public static final int DATAGRAM     = 0x30;
     /** DATAGRAM frame with a length field. */
@@ -100,7 +104,7 @@ public final class QuicFrameType {
      * Returns whether the given frame type is a STREAM frame.
      */
     public static boolean isStream(int type) {
-        return (type & 0xF8) == STREAM_BASE;
+        return (type & ~0x07) == STREAM_BASE;
     }
 
     /**

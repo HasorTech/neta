@@ -8,13 +8,16 @@
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
 import java.net.SocketAddress;
+import java.nio.ByteBuffer;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
+import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.transport.udp.AbstractUdpWriteTask;
+import net.hasor.neta.channel.transport.quic.frame.codec.QuicDataFrames;
+
 /**
  * Stream-level {@link AsyncChannel} implementation.
  * <p>This type wraps write requests into STREAM frames for the corresponding stream ID and delegates
@@ -22,15 +25,16 @@ import net.hasor.neta.channel.transport.udp.AbstractUdpWriteTask;
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicStreamChannelAsync implements AsyncChannel {
-    private static final Logger    logger = Logger.getLogger(QuicStreamChannelAsync.class);
-    private final long             channelId;
-    private final long             streamId;
-    private final QuicChannel      quicChannel;
-    private final SoContextService context;
+    private static final Logger           logger  = Logger.getLogger(QuicStreamChannelAsync.class);
+    private final        long             channelId;
+    private final        long             streamId;
+    private final        QuicChannel      quicChannel;
+    private final        SoContextService context;
     //
-    private final AtomicBoolean closed     = new AtomicBoolean(false);
-    private final AtomicBoolean writing    = new AtomicBoolean(false);
-    private final AtomicLong    sendOffset = new AtomicLong(0);
+    private final        AtomicBoolean    closed  = new AtomicBoolean(false);
+    private volatile     boolean          inputShutdown;
+    private final        AtomicBoolean    writing = new AtomicBoolean(false);
+    private final        AtomicBoolean    finSent = new AtomicBoolean(false);
 
     QuicStreamChannelAsync(long channelId, long streamId, QuicChannel quicChannel, SoContextService context) {
         this.channelId = channelId;
@@ -39,45 +43,10 @@ class QuicStreamChannelAsync implements AsyncChannel {
         this.context = context;
     }
 
-    /**
-     * Builds QUIC STREAM frame data that can be sent directly.
-     */
-    private static byte[] buildStreamData(long streamId, long offset, byte[] data, boolean fin) {
-        int type = QuicFrameType.STREAM_BASE | QuicFrameType.STREAM_LEN_BIT;
-        if (fin) {
-            type |= QuicFrameType.STREAM_FIN_BIT;
-        }
-        if (offset > 0) {
-            type |= QuicFrameType.STREAM_OFF_BIT;
-        }
-
-        byte[] typeBytes = QuicVarInt.encode(type);
-        byte[] streamIdBytes = QuicVarInt.encode(streamId);
-        byte[] offsetBytes = (offset > 0) ? QuicVarInt.encode(offset) : new byte[0];
-        byte[] lengthBytes = QuicVarInt.encode(data.length);
-
-        int totalLen = typeBytes.length + streamIdBytes.length + offsetBytes.length + lengthBytes.length + data.length;
-        byte[] frame = new byte[totalLen];
-        int pos = 0;
-        System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-        pos += typeBytes.length;
-        System.arraycopy(streamIdBytes, 0, frame, pos, streamIdBytes.length);
-        pos += streamIdBytes.length;
-        if (offset > 0) {
-            System.arraycopy(offsetBytes, 0, frame, pos, offsetBytes.length);
-            pos += offsetBytes.length;
-        }
-        System.arraycopy(lengthBytes, 0, frame, pos, lengthBytes.length);
-        pos += lengthBytes.length;
-        if (data.length > 0) {
-            System.arraycopy(data, 0, frame, pos, data.length);
-        }
-        return frame;
+    long getStreamId() {
+        return this.streamId;
     }
 
-    /**
-     * Returns the current async channel ID.
-     */
     @Override
     public long getChannelId() {
         return this.channelId;
@@ -115,23 +84,95 @@ class QuicStreamChannelAsync implements AsyncChannel {
         return !this.closed.get() && !this.quicChannel.isClose();
     }
 
+    @Override
+    public boolean isInputShutdown() {
+        return this.inputShutdown;
+    }
+
+    void markPeerInputReset() {
+        this.inputShutdown = true;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return this.finSent.get() || this.quicChannel.asyncChannel().isStreamFinSent(this.streamId) || this.quicChannel.asyncChannel().isStreamSendResetOrRetired(this.streamId);
+    }
+
+    @Override
+    public boolean supportsInputShutdown() {
+        QuicChannelAsync connection = this.quicChannel.asyncChannel();
+        return connection.getHandshake().isSslEnabled() && ((this.streamId & 2) == 0 || connection.isReceiveOnlyStream(this.streamId));
+    }
+
+    @Override
+    public Future<Void> shutdownInput() throws IOException {
+        if (!supportsInputShutdown()) {
+            throw new UnsupportedOperationException("Input shutdown is not supported");
+        }
+        BasicFuture<Void> stopped = new BasicFuture<>();
+        BasicFuture<QuicChannel> control = new BasicFuture<>();
+        control.onFinal(sent -> {
+            if (sent.getCause() != null) {
+                stopped.failed(sent.getCause());
+            } else if (sent.isCancelled()) {
+                stopped.cancel(false);
+            } else {
+                this.inputShutdown = true;
+                stopped.completed(null);
+            }
+        });
+        this.quicChannel.asyncChannel().stopStreamReceive(this.streamId, 0, control);
+        return stopped;
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        QuicChannelAsync connection = this.quicChannel.asyncChannel();
+        return connection.getHandshake().isSslEnabled() && !connection.isReceiveOnlyStream(this.streamId);
+    }
+
+    @Override
+    public void shutdownOutput() throws IOException {
+        if (!supportsOutputShutdown()) {
+            throw new UnsupportedOperationException("Output shutdown is not supported");
+        }
+        Exception failure = sendFin();
+        if (failure != null) {
+            throw new IOException("Failed to submit QUIC stream FIN", failure);
+        }
+    }
+
     /**
      * Closes the current async stream channel and attempts to send FIN.
      */
     @Override
     public void close() throws IOException {
         if (this.closed.compareAndSet(false, true)) {
-            if (this.context.getConfig().isPrintLog()) {
-                logger.info("[QUIC-SND] stream=" + this.streamId + " close (FIN)");
-            }
-            try {
-                long offset = this.sendOffset.get();
-                byte[] finFrame = buildStreamData(this.streamId, offset, new byte[0], true);
-                this.quicChannel.asyncChannel().sendDataFrame(ByteBuf.wrap(finFrame), null);
-            } catch (Exception e) {
-                logger.error("Failed to send FIN on QUIC stream " + this.streamId + ": " + e.getMessage());
+            if (!this.writing.get()) {
+                sendFin();
+            } else {
+                this.quicChannel.asyncChannel().wakeClosedStreamWriter(this.streamId);
             }
         }
+    }
+
+    void abortInitialization() {
+        this.finSent.set(true);
+        this.closed.set(true);
+    }
+
+    private Exception sendFin() {
+        if (!this.finSent.compareAndSet(false, true)) {
+            return null;
+        }
+        if (this.context.getConfig().isPrintLog()) {
+            logger.info("[QUIC-SND] stream=" + this.streamId + " close (FIN)");
+        }
+        Exception failure = this.quicChannel.asyncChannel().sendStreamFin(this.streamId);
+        if (failure != null) {
+            logger.error("Failed to send FIN on QUIC stream " + this.streamId, failure);
+        }
+        return failure;
     }
 
     /**
@@ -149,18 +190,15 @@ class QuicStreamChannelAsync implements AsyncChannel {
     public void write(NetChannel channel, SoSndContext wContext) {
         if (this.closed.get()) {
             SoUnfinishedSndException err = new SoUnfinishedSndException("QUIC stream " + this.streamId + " is closed.");
-            this.context.notifySndChannelException(this.channelId, true, err);
-            wContext.purge(err);
+            try {
+                this.context.notifySndChannelException(this.channelId, true, err);
+            } finally {
+                wContext.purge(err);
+            }
             return;
         }
         if (wContext.isEmpty()) {
             return;
-        }
-
-        // Update stream activity time for idle-timeout tracking.
-        QuicStreamChannel streamChannel = this.quicChannel.findStream(this.streamId);
-        if (streamChannel != null) {
-            streamChannel.touchActivity();
         }
 
         if (this.writing.compareAndSet(false, true)) {
@@ -172,73 +210,152 @@ class QuicStreamChannelAsync implements AsyncChannel {
      * Executes the write task asynchronously.
      */
     protected void asyncWrite(NetChannel channel, SoSndContext wContext) {
-        QuicStreamUdpWriteTask task = new QuicStreamUdpWriteTask(channel, wContext, this.context, this.streamId, this.sendOffset);
-        this.context.submitSoTask(task, this).onFinal(f -> {
-            // Advance the send offset for the last chunk in this batch.
-            task.flushOffset();
+        this.quicChannel.asyncChannel().registerStreamWriter(this.streamId, ((QuicStreamChannel) channel).getPriority());
+        QuicStreamWriteTask task = new QuicStreamWriteTask(channel, wContext);
+        task.submit(this.context, this, f -> {
+            task.releaseContent();
+            this.quicChannel.asyncChannel().unregisterStreamWriter(this.streamId);
             this.writing.set(false);
+            if (f.getCause() != null) {
+                wContext.purge(f.getCause());
+            }
+            if (closed.get()) {
+                sendFin();
+            } else if (isOpen() && !wContext.isEmpty()) {
+                write(channel, wContext);
+            }
         });
     }
 
-    private class QuicStreamUdpWriteTask extends AbstractUdpWriteTask {
-        private final long       streamId;
-        /** Shared reference to the cumulative send offset for the stream. */
-        private final AtomicLong sendOffsetRef;
-        /** Most recent sendData snapshot passed to {@link #wrapSendData(byte[])}. */
-        private byte[]           prevSendData;
+    private final class QuicStreamWriteTask extends QuicCreditWriteTask {
+        private final NetChannel                   channel;
+        private final SoSndContext                 queue;
+        private final ByteBuffer                   chunk  = ByteBuffer.allocate(QuicDataFrames.STREAM_CHUNK_SIZE);
+        private       ByteBuf                      content;
+        private       boolean                      fragmentPending;
+        private       boolean                      fin;
+        private final QuicChannelAsync.PacingRetry pacing = new QuicChannelAsync.PacingRetry();
+        private       SoSndData                    current;
+        private       int                          chunkOffset;
+        private       int                          payloadSize;
 
-        /**
-         * Creates a stream write task.
-         */
-        public QuicStreamUdpWriteTask(NetChannel netChannel, SoSndContext wContext, SoContextService context,//
-                long streamId, AtomicLong sendOffsetRef) {
-            super(netChannel, wContext, context);
-            this.streamId = streamId;
-            this.sendOffsetRef = sendOffsetRef;
+        private QuicStreamWriteTask(NetChannel channel, SoSndContext queue) {
+            this.channel = channel;
+            this.queue = queue;
         }
 
-        /**
-         * Returns whether the underlying channel is still writable.
-         */
-        @Override
-        protected boolean isChannelOpen() {
-            return isOpen();
-        }
-
-        /**
-         * Sends an already wrapped STREAM frame.
-         */
-        @Override
-        protected int doSend(byte[] data) {
-            ByteBuf byteBuf = ByteBuf.wrap(data);
-            int sent = quicChannel.asyncChannel().sendDataFrame(byteBuf, null);
-            if (context.getConfig().isPrintLog()) {
-                logger.info("[QUIC-SND] stream=" + this.streamId + " bytes=" + data.length + " sent=" + sent);
+        private void releaseContent() {
+            if (this.content != null) {
+                this.content.release();
+                this.content = null;
             }
-            return sent;
         }
 
-        /**
-         * Wraps raw application data into a QUIC STREAM frame.
-         */
         @Override
-        protected byte[] wrapSendData(byte[] sendData) {
-            // Detect data rollover: advance the offset after the previous chunk has been sent.
-            if (this.prevSendData != null && this.prevSendData != sendData) {
-                this.sendOffsetRef.addAndGet(this.prevSendData.length);
-            }
-            this.prevSendData = sendData;
-            long offset = this.sendOffsetRef.get();
-            return buildStreamData(this.streamId, offset, sendData, false);
-        }
+        protected void doWork(int retry) {
+            try {
+                if (!isOpen()) {
+                    this.queue.purge(new SoCloseException("QUIC stream closed before send"));
+                    this.payloadSize = 0;
+                    this.current = null;
+                    finishTask();
+                    return;
+                }
 
-        /**
-         * Advances the shared offset for the last chunk in the current batch.
-         */
-        void flushOffset() {
-            if (this.prevSendData != null) {
-                this.sendOffsetRef.addAndGet(this.prevSendData.length);
-                this.prevSendData = null;
+                if (this.current == null) {
+                    this.current = this.queue.peekData();
+                    this.pacing.offeredBytes = this.current == null ? 0 : this.current.getDataSize();
+                }
+
+                if (this.current == null || this.queue.peekData() != this.current) {
+                    this.payloadSize = 0;
+                    this.current = null;
+                    finishTask();
+                    return;
+                }
+
+                if (!this.fragmentPending && this.current.hasReadable()) {
+                    synchronized (this.current) {
+                        Object value = this.current.transferTake();
+                        ByteBuf content;
+                        if (value instanceof QuicMessage message) {
+                            if (message.streamId() != -1 && message.streamId() != streamId) {
+                                throw new SoSndException("Message belongs to a different stream");
+                            }
+                            content = message.content();
+                            this.fin = message.isFin();
+                        } else if (value instanceof ByteBuf raw) {
+                            content = raw;
+                            this.fin = false;
+                        } else {
+                            throw new SoSndException("Unsupported QUIC stream write");
+                        }
+                        this.content = content == null ? null : content.retain();
+                        this.fragmentPending = true;
+                    }
+
+                    if (this.content != null) {
+                        this.pacing.offeredBytes = this.content.readableBytes();
+                    }
+                }
+                if (this.fragmentPending) {
+                    if (this.payloadSize == 0 && this.content != null) {
+                        this.chunk.clear();
+                        this.payloadSize = this.content.readBuffer(this.chunk);
+                        this.chunkOffset = 0;
+                    }
+
+                    boolean lastChunk = this.content == null || this.content.readableBytes() == 0;
+                    int committed = quicChannel.asyncChannel().sendStreamBytes(this.channel, streamId, this.chunk.array(), this.chunkOffset, this.payloadSize - this.chunkOffset, this.fin && lastChunk, this.pacing);
+                    if (committed == QuicChannelAsync.FLOW_BLOCKED) {
+                        awaitCredit(quicChannel.asyncChannel(), streamId, QuicStreamChannelAsync.this::isOpen);
+                        return;
+                    }
+
+                    if (committed < 0) {
+                        if (this.pacing.delayNanos > 0) {
+                            delayTask(this.pacing.retryNanos(), TimeUnit.NANOSECONDS);
+                        } else {
+                            delayTask(1, TimeUnit.MILLISECONDS);
+                        }
+                        return;
+                    }
+
+                    this.pacing.offeredBytes -= committed;
+                    this.chunkOffset += committed;
+                    if (this.chunkOffset == this.payloadSize) {
+                        if (lastChunk) {
+                            if (this.fin) {
+                                finSent.set(true);
+                            }
+                            releaseContent();
+                            this.fragmentPending = false;
+                        }
+                        this.chunkOffset = 0;
+                        this.payloadSize = 0;
+                    }
+                }
+
+                if (!this.fragmentPending && !this.current.hasReadable()) {
+                    SoSndData completed = this.queue.popData();
+                    this.current = null;
+                    if (completed != null) {
+                        try {
+                            completed.completed();
+                        } catch (Throwable callbackFailure) {
+                            logger.error("QUIC stream send completion listener threw", callbackFailure);
+                        }
+                    }
+                }
+                continueTask();
+            } catch (Throwable failure) {
+                this.payloadSize = 0;
+                this.current = null;
+                this.queue.purge(failure);
+                if (!quicChannel.asyncChannel().isStreamSendResetOrRetired(streamId)) {
+                    context.notifySndChannelException(channelId, true, new SoSndException("QUIC stream send failed", failure));
+                }
+                finishTask();
             }
         }
     }

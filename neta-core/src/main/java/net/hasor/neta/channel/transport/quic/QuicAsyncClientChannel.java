@@ -7,17 +7,24 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Arrays;
+import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoContext;
-import net.hasor.neta.channel.SoRcvException;
+import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.quic.handshake.QuicDeferredHandshakePackets;
+import net.hasor.neta.channel.transport.quic.packet.QuicRetryPacket;
+import net.hasor.neta.channel.transport.quic.packet.QuicVersionNegotiation;
+import net.hasor.neta.channel.transport.quic.parameter.QuicVersionInformation;
 import net.hasor.neta.channel.transport.udp.UdpAsyncClientChannel;
+import net.hasor.neta.channel.transport.udp.UdpSoConfigUtils;
+import net.hasor.neta.channel.transport.udp.UdpTransport;
+
 /**
  * Client-side QUIC channel built on top of UDP client transport.
  * <p>
@@ -39,91 +46,59 @@ import net.hasor.neta.channel.transport.udp.UdpAsyncClientChannel;
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicAsyncClientChannel extends UdpAsyncClientChannel {
-    private static final Logger       logger = Logger.getLogger(QuicAsyncClientChannel.class);
-    private QuicAsyncChannelHandshake handshake;
-    private QuicChannelAsync          connAsync;
-    private ProtoInitializer          pendingInitializer;
-    private Future<NetChannel>        pendingFuture;
+    private final        QuicProvider.EndpointSettings endpoint;
+    private static final Logger                        logger = Logger.getLogger(QuicAsyncClientChannel.class);
+    private volatile     QuicAsyncChannelHandshake     handshake;
+    private              QuicChannelAsync              connAsync;
+    private              QuicChannel                   userChannel;
+    private              ProtoInitializer              pendingInitializer;
+    private              Future<NetChannel>            pendingFuture;
+    private              int                           originalVersion;
+    private              boolean                       versionNegotiated;
+    private              boolean                       peerPacketProcessed;
+    private final        QuicDeferredHandshakePackets  deferredHandshakePackets;
 
     protected QuicAsyncClientChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress remoteAddress, QuicSoConfig soConfig) throws IOException {
-        super(channelId, channel, context, remoteAddress, soConfig);
+        this(channelId, channel, context, remoteAddress, soConfig, new QuicDeferredHandshakePackets());
     }
 
-    /**
-     * Scans the payload for a HANDSHAKE_DONE frame (type 0x1e) while skipping other frame bodies.
-     */
-    private static boolean containsHandshakeDone(byte[] payload) {
-        int pos = 0;
-        while (pos < payload.length) {
-            long[] typeResult = QuicVarInt.decode(payload, pos);
-            int frameType = (int) typeResult[0];
-            pos += (int) typeResult[1];
-            if (frameType == QuicFrameType.HANDSHAKE_DONE) {
-                return true;
-            }
-            // Zero-length frames
-            if (frameType == QuicFrameType.PADDING || frameType == QuicFrameType.PING) {
-                continue;
-            }
-            // ACK / ACK_ECN (RFC 9000 §19.3)
-            if (frameType == QuicFrameType.ACK || frameType == QuicFrameType.ACK_ECN) {
-                long[] tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // Largest Acknowledged
-                tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // ACK Delay
-                tmp = QuicVarInt.decode(payload, pos);
-                long rangeCount = tmp[0];
-                pos += (int) tmp[1]; // ACK Range Count
-                tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // First ACK Range
-                for (long i = 0; i < rangeCount; i++) {
-                    tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // Gap
-                    tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // ACK Range
-                }
-                if (frameType == QuicFrameType.ACK_ECN) {
-                    for (int i = 0; i < 3; i++) {
-                        tmp = QuicVarInt.decode(payload, pos);
-                        pos += (int) tmp[1]; // ECT(0), ECT(1), ECN-CE
-                    }
-                }
-                continue;
-            }
-            // NEW_CONNECTION_ID (RFC 9000 §19.15)
-            if (frameType == QuicFrameType.NEW_CONNECTION_ID) {
-                long[] tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // Sequence Number
-                tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // Retire Prior To
-                int cidLen = payload[pos++] & 0xFF;
-                pos += cidLen + 16; // Connection ID + Stateless Reset Token
-                continue;
-            }
-            // CRYPTO (RFC 9000 §19.6)
-            if (frameType == QuicFrameType.CRYPTO) {
-                long[] tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // Offset
-                tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1] + (int) tmp[0]; // Length + Data
-                continue;
-            }
-            // CONNECTION_CLOSE (RFC 9000 §19.19)
-            if (frameType == QuicFrameType.CONNECTION_CLOSE || frameType == QuicFrameType.CONNECTION_CLOSE_APP) {
-                long[] tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1]; // Error Code
-                if (frameType == QuicFrameType.CONNECTION_CLOSE) {
-                    tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // Frame Type
-                }
-                tmp = QuicVarInt.decode(payload, pos);
-                pos += (int) tmp[1] + (int) tmp[0]; // Reason Length + Reason
-                continue;
-            }
-            // Unknown frame type: can't determine length, stop scanning
-            break;
+    QuicAsyncClientChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress remoteAddress, QuicSoConfig soConfig, QuicDeferredHandshakePackets deferred) throws IOException {
+        super(channelId, channel, context, remoteAddress, soConfig);
+        this.deferredHandshakePackets = deferred;
+        this.endpoint = QuicProvider.configureDatagramChannel(this.transport, soConfig);
+    }
+
+    void attachConnection(QuicAsyncChannelHandshake promotedHandshake, QuicChannelAsync connection, Future<NetChannel> completion) {
+        this.pendingFuture = completion;
+        this.handshake = promotedHandshake;
+        this.connAsync = connection;
+    }
+
+    QuicAsyncChannelHandshake handshake() {
+        return this.handshake;
+    }
+
+    boolean hasProcessedPeerPacket() {
+        return this.peerPacketProcessed;
+    }
+
+    @Override
+    public void close() throws IOException {
+        this.deferredHandshakePackets.close();
+        QuicAsyncChannelHandshake active = this.handshake;
+        if (active != null) {
+            active.stopRecovery();
+            active.destroyApplicationKeys();
         }
-        return false;
+
+        try {
+            super.close();
+        } finally {
+            Future<NetChannel> pending = this.pendingFuture;
+            if (pending != null && !pending.isDone()) {
+                pending.failed(new SoCloseException("QUIC connection closed during handshake"));
+            }
+        }
     }
 
     private QuicSoConfig quicSoConfig() {
@@ -145,14 +120,27 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
 
         // ── 2. Create handshake handler ──────────────────────────────
         QuicSoConfig quicConfig = quicSoConfig();
-        this.handshake = new QuicAsyncChannelHandshake(true, quicConfig, this.channel, this.remoteAddress, this.context.getConfig().isPrintLog());
+        this.handshake = new QuicAsyncChannelHandshake(true, quicConfig, this.endpoint, quicConfig.getQuicVersion(), this.channel, this.remoteAddress, this.context.getConfig().isPrintLog());
+        this.originalVersion = this.handshake.getQuicVersion().getVersion();
         this.pendingInitializer = initializer;
         this.pendingFuture = future;
+        future.onFinal(completed -> {
+            this.deferredHandshakePackets.close();
+            QuicAsyncChannelHandshake active = this.handshake;
+            if (active != null && !active.isEstablished()) {
+                active.stopRecovery();
+                active.destroyApplicationKeys();
+                if (this.connAsync != null) {
+                    IOUtils.closeQuietly(this.connAsync);
+                }
+            }
+        });
 
         // ── 3. Initiate handshake ────────────────────────────────────
         try {
             this.handshake.initTlsEngine();
             this.handshake.initiateClientHandshake(this.remoteAddress);
+            this.handshake.startRecovery(this.context, future::failed);
         } catch (Throwable e) {
             logger.error("ERROR: QUIC handshake initiation failed, " + e.getMessage(), e);
             future.failed(e);
@@ -160,119 +148,177 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
         }
 
         // ── 4. Start receive loop for server responses ───────────────
-        this.transport.startReceiveLoop(this::onQuicDatagram,//
-                () -> !this.transport.isOpen(), () -> {
-                    logger.info("rcv(" + this.channelId + ") close from local.");
-                    if (this.connAsync != null) {
-                        this.context.notifyChannelClose(this.connAsync.getChannelId(), false);
-                    }
-                }, (e) -> {
-                    SoRcvException err = new SoRcvException(e.getMessage(), e);
-                    if (this.connAsync != null) {
-                        this.context.notifyRcvChannelException(this.connAsync.getChannelId(), false, err);
-                    } else {
-                        // Handshake not yet complete — fail the pending future
-                        this.pendingFuture.failed(err);
-                    }
-                });
+        this.transport.startReceiveLoop((remote, packet) -> {
+            onQuicDatagram(this.channel, remote, packet);
+        }, () -> !this.transport.isOpen(), () -> {
+            logger.info("rcv(" + this.channelId + ") close from local.");
+            if (this.connAsync != null) {
+                this.context.notifyChannelClose(this.connAsync.getChannelId(), false);
+            }
+            if (!this.pendingFuture.isDone()) {
+                this.pendingFuture.failed(new SoCloseException("QUIC transport closed before confirmation"));
+            }
+        }, (e) -> {
+            SoRcvException err = new SoRcvException(e.getMessage(), e);
+            if (this.connAsync != null) {
+                this.context.notifyRcvChannelException(this.connAsync.getChannelId(), false, err);
+            }
+            if (!this.pendingFuture.isDone()) {
+                this.pendingFuture.failed(err);
+            }
+        });
     }
 
     /**
      * Handles inbound datagrams during the handshake phase and after connection establishment.
      */
-    private void onQuicDatagram(SocketAddress remoteAddr, ByteBuffer data) throws IOException {
-        if (data.remaining() < 1) {
+    synchronized void onQuicDatagram(DatagramChannel socket, SocketAddress remoteAddr, ByteBuffer data) throws IOException {
+        if (!data.hasRemaining()) {
+            return;
+        }
+
+        boolean bootstrapSocket = socket == this.channel;
+        if (!bootstrapSocket && (this.connAsync == null || !this.handshake.isEstablished())) {
+            return;
+        }
+
+        long receivedAt = System.nanoTime();
+        boolean knownPath = this.connAsync == null ? this.remoteAddress.equals(remoteAddr) : this.connAsync.clientReceivePath(socket, remoteAddr) != null;
+        if (this.connAsync == null && !knownPath) {
             return;
         }
 
         byte[] rawData = new byte[data.remaining()];
         data.get(rawData);
-
-        // If connection is established, dispatch as 1-RTT data
-        if (this.handshake.isEstablished() && this.connAsync != null) {
-            dispatchAppData(rawData);
+        if ((QuicPacket.isLongHeader(rawData) || !knownPath) && receiveStatelessReset(remoteAddr, rawData)) {
             return;
         }
+        if (!knownPath) {
+            return;
+        }
+        if (bootstrapSocket) {
+            this.handshake.recordReceivedDatagram(rawData.length);
+        }
 
-        // Still in handshake — process server response
+        // A datagram may retain long-header packets before a final 1-RTT packet.
         boolean longHeader = QuicPacket.isLongHeader(rawData);
         if (longHeader) {
-            processLongHeaderResponse(rawData, remoteAddr);
-        } else {
-            processShortHeaderResponse(rawData);
+            if (bootstrapSocket && this.remoteAddress.equals(remoteAddr)) {
+                processLongHeaderResponse(rawData, remoteAddr, receivedAt);
+            }
+        } else if (this.connAsync != null) {
+            dispatchAppData(socket, rawData, remoteAddr, receivedAt);
         }
+    }
+
+    private boolean receiveStatelessReset(SocketAddress remoteAddr, byte[] datagram) {
+        if (this.connAsync == null || this.endpoint.sslConfig == null || !this.connAsync.matchesStatelessResetToken(datagram, remoteAddr)) {
+            return false;
+        }
+
+        this.connAsync.enterDrainingSilently("Stateless Reset received (RFC 9000 §10.3.1)");
+        if (!this.pendingFuture.isDone()) {
+            this.pendingFuture.failed(new SoCloseException("Stateless Reset before handshake confirmation"));
+        }
+        return true;
     }
 
     /**
      * Handles Long Header responses from the server during the handshake phase, such as Initial, Handshake, or Version Negotiation.
      */
-    private void processLongHeaderResponse(byte[] rawData, SocketAddress remoteAddr) {
+    private void processLongHeaderResponse(byte[] rawData, SocketAddress remoteAddr, long receivedAt) {
+        if (this.handshake.isAborted() || this.handshake.isRecoveryStopped() && !this.handshake.isEstablished()) {
+            return;
+        }
+
         // ── Version Negotiation (RFC 9000 §6) ─────────────────────────────────
-        if (QuicPacket.isVersionNegotiation(rawData)) {
+        if (QuicVersionNegotiation.matchesHeader(rawData)) {
             processVersionNegotiation(rawData);
             return;
         }
 
         // ── Retry (RFC 9000 §17.2.5, RFC 9001 §5.8) ──────────────────────────
-        if (QuicPacket.isRetryPacket(rawData)) {
-            processRetry(rawData);
-            return;
-        }
-
-        QuicPacket.ParsedPacket parsed = QuicPacket.parseLongHeader(rawData, 0, rawData.length);
-        if (parsed == null) {
+        if (QuicRetryPacket.matchesHeader(rawData)) {
+            if (!this.handshake.isEstablished()) {
+                processRetry(rawData);
+            }
             return;
         }
 
         try {
-            if (parsed.packetType == QuicPacket.TYPE_INITIAL) {
-                // Decrypt Initial
-                if (quicSoConfig().isSslEnabled()) {
-                    if (!this.handshake.decryptLongHeaderPacket(rawData, 0, parsed, QuicAsyncChannelHandshake.LEVEL_INITIAL)) {
-                        logger.error("Failed to decrypt server Initial");
-                        return;
+            int offset = 0;
+            byte[] datagramDcid = null;
+            while (offset < rawData.length) {
+                if (!QuicPacket.isLongHeader(rawData[offset])) {
+                    if (this.connAsync != null && datagramDcid != null && datagramDcid.length == this.endpoint.cidLength && datagramDcid.length <= rawData.length - offset - 1 && Arrays.equals(datagramDcid, 0, datagramDcid.length, rawData, offset + 1, offset + 1 + datagramDcid.length)) {
+                        dispatchAppData(this.channel, Arrays.copyOfRange(rawData, offset, rawData.length), remoteAddr, receivedAt);
                     }
-                } else {
-                    QuicPacket.ParsedPacket rawParsed = QuicPacket.parseRawLongHeaderPacket(rawData, 0, rawData.length);
-                    if (rawParsed == null) {
-                        return;
-                    }
-                    parsed.payload = rawParsed.payload;
-                    parsed.packetNumber = rawParsed.packetNumber;
-                    parsed.pnLength = rawParsed.pnLength;
+                    return;
                 }
 
-                // Process the server Initial response.
-                if (this.handshake.processClientInitialResponse(parsed)) {
-                    if (this.handshake.isEstablished()) {
-                        completeHandshake();
-                    }
-                }
-            } else if (parsed.packetType == QuicPacket.TYPE_HANDSHAKE) {
-                // Decrypt Handshake
-                if (quicSoConfig().isSslEnabled()) {
-                    if (!this.handshake.decryptLongHeaderPacket(rawData, 0, parsed, QuicAsyncChannelHandshake.LEVEL_HANDSHAKE)) {
-                        logger.error("Failed to decrypt server Handshake");
-                        return;
-                    }
-                } else {
-                    QuicPacket.ParsedPacket rawParsed = QuicPacket.parseRawLongHeaderPacket(rawData, 0, rawData.length);
-                    if (rawParsed == null) {
-                        return;
-                    }
-                    parsed.payload = rawParsed.payload;
-                    parsed.packetNumber = rawParsed.packetNumber;
+                QuicPacket.ParsedPacket parsed = QuicPacket.parseLongHeaderInDatagram(rawData, offset, rawData.length - offset);
+                if (parsed == null) {
+                    return;
                 }
 
-                // Process the server Handshake response.
-                if (this.handshake.processClientHandshakeResponse(parsed)) {
-                    if (this.handshake.isEstablished()) {
-                        completeHandshake();
+                parsed.receivedAt = receivedAt;
+                int packetOffset = offset;
+                int nextOffset = parsed.headerLength + parsed.payloadLength;
+                if (nextOffset <= offset || nextOffset > rawData.length) {
+                    return;
+                }
+
+                offset = nextOffset;
+                if (datagramDcid == null) {
+                    datagramDcid = parsed.dcid;
+                }
+                if (parsed.discardLongHeader || !Arrays.equals(datagramDcid, parsed.dcid)) {
+                    continue;
+                }
+                if (this.handshake.isEstablished() || !this.handshake.acceptsClientHandshakePacket(parsed) || !Arrays.equals(parsed.dcid, this.handshake.getLocalCid())) {
+                    continue;
+                }
+
+                int level;
+                if (parsed.packetType == QuicPacket.TYPE_INITIAL) {
+                    level = QuicAsyncChannelHandshake.LEVEL_INITIAL;
+                } else if (parsed.packetType == QuicPacket.TYPE_HANDSHAKE) {
+                    level = QuicAsyncChannelHandshake.LEVEL_HANDSHAKE;
+                } else {
+                    continue;
+                }
+
+                if (this.endpoint.sslConfig != null) {
+                    if (level == QuicAsyncChannelHandshake.LEVEL_HANDSHAKE && !this.handshake.hasHandshakeKeys()) {
+                        this.deferredHandshakePackets.offer(rawData, packetOffset, nextOffset, receivedAt);
+                        continue;
                     }
+                    if (!this.handshake.admitProtectedClientHandshakePacket(rawData, packetOffset, parsed, level)) {
+                        continue;
+                    }
+                } else if (!QuicPacket.decodeRawLongPayload(rawData, packetOffset, parsed)) {
+                    continue;
+                }
+
+                this.peerPacketProcessed = true;
+                if (parsed.packetType == QuicPacket.TYPE_INITIAL) {
+                    this.handshake.processClientInitialResponse(parsed);
+                    if (this.handshake.hasHandshakeKeys()) {
+                        QuicDeferredHandshakePackets.Packet deferred;
+                        while ((deferred = this.deferredHandshakePackets.poll()) != null) {
+                            processLongHeaderResponse(deferred.getBytes(), remoteAddr, deferred.getReceivedAt());
+                        }
+                    }
+                } else {
+                    this.handshake.processClientHandshakeResponse(parsed);
+                }
+                if (this.connAsync == null && this.handshake.canUseApplicationData() && !this.pendingFuture.isDone()) {
+                    initializeConnection();
                 }
             }
         } catch (Exception e) {
             logger.error("QUIC client handshake error: " + e.getMessage(), e);
+            this.handshake.reportHandshakeFailure(e);
             this.pendingFuture.failed(e);
         }
     }
@@ -283,13 +329,17 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
      * re-derives Initial keys and retransmits the Initial with the attached Retry Token.
      */
     private void processRetry(byte[] rawData) {
-        QuicPacket.RetryPacket retry = QuicPacket.parseRetry(rawData, 0, rawData.length);
+        QuicRetryPacket retry = QuicRetryPacket.decode(rawData, 0, rawData.length);
         if (retry == null) {
             logger.warn("[QUIC] malformed Retry packet, discarded");
             return;
         }
+
         try {
-            this.handshake.processRetry(retry, rawData);
+            if (this.handshake.processRetry(retry, rawData)) {
+                this.peerPacketProcessed = true;
+                this.deferredHandshakePackets.reset();
+            }
         } catch (Exception e) {
             logger.error("QUIC client Retry processing failed: " + e.getMessage(), e);
             this.pendingFuture.failed(e);
@@ -298,116 +348,64 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
 
     /**
      * Handles Version Negotiation packets received from the server during the handshake phase (RFC 9000 §6).
-     * This method validates the packet, selects the first QUIC version supported by both sides, and re-initiates the handshake with that version.
-     * If a VN packet is received after the connection has already been established, it is ignored silently.
+     * Restarts once using a mutually supported version. The authenticated transport parameters
+     * of the new handshake must confirm this choice before the connection is established.
      */
     private void processVersionNegotiation(byte[] rawData) {
-        // RFC 9000 §6.2: MUST ignore if the connection is already established
-        if (this.handshake.isEstablished()) {
-            logger.debug("[QUIC-VN] ignoring VN packet on established connection (RFC 9000 §6.2)");
+        // Version negotiation must precede any accepted peer packet.
+        if (this.handshake.isEstablished() || this.handshake.isAborted() || this.versionNegotiated || hasProcessedPeerPacket() ||
+                // There must still be a pending connection attempt.
+                this.pendingFuture == null || this.pendingFuture.isDone()) {
             return;
         }
 
-        // RFC 9000 §6.2: DCID in VN packet MUST match our original Source Connection ID (localCid)
-        byte[] vnDcid = QuicPacket.parseVersionNegotiationDcid(rawData);
-        if (vnDcid == null || !Arrays.equals(vnDcid, this.handshake.getLocalCid())) {
-            logger.warn("[QUIC-VN] discarding VN: DCID does not match our localCid (RFC 9000 §6.2)");
+        if (!QuicVersionNegotiation.matchesConnectionIds(rawData, this.handshake.getLocalCid(), this.handshake.getRemoteCid())) {
             return;
         }
 
-        // Parse the server's supported version list
-        int[] serverVersions = QuicPacket.parseVersionNegotiationVersions(rawData);
-        if (serverVersions == null || serverVersions.length == 0) {
-            logger.warn("[QUIC-VN] VN packet contains no supported versions, aborting connection");
-            this.pendingFuture.failed(new IOException("QUIC Version Negotiation failed: server advertised no versions"));
+        int[] serverVersions = QuicVersionNegotiation.readVersions(rawData);
+        if (ArrayUtils.isEmpty(serverVersions)) {
             return;
         }
 
-        // Select the first version recognised by both sides
-        QuicVersion chosen = null;
         for (int v : serverVersions) {
-            chosen = QuicVersion.fromVersion(v);
-            if (chosen != null) {
-                break;
+            if (v == this.originalVersion) {
+                return;
             }
         }
+
+        QuicVersion chosen = QuicVersion.fromVersion(QuicVersionInformation.selectVersion(this.originalVersion, serverVersions));
         if (chosen == null) {
             logger.warn("[QUIC-VN] no mutually supported QUIC version found in server's list");
             this.pendingFuture.failed(new IOException("QUIC Version Negotiation: no mutually supported version"));
             return;
         }
 
-        // RFC 9000 §6.2: if chosen version == current version, ignore to prevent infinite retry loops
         QuicSoConfig quicConfig = quicSoConfig();
-        if (chosen.getVersion() == quicConfig.getQuicVersion().getVersion()) {
-            logger.warn("[QUIC-VN] chosen version 0x" + String.format("%08x", chosen.getVersion()) + " matches current version — ignoring to prevent retry loop (RFC 9000 §6.2)");
-            return;
-        }
-
-        logger.info("[QUIC-VN] downgrading from 0x" + String.format("%08x", quicConfig.getQuicVersion().getVersion()) + " to 0x" + String.format("%08x", chosen.getVersion()));
+        logger.info("[QUIC-VN] negotiating from 0x" + String.format("%08x", this.originalVersion) + " to 0x" + String.format("%08x", chosen.getVersion()));
 
         // Re-create a fresh handshake handler with the chosen version and re-send Initial
         // The existing receive loop continues and will process the new handshake responses.
-        this.handshake = new QuicAsyncChannelHandshake(true, quicConfig, chosen,//
-                this.channel, this.remoteAddress, this.context.getConfig().isPrintLog());
+        this.versionNegotiated = true;
+        this.deferredHandshakePackets.reset();
+        this.handshake.stopRecovery();
+        this.handshake.destroyApplicationKeys();
+        this.handshake = new QuicAsyncChannelHandshake(//
+                true, quicConfig, this.endpoint, chosen, this.channel, this.remoteAddress, this.context.getConfig().isPrintLog());
+
         try {
-            this.handshake.initTlsEngine();
+            this.handshake.initTlsEngine(this.originalVersion);
             this.handshake.initiateClientHandshake(this.remoteAddress);
+            this.handshake.startRecovery(this.context, this.pendingFuture::failed);
         } catch (Exception e) {
             logger.error("[QUIC-VN] failed to re-initiate handshake after version negotiation: " + e.getMessage(), e);
             this.pendingFuture.failed(e);
         }
     }
 
-    /**
-     * Handles Short Header (1-RTT) packets during the handshake phase, where the server sends HANDSHAKE_DONE over 1-RTT frames.
-     */
-    private void processShortHeaderResponse(byte[] rawData) {
-        try {
-            QuicPacket.ParsedPacket parsed;
-            if (quicSoConfig().isSslEnabled()) {
-                parsed = this.handshake.decrypt1RttPacket(rawData, 0, rawData.length);
-            } else {
-                parsed = QuicPacket.parseRawShortHeader(rawData, quicSoConfig().getConnectionIdLength());
-            }
-
-            if (parsed == null || parsed.payload == null) {
-                return;
-            }
-
-            this.handshake.updateMaxAppPacketNumber(parsed.packetNumber);
-
-            // Check for HANDSHAKE_DONE frame in the payload
-            if (containsHandshakeDone(parsed.payload)) {
-                this.handshake.processHandshakeDone();
-                if (this.handshake.isEstablished()) {
-                    completeHandshake();
-                }
-                // After handshake completion, dispatch remaining frames in this packet
-                // (HANDSHAKE_DONE is a zero-length frame and will be harmlessly skipped by dispatchReceivedFrames)
-                if (this.connAsync != null) {
-                    this.connAsync.dispatchReceivedFrames(parsed.payload);
-                }
-                return;
-            }
-
-            // If already established (non-TLS transitions before HANDSHAKE_DONE), dispatch as application data
-            if (this.handshake.isEstablished() && this.connAsync != null) {
-                this.connAsync.dispatchReceivedFrames(parsed.payload);
-            }
-        } catch (Exception e) {
-            logger.error("QUIC client 1-RTT processing error: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * Completes the QUIC handshake by creating {@link QuicChannelAsync} and {@link QuicChannel}, then resolves the pending future.
-     */
-    private void completeHandshake() {
-        if (this.connAsync != null) {
-            return; // already completed
-        }
-
+    /** Creates the application packet handler after TLS completion, including before handshake confirmation. */
+    private void initializeConnection() {
+        this.deferredHandshakePackets.close();
         QuicSoConfig quicConfig = quicSoConfig();
         SocketAddress localAddr;
         try {
@@ -431,54 +429,144 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
 
         try {
             // Create QuicChannelAsync (client mode: listen=null)
-            this.connAsync = new QuicChannelAsync(//
-                    initData, this.channel, quicConfig,//
-                    this.context, this.pendingInitializer, null,//
-                    this.handshake);
+            attachConnection(this.handshake, new QuicChannelAsync(//
+                    initData, this.channel, quicConfig, this.context, this.pendingInitializer, null, this.handshake), this.pendingFuture);
+            this.connAsync.setClientBootstrap(this);
 
             // Create QuicChannel (sets back-reference) and initialize pipeline
-            QuicChannel quicChannel = new QuicChannel(this.connAsync);
-            this.connAsync.getContext().initChannel(quicChannel, true);
+            this.connAsync.reserveEarlyStream();
+            this.userChannel = new QuicChannel(this.connAsync);
+            this.connAsync.getContext().initChannel(this.userChannel, true);
+            this.connAsync.startRecovery();
+            this.connAsync.publishEarlyWrite();
+            if (this.endpoint.sslConfig != null) {
+                this.connAsync.offerLocalConnectionId();
+            }
 
-            this.pendingFuture.completed(quicChannel);
-            logger.info("QUIC connection established (client mode)");
+            if (this.handshake.isEstablished()) {
+                this.pendingFuture.completed(this.userChannel);
+            }
         } catch (Throwable e) {
+            if (this.handshake.isSslEnabled() && !this.pendingFuture.isDone()) {
+                // Failing connect closes the client socket and retires the packet protection keys.
+                try {
+                    if (e instanceof QuicException transportError) {
+                        this.handshake.sendTransportClose(transportError.getErrorCode(), QuicException.triggeringFrame(transportError));
+                    } else {
+                        this.handshake.sendTransportClose(QuicErrorCode.INTERNAL_ERROR, 0);
+                    }
+                } catch (Exception closeFailure) {
+                    e.addSuppressed(closeFailure);
+                }
+            }
+
             logger.error("Failed to create QUIC connection: " + e.getMessage(), e);
             this.pendingFuture.failed(e);
         }
     }
 
+    UdpTransport openMigrationTransport(InetSocketAddress remote, SocketAddress preferred) throws IOException {
+        InetSocketAddress bindAddress;
+        try {
+            bindAddress = migrationBindAddress(remote);
+        } catch (IOException originalRouteFailure) {
+            if (preferred == null) {
+                throw originalRouteFailure;
+            }
+
+            try {
+                bindAddress = migrationBindAddress(preferred);
+            } catch (IOException preferredRouteFailure) {
+                originalRouteFailure.addSuppressed(preferredRouteFailure);
+                throw originalRouteFailure;
+            }
+        }
+
+        UdpTransport candidate = UdpTransport.open(this.context, this.endpoint.maxUdpPayloadSize, this);
+        try {
+            UdpSoConfigUtils.configSocket(quicSoConfig(), candidate.getChannel());
+            QuicProvider.configureDatagramChannel(candidate, quicSoConfig());
+            candidate.bind(bindAddress);
+            return candidate;
+        } catch (IOException | RuntimeException | Error failure) {
+            IOUtils.closeQuietly(candidate);
+            throw failure;
+        }
+    }
+
+    private static InetSocketAddress migrationBindAddress(SocketAddress destination) throws IOException {
+        // UDP connect selects the route without sending. Both probes then share a bound source.
+        try (DatagramChannel route = DatagramChannel.open()) {
+            route.connect(destination);
+            InetSocketAddress local = (InetSocketAddress) route.getLocalAddress();
+            return new InetSocketAddress(local.getAddress(), 0);
+        }
+    }
+
+    void receiveMigrationPackets(UdpTransport transport) {
+        transport.startReceiveLoop((remote, packet) -> {
+            onQuicDatagram(transport.getChannel(), remote, packet);
+        }, () -> {
+            return !transport.isOpen();
+        }, () -> {
+            //
+        }, failure -> {
+            logger.debug("QUIC migration socket receive error: " + failure.getMessage());
+        });
+    }
+
     /**
      * Dispatches decrypted 1-RTT data to the protocol-processing pipeline of the established connection.
      */
-    private void dispatchAppData(byte[] rawData) {
-        this.connAsync.checkIdleTimeouts();
+    private void dispatchAppData(DatagramChannel socket, byte[] rawData, SocketAddress remoteAddr, long receivedAt) {
+        QuicPeerPath path = this.connAsync.clientReceivePath(socket, remoteAddr);
+        if (path == null) {
+            return;
+        }
+
         try {
             QuicPacket.ParsedPacket parsed;
-            if (quicSoConfig().isSslEnabled()) {
-                parsed = this.handshake.decrypt1RttPacket(rawData, 0, rawData.length);
+            if (this.endpoint.sslConfig != null) {
+                parsed = this.connAsync.getCidManager().acceptsShortHeader(rawData) ? this.handshake.decrypt1RttPacket(rawData, 0, rawData.length) : null;
             } else {
-                parsed = QuicPacket.parseRawShortHeader(rawData, quicSoConfig().getConnectionIdLength());
+                parsed = QuicPacket.parseRawShortHeader(rawData, this.endpoint.cidLength);
             }
 
             if (parsed == null || parsed.payload == null) {
                 // RFC 9000 §10.3.1: if decryption fails, check whether the trailing 16 bytes
                 // match a peer Stateless Reset Token and, if so, enter the draining period.
-                if (this.connAsync.matchesStatelessResetToken(rawData)) {
-                    this.connAsync.enterDrainingSilently("Stateless Reset received (RFC 9000 §10.3.1)");
-                }
+                receiveStatelessReset(remoteAddr, rawData);
+                return;
+            }
+
+            if (this.endpoint.sslConfig != null && !this.connAsync.getAckTracker().admit(parsed.packetNumber)) {
                 return;
             }
 
             this.handshake.updateMaxAppPacketNumber(parsed.packetNumber);
 
             // Dispatch individual QUIC frames to streams, datagrams, and control handlers
-            this.connAsync.dispatchReceivedFrames(parsed.payload);
+            this.connAsync.dispatchReceivedFrames(parsed.packetNumber, parsed.payload, parsed.dcid, path, receivedAt);
+            this.connAsync.probePreferredAddress();
+            if (!this.pendingFuture.isDone()) {
+                if (this.connAsync.isClosed()) {
+                    this.pendingFuture.failed(new SoCloseException("QUIC connection closed before confirmation"));
+                } else if (this.handshake.isEstablished()) {
+                    this.pendingFuture.completed(this.userChannel);
+                }
+            }
         } catch (Exception e) {
             logger.error("Failed to dispatch 1-RTT data: " + e.getMessage(), e);
-            QuicException qe = new QuicException(QuicErrorCode.INTERNAL_ERROR, "Failed to dispatch 1-RTT data: " + e.getMessage(), e);
-            this.connAsync.notifyAllChannelsException(qe);
-            this.connAsync.closeWithError(QuicErrorCode.INTERNAL_ERROR, "Failed to dispatch 1-RTT data: " + e.getMessage(), null);
+            long errorCode = e instanceof QuicException ? ((QuicException) e).getErrorCode() : QuicErrorCode.INTERNAL_ERROR;
+            QuicException qe = new QuicException(errorCode, "Failed to dispatch 1-RTT data: " + e.getMessage(), e);
+            if (!this.handshake.isSslEnabled()) {
+                this.connAsync.notifyAllChannelsException(qe);
+            }
+
+            this.connAsync.closeWithError(errorCode, QuicException.triggeringFrame(e), "Failed to dispatch 1-RTT data: " + e.getMessage(), null);
+            if (!this.pendingFuture.isDone()) {
+                this.pendingFuture.failed(qe);
+            }
         }
     }
 }

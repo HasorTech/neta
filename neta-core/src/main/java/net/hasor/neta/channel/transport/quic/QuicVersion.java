@@ -7,6 +7,8 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.util.Arrays;
+import net.hasor.cobble.StringUtils;
+
 /**
  * QUIC protocol version definition.
  * <p>Encapsulates the version-specific initial salt, key label prefix, and packet-type encoding mappings.
@@ -15,12 +17,12 @@ import java.util.Arrays;
 public final class QuicVersion {
     // ── Wire protocol version numbers ─────────────────────────────────
     /** Wire protocol version number for QUIC v1. */
-    public static final int VERSION_1 = 0x00000001;
+    public static final int         VERSION_1 = 0x00000001;
     /** Wire protocol version number for QUIC v2. */
-    public static final int VERSION_2 = 0x6b3343cf;
+    public static final int         VERSION_2 = 0x6b3343cf;
     // ── Predefined version instances ──────────────────────────────────
     /** QUIC v1 version instance. */
-    public static final QuicVersion V1 = new QuicVersion(        //
+    public static final QuicVersion V1        = new QuicVersion(        //
             VERSION_1,                                                  //
             new byte[] {                                                //
                     (byte) 0x38, (byte) 0x76, (byte) 0x2c, (byte) 0xf7, //
@@ -33,7 +35,7 @@ public final class QuicVersion {
             new int[] { 0x00, 0x01, 0x02, 0x03 }                        // Initial, 0-RTT, Handshake, Retry
     );
     /** QUIC v2 version instance using the wire version and packet-type mapping defined in RFC 9369. */
-    public static final QuicVersion V2 = new QuicVersion(        //
+    public static final QuicVersion V2        = new QuicVersion(        //
             VERSION_2,                                                  //
             new byte[] {                                                //
                     (byte) 0x0d, (byte) 0xed, (byte) 0xe3, (byte) 0xde, //
@@ -60,12 +62,13 @@ public final class QuicVersion {
         if (initialSalt == null || initialSalt.length != 20) {
             throw new IllegalArgumentException("initialSalt must be exactly 20 bytes");
         }
-        if (keyLabelPrefix == null || keyLabelPrefix.isEmpty()) {
+        if (StringUtils.isEmpty(keyLabelPrefix)) {
             throw new IllegalArgumentException("keyLabelPrefix must not be null or empty");
         }
         if (wirePacketTypes == null || wirePacketTypes.length != 4) {
             throw new IllegalArgumentException("wirePacketTypes must be a 4-element array [Initial, 0-RTT, Handshake, Retry]");
         }
+
         this.version = version;
         this.initialSalt = Arrays.copyOf(initialSalt, initialSalt.length);
         this.keyLabelPrefix = keyLabelPrefix;
@@ -149,10 +152,13 @@ public final class QuicVersion {
      */
     @Override
     public boolean equals(Object o) {
-        if (this == o)
+        if (this == o) {
             return true;
-        if (!(o instanceof QuicVersion))
+        }
+        if (!(o instanceof QuicVersion)) {
             return false;
+        }
+
         return this.version == ((QuicVersion) o).version;
     }
 

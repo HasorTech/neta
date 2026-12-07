@@ -7,8 +7,13 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
-import net.hasor.neta.channel.*;
+import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetMonitor;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoSubChannel;
 import net.hasor.neta.codec.ssl.SslContext;
+
 /**
  * QUIC DATAGRAM subchannel for unreliable messages defined by RFC 9221.
  * <p>Each QUIC connection holds at most one DATAGRAM channel instance. It has an independent pipeline,
@@ -27,10 +32,14 @@ import net.hasor.neta.codec.ssl.SslContext;
 public class QuicDatagramChannel extends NetChannel implements SoSubChannel {
     private final QuicChannel parent;
 
-    QuicDatagramChannel(long channelId, NetMonitor monitor, NetListen forListen, ProtoInitializer initializer,//
-            QuicDatagramChannelAsync asyncChannel, SoContextService soContext, QuicChannel parent) throws IOException {
-        super(channelId, monitor, forListen, initializer, asyncChannel, soContext);
+    QuicDatagramChannel(QuicChannel parent, QuicDatagramChannelAsync asyncChannel, ProtoInitializer initializer) throws IOException {
+        this(parent, asyncChannel, initializer, new QuicPipelineInitialization());
+    }
+
+    private QuicDatagramChannel(QuicChannel parent, QuicDatagramChannelAsync asyncChannel, ProtoInitializer initializer, QuicPipelineInitialization pipeline) throws IOException {
+        super(asyncChannel.getChannelId(), new NetMonitor(), parent.getListen(), pipeline, asyncChannel, parent.asyncChannel().getContext());
         this.parent = parent;
+        pipeline.configure(initializer, parent.getSslContext());
     }
 
     /**
@@ -49,4 +58,13 @@ public class QuicDatagramChannel extends NetChannel implements SoSubChannel {
         return this.parent.getSslContext();
     }
 
+    Future<NetChannel> sendEarlyPayload(byte[] payload) {
+        return sendEncoded(new Object[] { payload.clone() });
+    }
+
+    /** Sets the default priority for ordinary DATAGRAM writes (0 highest, 7 lowest). */
+    public QuicDatagramChannel setPriority(int priority) {
+        ((QuicDatagramChannelAsync) this.getAsyncChannel()).setPriority(priority);
+        return this;
+    }
 }

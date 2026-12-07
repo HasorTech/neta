@@ -7,12 +7,16 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.net.SocketAddress;
+
 /**
  * Stores the QUIC transport parameters negotiated during the handshake phase.
  * <p>Corresponds to RFC 9000 Section 18 and is used internally to pass peer configuration from the handshake phase to the post-handshake connection channel.
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicInitConfigData {
+    SocketAddress preferredAddress;
+    byte[]        preferredConnectionId;
+    byte[]        preferredResetToken;
     private SocketAddress remoteAddr;
     private SocketAddress localAddr;
     private long          peerMaxData;
@@ -22,6 +26,25 @@ class QuicInitConfigData {
     private long          peerStreamMaxDataBidiRemote;
     private long          peerStreamMaxDataUni;
     private long          datagramMaxDataSize;
+    private long          peerMaxIdleTimeout;
+    // RFC 9000 §18.2 default when max_udp_payload_size is absent.
+    private long          peerMaxUdpPayloadSize = 65527;
+
+    long getPeerMaxUdpPayloadSize() {
+        return this.peerMaxUdpPayloadSize;
+    }
+
+    void setPeerMaxUdpPayloadSize(long size) {
+        this.peerMaxUdpPayloadSize = size;
+    }
+
+    long getPeerMaxIdleTimeout() {
+        return this.peerMaxIdleTimeout;
+    }
+
+    void setPeerMaxIdleTimeout(long timeout) {
+        this.peerMaxIdleTimeout = timeout;
+    }
 
     /**
      * Returns the peer remote address.

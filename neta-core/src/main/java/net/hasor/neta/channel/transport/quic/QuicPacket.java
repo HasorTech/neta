@@ -7,6 +7,9 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.util.Arrays;
+import java.util.concurrent.ThreadLocalRandom;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
+
 /**
  * Low-level encoding and decoding helper for QUIC long-header and short-header packets.
  * <p>This utility is responsible for parsing packet outer structures, applying or removing
@@ -68,10 +71,18 @@ final class QuicPacket {
      * too short.
      */
     public static ParsedPacket parseLongHeader(byte[] data, int offset, int length) {
-        if (length < 7) {
+        ParsedPacket packet = parseLongHeaderInDatagram(data, offset, length);
+        return packet == null || packet.discardLongHeader ? null : packet;
+    }
+
+    // Keep the packet boundary even when a known-version header requires discarding this packet.
+    static ParsedPacket parseLongHeaderInDatagram(byte[] data, int offset, int length) {
+        if (data == null || offset < 0 || length < 7 || offset > data.length - length || !isLongHeader(data[offset])) {
             return null;
         }
+
         ParsedPacket pkt = new ParsedPacket();
+        int end = offset + length;
         int pos = offset;
         byte firstByte = data[pos++];
         pkt.packetType = longHeaderType(firstByte);
@@ -81,34 +92,53 @@ final class QuicPacket {
         QuicVersion ver = QuicVersion.fromVersion(pkt.version);
         if (ver != null) {
             pkt.packetType = ver.wireToLogicalType(pkt.packetType);
+            pkt.discardLongHeader = (firstByte & 0x40) == 0;
         }
         int dcidLen = data[pos++] & 0xFF;
-        if (pos + dcidLen > offset + length) {
+        if (dcidLen >= end - pos) {
             return null;
         }
+
         pkt.dcid = new byte[dcidLen];
         System.arraycopy(data, pos, pkt.dcid, 0, dcidLen);
         pos += dcidLen;
-        if (pos >= offset + length) {
+        int scidLen = data[pos++] & 0xFF;
+        if (scidLen > end - pos) {
             return null;
         }
-        int scidLen = data[pos++] & 0xFF;
-        if (pos + scidLen > offset + length) {
-            return null;
+
+        if (ver != null && (dcidLen > 20 || scidLen > 20)) {
+            pkt.discardLongHeader = true;
         }
         pkt.scid = new byte[scidLen];
         System.arraycopy(data, pos, pkt.scid, 0, scidLen);
         pos += scidLen;
+        if (ver == null || pkt.packetType == TYPE_RETRY) {
+            // Only the version and CIDs are invariant. Neither this body nor Retry has a v1 Length field.
+            if (ver == null) {
+                pkt.packetType = -1;
+            }
+            pkt.headerLength = pos;
+            pkt.payloadLength = end - pos;
+            return pkt;
+        }
         if (pkt.packetType == TYPE_INITIAL) {
-            if (pos >= offset + length) {
+            if (pos >= end) {
                 return null;
             }
-            long[] tokenLenResult = QuicVarInt.decode(data, pos);
-            int tokenLen = (int) tokenLenResult[0];
+
+            long[] tokenLenResult;
+            try {
+                tokenLenResult = QuicVarInt.decode(data, pos);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
             pos += (int) tokenLenResult[1];
-            if (pos + tokenLen > offset + length) {
+            if (tokenLenResult[0] > end - pos) {
                 return null;
             }
+
+            int tokenLen = (int) tokenLenResult[0];
             pkt.token = new byte[tokenLen];
             if (tokenLen > 0) {
                 System.arraycopy(data, pos, pkt.token, 0, tokenLen);
@@ -117,19 +147,21 @@ final class QuicPacket {
         } else {
             pkt.token = new byte[0];
         }
-        if (pos >= offset + length) {
+        if (pos >= end) {
+            return null;
+        }
+
+        if ((1 << ((data[pos] & 0xff) >>> 6)) > end - pos) {
             return null;
         }
         long[] lengthResult = QuicVarInt.decode(data, pos);
-        int pktLength = (int) lengthResult[0];
-        pos += (int) lengthResult[1];
-        int pnOffset = pos;
-        if (pnOffset + pktLength > offset + length) {
+        int pnOffset = pos + (int) lengthResult[1];
+        if (lengthResult[0] > end - pnOffset) {
             return null;
         }
+        int pktLength = (int) lengthResult[0];
         pkt.headerLength = pnOffset;
         pkt.payloadLength = pktLength;
-        pkt.headerBytes = Arrays.copyOfRange(data, offset, pnOffset + pktLength);
         return pkt;
     }
 
@@ -140,7 +172,7 @@ final class QuicPacket {
     public static boolean decryptLongHeaderPacket(byte[] data, int offset, ParsedPacket parsed, byte[] key, byte[] iv, byte[] hp, long largestPn) {
         try {
             int pnOffset = parsed.headerLength;
-            parsed.pnLength = QuicCrypto.removeHeaderProtection(data, pnOffset, hp, true);
+            parsed.pnLength = QuicCrypto.removeHeaderProtection(data, offset, pnOffset + parsed.payloadLength, pnOffset, hp, true);
             long truncatedPn = 0;
             for (int i = 0; i < parsed.pnLength; i++) {
                 truncatedPn = (truncatedPn << 8) | (data[pnOffset + i] & 0xFF);
@@ -165,10 +197,29 @@ final class QuicPacket {
      * Parses and decrypts a Short Header (1-RTT) packet; returns null on failure.
      */
     public static ParsedPacket decryptShortHeaderPacket(byte[] data, int offset, int length, int dcidLen, byte[] key, byte[] iv, byte[] hp, long largestPn) {
+        ParsedPacket pkt = unprotectShortHeader(data, offset, length, dcidLen, hp, largestPn);
+        if (pkt == null) {
+            return null;
+        }
+
+        byte[] plaintext = decryptShortPayload(pkt, key, iv);
+        if (plaintext == null) {
+            return null;
+        }
+
+        pkt.payload = plaintext;
+        return pkt;
+    }
+
+    static ParsedPacket unprotectShortHeader(byte[] data, int offset, int length, int dcidLen, byte[] hp, long largestPn) {
         try {
-            if (length < 1 + dcidLen + 4 + 16) {
+            boolean invalidPacketRange = offset < 0 || length > data.length - offset;
+            if (invalidPacketRange || dcidLen < 0 || dcidLen > 20 || length < 1 + dcidLen + 4 + 16 || (data[offset] & 0xc0) != 0x40) {
                 return null;
             }
+
+            data = Arrays.copyOfRange(data, offset, offset + length);
+            offset = 0;
             ParsedPacket pkt = new ParsedPacket();
             pkt.packetType = TYPE_1RTT;
             pkt.version = 0;
@@ -177,7 +228,7 @@ final class QuicPacket {
             System.arraycopy(data, pos, pkt.dcid, 0, dcidLen);
             pos += dcidLen;
             int pnOffset = pos;
-            pkt.pnLength = QuicCrypto.removeHeaderProtection(data, pnOffset, hp, false);
+            pkt.pnLength = QuicCrypto.removeHeaderProtection(data, offset, offset + length, pnOffset, hp, false);
             long truncatedPn = 0;
             for (int i = 0; i < pkt.pnLength; i++) {
                 truncatedPn = (truncatedPn << 8) | (data[pnOffset + i] & 0xFF);
@@ -190,8 +241,8 @@ final class QuicPacket {
             int encLength = offset + length - encStart;
             byte[] encrypted = new byte[encLength];
             System.arraycopy(data, encStart, encrypted, 0, encLength);
-            byte[] nonce = QuicCrypto.createNonce(iv, pkt.packetNumber);
-            pkt.payload = QuicCrypto.aesGcmDecrypt(key, nonce, encrypted, aad);
+            pkt.headerBytes = aad;
+            pkt.payload = encrypted;
             pkt.headerLength = pnOffset - offset + pkt.pnLength;
             return pkt;
         } catch (Exception e) {
@@ -199,36 +250,37 @@ final class QuicPacket {
         }
     }
 
+    static byte[] decryptShortPayload(ParsedPacket pkt, byte[] key, byte[] iv) {
+        try {
+            return QuicCrypto.aesGcmDecrypt(key, QuicCrypto.createNonce(iv, pkt.packetNumber), pkt.payload, pkt.headerBytes);
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
     /**
      * Builds an encrypted Long Header packet protected with AEAD; Initial packets can be padded
      * with PADDING as needed.
+     * The packet type is a logical TYPE_* constant, not the version-specific wire encoding.
      */
     public static byte[] buildLongHeaderPacket(int packetType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
-        int pnLength = packetNumberLength(packetNumber);
-        byte[] pnBytes = encodePacketNumber(packetNumber, pnLength);
-        int headerSize = 1 + 4 + 1 + dcid.length + 1 + scid.length;
+        QuicVersion definition = QuicVersion.fromVersion(version);
+        int wireType = definition != null ? definition.logicalToWireType(packetType) : packetType;
+        return buildLongHeaderPacket(packetType, wireType, version, dcid, scid, token, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, minSize);
+    }
+
+    private static int longHeaderPrefixSize(int packetType, byte[] dcid, byte[] scid, byte[] token) {
+        int size = 7 + dcid.length + scid.length;
         if (packetType == TYPE_INITIAL) {
-            headerSize += QuicVarInt.encodedLength(token != null ? token.length : 0);
-            headerSize += (token != null ? token.length : 0);
+            int length = token == null ? 0 : token.length;
+            size += QuicVarInt.encodedLength(length) + length;
         }
-        int payloadWithTag = payload.length + QuicCrypto.GCM_TAG_LENGTH;
-        int lengthFieldValue = pnLength + payloadWithTag;
-        if (packetType == TYPE_INITIAL && minSize > 0) {
-            int totalWithoutPadding = headerSize + QuicVarInt.encodedLength(lengthFieldValue) + pnLength + payloadWithTag;
-            if (totalWithoutPadding < minSize) {
-                int paddingNeeded = minSize - totalWithoutPadding;
-                byte[] paddedPayload = new byte[payload.length + paddingNeeded];
-                System.arraycopy(payload, 0, paddedPayload, 0, payload.length);
-                payload = paddedPayload;
-                payloadWithTag = payload.length + QuicCrypto.GCM_TAG_LENGTH;
-                lengthFieldValue = pnLength + payloadWithTag;
-            }
-        }
-        headerSize += QuicVarInt.encodedLength(lengthFieldValue);
-        int totalSize = headerSize + pnLength + payloadWithTag;
-        byte[] packet = new byte[totalSize];
+        return size;
+    }
+
+    private static int writeLongHeaderPrefix(byte[] packet, int packetType, int wireType, int version, byte[] dcid, byte[] scid, byte[] token, int pnLength) {
         int pos = 0;
-        packet[pos++] = (byte) (0xC0 | (packetType << 4) | (pnLength - 1));
+        packet[pos++] = (byte) (0xC0 | (wireType << 4) | (pnLength - 1));
         packet[pos++] = (byte) (version >> 24);
         packet[pos++] = (byte) (version >> 16);
         packet[pos++] = (byte) (version >> 8);
@@ -247,9 +299,41 @@ final class QuicPacket {
                 pos += tokenLen;
             }
         }
-        pos += QuicVarInt.encodeTo(packet, pos, lengthFieldValue);
+        return pos;
+    }
+
+    static int protectedLongHeaderSize(int packetType, byte[] dcid, byte[] scid, byte[] token, int pnLength, int payloadLength, int minimumSize) {
+        int body = Math.max(4, pnLength + payloadLength) + QuicCrypto.GCM_TAG_LENGTH;
+        int size = longHeaderPrefixSize(packetType, dcid, scid, token) + QuicVarInt.encodedLength(body) + body;
+        return packetType == TYPE_INITIAL ? Math.max(size, minimumSize) : size;
+    }
+
+    private static byte[] buildLongHeaderPacket(int packetType, int wireType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
+        if (packetType == TYPE_0RTT) {
+            payload = padApplicationPayload(payload, pnLength);
+        } else if (payload.length < 4 - pnLength) {
+            payload = Arrays.copyOf(payload, 4 - pnLength);
+        }
+        int headerSize = longHeaderPrefixSize(packetType, dcid, scid, token);
+        int payloadWithTag = payload.length + QuicCrypto.GCM_TAG_LENGTH;
+        int lengthFieldValue = pnLength + payloadWithTag;
+        int lengthFieldWidth = QuicVarInt.encodedLength(lengthFieldValue);
+        if (packetType == TYPE_INITIAL && headerSize + lengthFieldWidth + lengthFieldValue < minSize) {
+            // Reserve the Length field at its padded width before choosing the number of PADDING bytes.
+            int remaining = minSize - headerSize;
+            lengthFieldWidth = QuicVarInt.encodedLength(remaining - 1);
+            int padding = Math.max(0, remaining - lengthFieldWidth - lengthFieldValue);
+            payload = Arrays.copyOf(payload, payload.length + padding);
+            payloadWithTag += padding;
+            lengthFieldValue += padding;
+        }
+        headerSize += lengthFieldWidth;
+        int totalSize = headerSize + pnLength + payloadWithTag;
+        byte[] packet = new byte[totalSize];
+        int pos = writeLongHeaderPrefix(packet, packetType, wireType, version, dcid, scid, token, pnLength);
+        pos += QuicVarInt.encodeTo(packet, pos, lengthFieldValue, lengthFieldWidth);
         int pnOffset = pos;
-        System.arraycopy(pnBytes, 0, packet, pos, pnLength);
+        writePacketNumber(packet, pos, packetNumber, pnLength);
         pos += pnLength;
         byte[] aad = new byte[pnOffset + pnLength];
         System.arraycopy(packet, 0, aad, 0, aad.length);
@@ -265,51 +349,11 @@ final class QuicPacket {
      * encoding for the given QUIC version.
      */
     public static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
-        return buildLongHeaderPacket(version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, payload, key, iv, hp, minSize);
+        return buildLongHeaderPacket(version, packetType, dcid, scid, token, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, minSize);
     }
 
-    /**
-     * Builds a Version Negotiation packet (RFC 9000 §17.2.1).
-     */
-    public static byte[] buildVersionNegotiationPacket(byte[] clientDcid, byte[] clientScid, int[] supportedVersions) {
-        int vnDcidLen = clientScid != null ? clientScid.length : 0;
-        int vnScidLen = clientDcid != null ? clientDcid.length : 0;
-        int packetLen = 1 + 4 + 1 + vnDcidLen + 1 + vnScidLen + (supportedVersions.length * 4);
-        byte[] packet = new byte[packetLen];
-        int pos = 0;
-
-        // First byte: Form bit set to 1, remaining 7 bits unused.
-        packet[pos++] = (byte) 0x80;
-
-        // Version: 0x00000000, used to identify this as a Version Negotiation packet.
-        packet[pos++] = 0x00;
-        packet[pos++] = 0x00;
-        packet[pos++] = 0x00;
-        packet[pos++] = 0x00;
-
-        // DCID Length + DCID, set to the SCID from the received packet and echoed verbatim.
-        packet[pos++] = (byte) vnDcidLen;
-        if (vnDcidLen > 0) {
-            System.arraycopy(clientScid, 0, packet, pos, vnDcidLen);
-            pos += vnDcidLen;
-        }
-
-        // SCID Length + SCID, set to the DCID from the received packet and echoed verbatim.
-        packet[pos++] = (byte) vnScidLen;
-        if (vnScidLen > 0) {
-            System.arraycopy(clientDcid, 0, packet, pos, vnScidLen);
-            pos += vnScidLen;
-        }
-
-        // Supported version list, 4 bytes per entry in big-endian order.
-        for (int version : supportedVersions) {
-            packet[pos++] = (byte) (version >> 24);
-            packet[pos++] = (byte) (version >> 16);
-            packet[pos++] = (byte) (version >> 8);
-            packet[pos++] = (byte) version;
-        }
-
-        return packet;
+    static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
+        return buildLongHeaderPacket(packetType, version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, pnLength, payload, key, iv, hp, minSize);
     }
 
     // ── Building Packets ───────────────────────────────────────────────
@@ -318,31 +362,27 @@ final class QuicPacket {
      * Builds an encrypted Short Header (1-RTT) packet protected with AEAD.
      */
     public static byte[] buildShortHeaderPacket(byte[] dcid, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp) throws Exception {
-        int pnLength = packetNumberLength(packetNumber);
-        byte[] pnBytes = encodePacketNumber(packetNumber, pnLength);
+        return buildShortHeaderPacket(dcid, packetNumber, payload, key, iv, hp, 0);
+    }
+
+    static byte[] buildShortHeaderPacket(byte[] dcid, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp, int phase) throws Exception {
+        return buildShortHeaderPacket(dcid, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, phase);
+    }
+
+    static byte[] buildShortHeaderPacket(byte[] dcid, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int phase) throws Exception {
         int headerSize = 1 + dcid.length + pnLength;
 
-        // RFC 9001 §5.4.2: ensure the ciphertext length (payload + GCM tag) is at least
-        // (4 + 16 - pnLength) so the header protection sample region (16 bytes starting at
-        // pnOffset + 4) remains within packet bounds.
-        int minPayloadLen = 4 - pnLength + 16 - QuicCrypto.GCM_TAG_LENGTH; // = 20 - pnLength - 16 = 4 - pnLength
-        byte[] actualPayload;
-        if (payload.length < minPayloadLen) {
-            actualPayload = new byte[minPayloadLen];
-            System.arraycopy(payload, 0, actualPayload, 0, payload.length);
-            // Fill the remaining bytes with 0x00, i.e. PADDING frames (RFC 9000 §19.1).
-        } else {
-            actualPayload = payload;
-        }
-
+        byte[] actualPayload = padApplicationPayload(payload, pnLength);
         int totalSize = headerSize + actualPayload.length + QuicCrypto.GCM_TAG_LENGTH;
         byte[] packet = new byte[totalSize];
         int pos = 0;
-        packet[pos++] = (byte) (0x40 | (pnLength - 1));
+        // RFC 9000 §17.4: spin measurement is disabled; choose its wire value independently per packet.
+        int spin = ThreadLocalRandom.current().nextInt() & 0x20;
+        packet[pos++] = (byte) (0x40 | spin | ((phase & 1) << 2) | (pnLength - 1));
         System.arraycopy(dcid, 0, packet, pos, dcid.length);
         pos += dcid.length;
         int pnOffset = pos;
-        System.arraycopy(pnBytes, 0, packet, pos, pnLength);
+        writePacketNumber(packet, pos, packetNumber, pnLength);
         pos += pnLength;
         byte[] aad = new byte[headerSize];
         System.arraycopy(packet, 0, aad, 0, headerSize);
@@ -353,19 +393,37 @@ final class QuicPacket {
         return packet;
     }
 
-    /** Recovers the full packet number from a truncated value using the largest acknowledged PN (RFC 9000 Appendix A). */
-    static long decodePacketNumber(long truncatedPn, int pnLength, long largestPn) {
-        long expectedPn = largestPn + 1;
+    private static byte[] padApplicationPayload(byte[] payload, int pnLength) {
+        // RFC 9001 §5.4.2: the 16-byte sample starts four bytes after the PN offset.
+        int minimum = 4 - pnLength;
+        if (payload.length >= minimum) {
+            return payload;
+        }
+        byte[] padded = new byte[minimum];
+        // PADDING must precede a final STREAM or DATAGRAM with implicit length.
+        int start = 0;
+        if (payload.length > 0 && (payload[0] == QuicFrameType.PING || payload[0] == QuicFrameType.HANDSHAKE_DONE)) {
+            padded[0] = payload[0];
+            start = 1;
+        }
+        System.arraycopy(payload, start, padded, minimum - payload.length + start, payload.length - start);
+        return padded;
+    }
+
+    /** Recovers the full packet number from a truncated value using the largest processed PN (RFC 9000 Appendix A.3). */
+    private static long decodePacketNumber(long truncatedPn, int pnLength, long largestPn) {
+        long expectedPn = Math.min(largestPn + 1, (1L << 62) - 1);
         long pnWin = 1L << (pnLength * 8);
         long pnHalfWin = pnWin / 2;
         long pnMask = pnWin - 1;
         long candidatePn = (expectedPn & ~pnMask) | truncatedPn;
-        if (candidatePn <= expectedPn - pnHalfWin && candidatePn + pnWin <= (1L << 62)) {
+        if (candidatePn <= expectedPn - pnHalfWin && candidatePn < (1L << 62) - pnWin) {
             return candidatePn + pnWin;
         }
         if (candidatePn > expectedPn + pnHalfWin && candidatePn >= pnWin) {
             return candidatePn - pnWin;
         }
+
         return candidatePn;
     }
 
@@ -382,182 +440,37 @@ final class QuicPacket {
         if (pn <= 0xFFFFFF) {
             return 3;
         }
+
         return 4;
     }
 
     /** Encodes the packet number as a big-endian byte array of the specified length. */
-    static byte[] encodePacketNumber(long pn, int length) {
-        byte[] result = new byte[length];
+    private static void writePacketNumber(byte[] packet, int offset, long pn, int length) {
         for (int i = length - 1; i >= 0; i--) {
-            result[i] = (byte) (pn & 0xFF);
+            packet[offset + i] = (byte) pn;
             pn >>= 8;
         }
-        return result;
+
     }
 
     /** Builds a CRYPTO frame according to RFC 9000 §19.6, laid out as type + offset + length + data. */
-    public static byte[] buildCryptoFrame(long offset, byte[] data) {
-        byte[] typeBytes = QuicVarInt.encode(QuicFrameType.CRYPTO);
-        byte[] offsetBytes = QuicVarInt.encode(offset);
-        byte[] lengthBytes = QuicVarInt.encode(data.length);
-        byte[] frame = new byte[typeBytes.length + offsetBytes.length + lengthBytes.length + data.length];
-        int pos = 0;
-        System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-        pos += typeBytes.length;
-        System.arraycopy(offsetBytes, 0, frame, pos, offsetBytes.length);
-        pos += offsetBytes.length;
-        System.arraycopy(lengthBytes, 0, frame, pos, lengthBytes.length);
-        pos += lengthBytes.length;
-        System.arraycopy(data, 0, frame, pos, data.length);
-        return frame;
-    }
-
-    // ── QUIC Frame building utilities ──────────────────────────────────
-
-    /** Builds an ACK frame containing only a single acknowledgment range according to RFC 9000 §19.3. */
-    public static byte[] buildAckFrame(long largestAcked, long firstRange) {
-        byte[] typeBytes = QuicVarInt.encode(QuicFrameType.ACK);
-        byte[] largestBytes = QuicVarInt.encode(largestAcked);
-        byte[] delayBytes = QuicVarInt.encode(0);
-        byte[] countBytes = QuicVarInt.encode(0);
-        byte[] rangeBytes = QuicVarInt.encode(firstRange);
-        byte[] frame = new byte[typeBytes.length + largestBytes.length + delayBytes.length + countBytes.length + rangeBytes.length];
-        int pos = 0;
-        System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-        pos += typeBytes.length;
-        System.arraycopy(largestBytes, 0, frame, pos, largestBytes.length);
-        pos += largestBytes.length;
-        System.arraycopy(delayBytes, 0, frame, pos, delayBytes.length);
-        pos += delayBytes.length;
-        System.arraycopy(countBytes, 0, frame, pos, countBytes.length);
-        pos += countBytes.length;
-        System.arraycopy(rangeBytes, 0, frame, pos, rangeBytes.length);
-        return frame;
-    }
-
-    /** Builds a HANDSHAKE_DONE frame according to RFC 9000 §19.20. */
-    public static byte[] buildHandshakeDoneFrame() {
-        return QuicVarInt.encode(QuicFrameType.HANDSHAKE_DONE);
-    }
-
-    /**
-     * Scans QUIC frames starting from the given offset and returns the first CRYPTO frame as
-     * {cryptoOffset, dataPos, dataLength}; returns {@code null} if none is found.
-     */
-    public static long[] parseCryptoFrame(byte[] data, int offset) {
-        int pos = offset;
-        while (pos < data.length) {
-            long[] typeResult = QuicVarInt.decode(data, pos);
-            int frameType = (int) typeResult[0];
-            pos += (int) typeResult[1];
-
-            // Once a CRYPTO frame is found, parse offset and length and return immediately.
-            if (frameType == QuicFrameType.CRYPTO) {
-                long[] offsetResult = QuicVarInt.decode(data, pos);
-                long cryptoOffset = offsetResult[0];
-                pos += (int) offsetResult[1];
-                long[] lengthResult = QuicVarInt.decode(data, pos);
-                long dataLength = lengthResult[0];
-                pos += (int) lengthResult[1];
-                return new long[] { cryptoOffset, pos, dataLength };
-            }
-
-            // Zero-length frames: PADDING, PING.
-            if (frameType == QuicFrameType.PADDING || frameType == QuicFrameType.PING) {
-                continue;
-            }
-
-            // ACK / ACK_ECN, see RFC 9000 §19.3.
-            if (frameType == QuicFrameType.ACK || frameType == QuicFrameType.ACK_ECN) {
-                long[] tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // Largest Acknowledged
-                tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // ACK Delay
-                tmp = QuicVarInt.decode(data, pos);
-                long rangeCount = tmp[0];
-                pos += (int) tmp[1]; // ACK Range Count
-                tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // First ACK Range
-                for (long i = 0; i < rangeCount; i++) {
-                    tmp = QuicVarInt.decode(data, pos);
-                    pos += (int) tmp[1]; // Gap
-                    tmp = QuicVarInt.decode(data, pos);
-                    pos += (int) tmp[1]; // ACK Range
-                }
-                if (frameType == QuicFrameType.ACK_ECN) {
-                    for (int i = 0; i < 3; i++) {
-                        tmp = QuicVarInt.decode(data, pos);
-                        pos += (int) tmp[1]; // ECT(0), ECT(1), ECN-CE
-                    }
-                }
-                continue;
-            }
-
-            // NEW_CONNECTION_ID, see RFC 9000 §19.15.
-            if (frameType == QuicFrameType.NEW_CONNECTION_ID) {
-                long[] tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // Sequence Number
-                tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // Retire Prior To
-                int cidLen = data[pos++] & 0xFF;
-                pos += cidLen + 16; // Connection ID + Stateless Reset Token
-                continue;
-            }
-
-            // CONNECTION_CLOSE / CONNECTION_CLOSE_APP, see RFC 9000 §19.19.
-            if (frameType == QuicFrameType.CONNECTION_CLOSE || frameType == QuicFrameType.CONNECTION_CLOSE_APP) {
-                long[] tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1]; // Error Code
-                if (frameType == QuicFrameType.CONNECTION_CLOSE) {
-                    tmp = QuicVarInt.decode(data, pos);
-                    pos += (int) tmp[1]; // Frame Type
-                }
-                tmp = QuicVarInt.decode(data, pos);
-                pos += (int) tmp[1] + (int) tmp[0]; // Reason Length + Reason
-                continue;
-            }
-
-            // Unknown frame types cannot be sized reliably, so stop scanning here.
-            break;
-        }
-        return null;
-    }
-
     /** Builds a raw unencrypted Long Header packet for non-SSL mode. */
     public static byte[] buildRawLongHeaderPacket(int packetType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload) {
+        QuicVersion definition = QuicVersion.fromVersion(version);
+        int wireType = definition != null ? definition.logicalToWireType(packetType) : packetType;
+        return buildRawLongHeaderPacket(packetType, wireType, version, dcid, scid, token, packetNumber, payload);
+    }
+
+    private static byte[] buildRawLongHeaderPacket(int packetType, int wireType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload) {
         int pnLength = packetNumberLength(packetNumber);
-        byte[] pnBytes = encodePacketNumber(packetNumber, pnLength);
-        int headerSize = 1 + 4 + 1 + dcid.length + 1 + scid.length;
-        if (packetType == TYPE_INITIAL) {
-            headerSize += QuicVarInt.encodedLength(token != null ? token.length : 0);
-            headerSize += (token != null ? token.length : 0);
-        }
+        int headerSize = longHeaderPrefixSize(packetType, dcid, scid, token);
         int lengthFieldValue = pnLength + payload.length;
         headerSize += QuicVarInt.encodedLength(lengthFieldValue);
         int totalSize = headerSize + pnLength + payload.length;
         byte[] packet = new byte[totalSize];
-        int pos = 0;
-        packet[pos++] = (byte) (0xC0 | (packetType << 4) | (pnLength - 1));
-        packet[pos++] = (byte) (version >> 24);
-        packet[pos++] = (byte) (version >> 16);
-        packet[pos++] = (byte) (version >> 8);
-        packet[pos++] = (byte) version;
-        packet[pos++] = (byte) dcid.length;
-        System.arraycopy(dcid, 0, packet, pos, dcid.length);
-        pos += dcid.length;
-        packet[pos++] = (byte) scid.length;
-        System.arraycopy(scid, 0, packet, pos, scid.length);
-        pos += scid.length;
-        if (packetType == TYPE_INITIAL) {
-            int tokenLen = (token != null) ? token.length : 0;
-            pos += QuicVarInt.encodeTo(packet, pos, tokenLen);
-            if (tokenLen > 0) {
-                System.arraycopy(token, 0, packet, pos, tokenLen);
-                pos += tokenLen;
-            }
-        }
+        int pos = writeLongHeaderPrefix(packet, packetType, wireType, version, dcid, scid, token, pnLength);
         pos += QuicVarInt.encodeTo(packet, pos, lengthFieldValue);
-        System.arraycopy(pnBytes, 0, packet, pos, pnLength);
+        writePacketNumber(packet, pos, packetNumber, pnLength);
         pos += pnLength;
         System.arraycopy(payload, 0, packet, pos, payload.length);
         return packet;
@@ -565,178 +478,7 @@ final class QuicPacket {
 
     /** Maps the logical packet type to its wire encoding for the specified QUIC version and builds a raw Long Header packet. */
     public static byte[] buildRawLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload) {
-        return buildRawLongHeaderPacket(version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, payload);
-    }
-
-    // ── Version Negotiation (RFC 9000 §17.2.1) ─────────────────────────
-
-    /**
-     * Returns {@code true} when the raw packet is a Version Negotiation packet, meaning it is a
-     * Long Header packet as defined by RFC 9000 §17.2.1 and its version field equals {@code 0x00000000}.
-     */
-    public static boolean isVersionNegotiation(byte[] data) {
-        if (data == null || data.length < 5) {
-            return false;
-        }
-        if ((data[0] & 0x80) == 0) {
-            return false; // A Short Header packet cannot be a Version Negotiation packet.
-        }
-        return data[1] == 0 && data[2] == 0 && data[3] == 0 && data[4] == 0;
-    }
-
-    /**
-     * Parses the DCID field from a Version Negotiation packet, see RFC 9000 §17.2.1.
-     * The server echoes the client's Source Connection ID as the VN packet DCID for the
-     * anti-spoofing validation described in RFC 9000 §6.2.
-     * Returns {@code null} if the packet format is invalid.
-     */
-    public static byte[] parseVersionNegotiationDcid(byte[] data) {
-        if (data == null || data.length < 7) {
-            return null;
-        }
-        int pos = 5; // Skip the first byte and the 4-byte version.
-        int dcidLen = data[pos++] & 0xFF;
-        if (pos + dcidLen > data.length) {
-            return null;
-        }
-        byte[] dcid = new byte[dcidLen];
-        System.arraycopy(data, pos, dcid, 0, dcidLen);
-        return dcid;
-    }
-
-    /**
-     * Parses the Supported Versions list from a Version Negotiation packet, see RFC 9000 §17.2.1.
-     * The returned value preserves the server-declared order of 32-bit version numbers; returns
-     * an empty array when the list is empty, or {@code null} on parse failure.
-     */
-    public static int[] parseVersionNegotiationVersions(byte[] data) {
-        if (data == null || data.length < 7) {
-            return null;
-        }
-        int pos = 5; // Skip the first byte and the 4-byte version.
-        int dcidLen = data[pos++] & 0xFF;
-        if (pos + dcidLen > data.length) {
-            return null;
-        }
-        pos += dcidLen;
-        if (pos >= data.length) {
-            return new int[0];
-        }
-        int scidLen = data[pos++] & 0xFF;
-        if (pos + scidLen > data.length) {
-            return null;
-        }
-        pos += scidLen;
-        int remaining = data.length - pos;
-        if (remaining < 0 || remaining % 4 != 0) {
-            return null;
-        }
-        int count = remaining / 4;
-        int[] versions = new int[count];
-        for (int i = 0; i < count; i++) {
-            versions[i] = ((data[pos] & 0xFF) << 24) | ((data[pos + 1] & 0xFF) << 16) | ((data[pos + 2] & 0xFF) << 8) | (data[pos + 3] & 0xFF);
-            pos += 4;
-        }
-        return versions;
-    }
-
-    // ── Retry (RFC 9000 §17.2.5) ────────────────────────────────────────
-
-    /**
-     * Returns {@code true} when {@code data} starts with a QUIC Retry packet (long header form,
-     * type Retry mapped per the given version). A Retry packet has no Length/Packet-Number field
-     * and therefore cannot be parsed with {@link #parseLongHeader}.
-     */
-    public static boolean isRetryPacket(byte[] data) {
-        if (data == null || data.length < 7) {
-            return false;
-        }
-        if ((data[0] & 0x80) == 0 || (data[0] & 0x40) == 0) {
-            return false; // not a long header with Fixed Bit set
-        }
-        int version = ((data[1] & 0xFF) << 24) | ((data[2] & 0xFF) << 16) | ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
-        if (version == 0) {
-            return false; // Version Negotiation
-        }
-        QuicVersion ver = QuicVersion.fromVersion(version);
-        if (ver == null) {
-            return false;
-        }
-        int wireType = (data[0] & 0x30) >> 4;
-        return ver.wireToLogicalType(wireType) == TYPE_RETRY;
-    }
-
-    /**
-     * Parsed representation of a QUIC Retry packet (RFC 9000 §17.2.5, RFC 9369 §3.3.3).
-     */
-    public static final class RetryPacket {
-        /** 32-bit wire protocol version number carried in the Retry header. */
-        public int    version;
-        /** Destination Connection ID echoed from the client's Initial SCID. */
-        public byte[] dcid;
-        /** Server-chosen Source Connection ID; the client uses it as its new DCID. */
-        public byte[] scid;
-        /** Opaque Retry Token to be echoed in the client's subsequent Initial packets. */
-        public byte[] retryToken;
-        /** 16-byte Retry Integrity Tag, see RFC 9001 §5.8. */
-        public byte[] integrityTag;
-    }
-
-    /**
-     * Parses a Retry packet (RFC 9000 §17.2.5). The trailing 16 bytes are the Retry Integrity Tag
-     * (RFC 9001 §5.8); everything between the header and the tag is the Retry Token. Returns
-     * {@code null} when the buffer does not contain a well-formed Retry packet.
-     */
-    public static RetryPacket parseRetry(byte[] data, int offset, int length) {
-        if (data == null || length < 1 + 4 + 1 + 1 + 16) {
-            return null;
-        }
-        int pos = offset;
-        byte firstByte = data[pos++];
-        if ((firstByte & 0x80) == 0 || (firstByte & 0x40) == 0) {
-            return null;
-        }
-        int version = ((data[pos] & 0xFF) << 24) | ((data[pos + 1] & 0xFF) << 16) | ((data[pos + 2] & 0xFF) << 8) | (data[pos + 3] & 0xFF);
-        pos += 4;
-        QuicVersion ver = QuicVersion.fromVersion(version);
-        if (ver == null) {
-            return null;
-        }
-        int wireType = (firstByte & 0x30) >> 4;
-        if (ver.wireToLogicalType(wireType) != TYPE_RETRY) {
-            return null;
-        }
-        int end = offset + length;
-        int dcidLen = data[pos++] & 0xFF;
-        if (pos + dcidLen >= end) {
-            return null;
-        }
-        byte[] dcid = new byte[dcidLen];
-        System.arraycopy(data, pos, dcid, 0, dcidLen);
-        pos += dcidLen;
-        int scidLen = data[pos++] & 0xFF;
-        if (pos + scidLen > end) {
-            return null;
-        }
-        byte[] scid = new byte[scidLen];
-        System.arraycopy(data, pos, scid, 0, scidLen);
-        pos += scidLen;
-        int tagOffset = end - 16;
-        if (tagOffset < pos) {
-            return null;
-        }
-        int tokenLen = tagOffset - pos;
-        byte[] token = new byte[tokenLen];
-        System.arraycopy(data, pos, token, 0, tokenLen);
-        byte[] tag = new byte[16];
-        System.arraycopy(data, tagOffset, tag, 0, 16);
-        RetryPacket pkt = new RetryPacket();
-        pkt.version = version;
-        pkt.dcid = dcid;
-        pkt.scid = scid;
-        pkt.retryToken = token;
-        pkt.integrityTag = tag;
-        return pkt;
+        return buildRawLongHeaderPacket(packetType, version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, payload);
     }
 
     // ── Raw (non-TLS) Short Header ─────────────────────────────────────
@@ -750,6 +492,7 @@ final class QuicPacket {
         if (data.length < 1 + dcidLen + 1) {
             return null;
         }
+
         ParsedPacket pkt = new ParsedPacket();
         pkt.packetType = TYPE_1RTT;
         int pos = 0;
@@ -761,6 +504,7 @@ final class QuicPacket {
         if (pos + pnLength > data.length) {
             return null;
         }
+
         long pn = 0;
         for (int i = 0; i < pnLength; i++) {
             pn = (pn << 8) | (data[pos++] & 0xFF);
@@ -780,28 +524,71 @@ final class QuicPacket {
     /** Parses a raw unencrypted Long Header packet for non-SSL mode. */
     public static ParsedPacket parseRawLongHeaderPacket(byte[] data, int offset, int length) {
         ParsedPacket pkt = parseLongHeader(data, offset, length);
-        if (pkt == null) {
-            return null;
+        return pkt != null && decodeRawLongPayload(data, offset, pkt) ? pkt : null;
+    }
+
+    static boolean decodeRawLongPayload(byte[] data, int offset, ParsedPacket pkt) {
+        if (pkt.packetType < 0 || pkt.packetType == TYPE_RETRY) {
+            return false;
         }
         int pnOffset = pkt.headerLength;
         pkt.pnLength = (data[offset] & 0x03) + 1;
+        if (pkt.payloadLength < pkt.pnLength) {
+            return false;
+        }
         long truncatedPn = 0;
         for (int i = 0; i < pkt.pnLength; i++) {
             truncatedPn = (truncatedPn << 8) | (data[pnOffset + i] & 0xFF);
         }
         pkt.packetNumber = truncatedPn;
         int dataStart = pnOffset + pkt.pnLength;
-        int dataLen = pkt.payloadLength - pkt.pnLength;
-        if (dataLen > 0) {
-            pkt.payload = new byte[dataLen];
-            System.arraycopy(data, dataStart, pkt.payload, 0, dataLen);
-        } else {
-            pkt.payload = new byte[0];
+        pkt.payload = Arrays.copyOfRange(data, dataStart, pnOffset + pkt.payloadLength);
+        return true;
+    }
+
+    /** RFC 9000 §9.1. Only these four frame types may precede the first non-probing frame. */
+    static boolean containsNonProbingFrame(byte[] payload) throws QuicException {
+        int offset = 0;
+        long frameType = 0;
+        try {
+            while (offset < payload.length) {
+                if (payload[offset] == 0) {
+                    offset++;
+                    continue;
+                }
+                frameType = 0;
+                long[] type = QuicVarInt.decode(payload, offset);
+                frameType = type[0];
+                offset += (int) type[1];
+                if (frameType == QuicFrameType.PADDING) {
+                    continue;
+                }
+                if (frameType == QuicFrameType.NEW_CONNECTION_ID) {
+                    offset += (int) QuicVarInt.decode(payload, offset)[1];
+                    offset += (int) QuicVarInt.decode(payload, offset)[1];
+                    int length = payload[offset++] & 255;
+                    if (length == 0 || length > 20 || payload.length - offset < length + 16) {
+                        throw new IllegalArgumentException();
+                    }
+                    offset += length + 16;
+                } else if (frameType == QuicFrameType.PATH_CHALLENGE || frameType == QuicFrameType.PATH_RESPONSE) {
+                    if (payload.length - offset < 8) {
+                        throw new IllegalArgumentException();
+                    }
+                    offset += 8;
+                } else {
+                    return true;
+                }
+            }
+            return false;
+        } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+            throw new QuicException(frameType, QuicErrorCode.FRAME_ENCODING_ERROR, "Invalid probing frame", e);
         }
-        return pkt;
     }
 
     public static class ParsedPacket {
+        boolean discardLongHeader;
+        long    receivedAt;
         public int    packetType;
         public int    version;
         public byte[] dcid;

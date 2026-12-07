@@ -7,18 +7,14 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
-import net.hasor.cobble.io.IOUtils;
-import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.bytebuf.ByteBufUtils;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.channel.transport.udp.UdpChannel;
-import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.ssl.SslContext;
+
 /**
  * Post-handshake QUIC connection channel exposed to the application layer.
  * <p>This object is created only after {@link QuicAsyncChannelHandshake} completes connection establishment and
@@ -39,9 +35,6 @@ import net.hasor.neta.codec.ssl.SslContext;
  */
 public class QuicChannel extends UdpChannel {
     private final QuicSoConfig   quicSoConfig;
-    private final boolean        clientMode;
-    private final AtomicLong     nextBidiStreamId;   // client: 0,4,8,…  server: 1,5,9,…
-    private final AtomicLong     nextUniStreamId;    // client: 2,6,10,… server: 3,7,11,…
     private final AtomicLong     localMaxStreamsBidi;// max bidi streams we allow peer to open
     private final AtomicLong     localMaxStreamsUni; // max uni streams we allow peer to open
     private final QuicSslContext sslContext;         // SSL context from completed handshake
@@ -50,41 +43,31 @@ public class QuicChannel extends UdpChannel {
      * Creates a QuicChannel from a completed handshake result and reads negotiated outputs from the given QuicChannelAsync.
      */
     QuicChannel(QuicChannelAsync connCh) throws Throwable {
-        super(connCh.getChannelId(), new QuicMonitor(connCh), connCh.getForListen(), connCh.getInitializer(), connCh, connCh.getContext());
+        this(connCh, new QuicPipelineInitialization());
+    }
+
+    private QuicChannel(QuicChannelAsync connCh, QuicPipelineInitialization pipeline) throws Throwable {
+        super(connCh.getChannelId(), new QuicMonitor(connCh), connCh.getForListen(), pipeline, connCh, connCh.getContext());
         this.quicSoConfig = connCh.getSoConfig();
-        this.clientMode = connCh.isClientMode();
-        this.nextBidiStreamId = new AtomicLong(this.clientMode ? 0 : 1);
-        this.nextUniStreamId = new AtomicLong(this.clientMode ? 2 : 3);
-        this.localMaxStreamsBidi = new AtomicLong(this.quicSoConfig.getTpInitialMaxStreamsBidi());
-        this.localMaxStreamsUni = new AtomicLong(this.quicSoConfig.getTpInitialMaxStreamsUni());
+        boolean clientMode = connCh.isClientMode();
+        this.localMaxStreamsBidi = new AtomicLong(connCh.localParameters.getBidiStreams());
+        this.localMaxStreamsUni = new AtomicLong(connCh.localParameters.getUniStreams());
 
-        // Build QuicSslContext from the handshake result.
         QuicAsyncChannelHandshake handshake = connCh.getHandshake();
-        QuicTlsEngine tlsEngine = (handshake != null) ? handshake.getTlsEngine() : null;
-        if (tlsEngine != null) {
-            SslCertConfig certConfig = this.quicSoConfig.getSslConfig();
-            String negotiatedAlpn = tlsEngine.getNegotiatedAlpn();
-            // Prefer the SNI host name from TLS ClientHello and fall back to the socket address when absent.
-            String sniHost = tlsEngine.getPeerSniHost();
-            SocketAddress remote = connCh.getRemoteAddress();
-            String peerHost = (sniHost != null && !sniHost.isEmpty()) ? sniHost : null;
-            int peerPort = 0;
-            if (remote instanceof InetSocketAddress) {
-                InetSocketAddress inet = (InetSocketAddress) remote;
-                if (peerHost == null) {
-                    peerHost = inet.getHostString();
-                }
-                peerPort = inet.getPort();
-            } else if (peerHost == null && remote != null) {
-                peerHost = remote.toString();
-            }
-            String sniHostName = tlsEngine.getPeerSniHost();
-            this.sslContext = new QuicSslContext(this, certConfig, this.clientMode, negotiatedAlpn, peerHost, peerPort, sniHostName);
-        } else {
-            this.sslContext = null;
-        }
+        QuicTlsEngine tlsEngine = handshake != null ? handshake.getTlsEngine() : null;
+        this.sslContext = tlsEngine == null ? null : new QuicSslContext(this, handshake.sslConfig(), clientMode, connCh.getRemoteAddress(), tlsEngine);
 
+        pipeline.configure(connCh.getInitializer(), this.sslContext);
         connCh.setQuicChannel(this);
+    }
+
+    boolean receiveAdmissionClosed() {
+        return this.isInputAdmissionClosed();
+    }
+
+    @Override
+    protected void checkPendingRead() {
+        this.asyncChannel().resumePendingReads();
     }
 
     protected QuicChannelAsync asyncChannel() {
@@ -117,10 +100,10 @@ public class QuicChannel extends UdpChannel {
     }
 
     /**
-     * Returns the current connection-level data limit; this value can only be increased through {@link #sendMaxDataSize(long)}.
+     * Returns the local connection receive limit. Window updates and {@link #sendMaxDataSize(long)} can increase it.
      */
     public long getMaxDataSize() {
-        return this.asyncChannel().getConnectionMaxData();
+        return this.asyncChannel().connectionReceiveLimit();
     }
 
     /**
@@ -128,25 +111,19 @@ public class QuicChannel extends UdpChannel {
      * greater than or equal to the current value.
      */
     public Future<QuicChannel> sendMaxDataSize(long newMaxDataSize) {
-        long currentDataSize = this.asyncChannel().getConnectionMaxData();
+        long currentDataSize = this.asyncChannel().connectionReceiveLimit();
         if (newMaxDataSize < currentDataSize) {
             throw new IllegalArgumentException("maxDataSize can only increase: current=" + currentDataSize + ", requested=" + newMaxDataSize);
         }
 
         BasicFuture<QuicChannel> future = new BasicFuture<>();
-        ByteBuf frame = null;
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.MAX_DATA);
-            byte[] valBytes = QuicVarInt.encode(newMaxDataSize);
-            frame = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(typeBytes.length + valBytes.length);
-            frame.writeBytes(typeBytes);
-            frame.writeBytes(valBytes);
+            byte[] frame = QuicFlowControl.buildMaxDataFrame(newMaxDataSize);
             future.onCompleted(f -> {
                 this.asyncChannel().updateGlobalMaxDataSize(newMaxDataSize);
             });
-            this.asyncChannel().sendDataFrame(frame, future);
+            this.asyncChannel().sendControlFrame(frame, future);
         } catch (Throwable e) {
-            IOUtils.closeQuietly(frame);
             future.failed(e);
         }
         return future;
@@ -178,24 +155,13 @@ public class QuicChannel extends UdpChannel {
         return this.asyncChannel().migrate();
     }
 
-    /**
-     * Sends a PATH_CHALLENGE frame carrying 8 bytes of challenge data; the peer should return a matching PATH_RESPONSE.
-     */
-    public Future<QuicChannel> pathChallenge(byte[] data) {
-        if (data == null || data.length != 8) {
-            throw new IllegalArgumentException("PATH_CHALLENGE data must be exactly 8 bytes");
-        }
-
+    /** Sends a PATH_CHALLENGE with a fresh unpredictable value; the peer should return a matching PATH_RESPONSE. */
+    public Future<QuicChannel> pathChallenge() {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
-        ByteBuf frame = null;
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.PATH_CHALLENGE);
-            frame = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(typeBytes.length + 8);
-            frame.writeBytes(typeBytes);
-            frame.writeBytes(data);
-            this.asyncChannel().sendDataFrame(frame, future);
+            byte[] frame = QuicPathValidator.buildPathChallengeFrame(QuicPathValidator.randomChallengeData());
+            this.asyncChannel().sendControlFrame(frame, future);
         } catch (Throwable e) {
-            IOUtils.closeQuietly(frame);
             future.failed(e);
         }
         return future;
@@ -214,6 +180,16 @@ public class QuicChannel extends UdpChannel {
     }
 
     /**
+     * Closes the connection with the application protocol's 62-bit error code.
+     * The optional UTF-8 reason is bounded to fit a single close packet.
+     */
+    public Future<QuicChannel> closeWithApplicationError(long code, String reason) {
+        BasicFuture<QuicChannel> future = new BasicFuture<>();
+        this.asyncChannel().closeWithApplicationError(code, reason, future);
+        return future;
+    }
+
+    /**
      * Gracefully closes the current QUIC connection by sending a CONNECTION_CLOSE frame carrying
      * {@link QuicErrorCode#NO_ERROR}.
      */
@@ -227,20 +203,8 @@ public class QuicChannel extends UdpChannel {
     public Future<QuicChannel> sendReset(long streamId, long errorCode, long finalSize) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.RESET_STREAM);
-            byte[] sidBytes = QuicVarInt.encode(streamId);
-            byte[] errBytes = QuicVarInt.encode(errorCode);
-            byte[] sizeBytes = QuicVarInt.encode(finalSize);
-            byte[] frame = new byte[typeBytes.length + sidBytes.length + errBytes.length + sizeBytes.length];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(errBytes, 0, frame, pos, errBytes.length);
-            pos += errBytes.length;
-            System.arraycopy(sizeBytes, 0, frame, pos, sizeBytes.length);
-            this.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
+            this.asyncChannel().prepareStreamControl(streamId, QuicFrameType.RESET_STREAM);
+            this.asyncChannel().resetStreamSend(streamId, errorCode, finalSize, future);
         } catch (Throwable e) {
             future.failed(e);
         }
@@ -253,17 +217,8 @@ public class QuicChannel extends UdpChannel {
     public Future<QuicChannel> sendStop(long streamId, long errorCode) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.STOP_SENDING);
-            byte[] sidBytes = QuicVarInt.encode(streamId);
-            byte[] errBytes = QuicVarInt.encode(errorCode);
-            byte[] frame = new byte[typeBytes.length + sidBytes.length + errBytes.length];
-            int pos = 0;
-            System.arraycopy(typeBytes, 0, frame, pos, typeBytes.length);
-            pos += typeBytes.length;
-            System.arraycopy(sidBytes, 0, frame, pos, sidBytes.length);
-            pos += sidBytes.length;
-            System.arraycopy(errBytes, 0, frame, pos, errBytes.length);
-            this.asyncChannel().sendDataFrame(ByteBuf.wrap(frame), future);
+            this.asyncChannel().prepareStreamControl(streamId, QuicFrameType.STOP_SENDING);
+            this.asyncChannel().stopStreamReceive(streamId, errorCode, future);
         } catch (Throwable e) {
             future.failed(e);
         }
@@ -301,15 +256,7 @@ public class QuicChannel extends UdpChannel {
      * Computes the next bidirectional stream ID.
      */
     public long allocateBidiStreamId() {
-        long id = this.nextBidiStreamId.getAndAdd(4);
-        long streamIndex = id / 4;
-        long peerMax = this.asyncChannel().getPeerMaxStreamsBidi();
-        if (streamIndex >= peerMax) {
-            this.nextBidiStreamId.addAndGet(-4); // Roll back.
-            throw new IllegalStateException("Bidirectional stream limit exceeded: " + peerMax);
-        }
-
-        return id;
+        return this.asyncChannel().allocateStreamId(true);
     }
 
     /**
@@ -317,23 +264,7 @@ public class QuicChannel extends UdpChannel {
      * upgradeIncr.
      */
     public Future<QuicChannel> upgradeBidiStreams(long upgradeIncr) {
-        BasicFuture<QuicChannel> future = new BasicFuture<>();
-        ByteBuf frame = null;
-        try {
-            long newMax = this.localMaxStreamsBidi.addAndGet(upgradeIncr);
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.MAX_STREAMS_BIDI);
-            byte[] valBytes = QuicVarInt.encode(newMax);
-            frame = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(typeBytes.length + valBytes.length);
-            frame.writeBytes(typeBytes);
-            frame.writeBytes(valBytes);
-            future.onFailed(f -> this.localMaxStreamsBidi.addAndGet(-upgradeIncr));
-            this.asyncChannel().sendDataFrame(frame, future);
-        } catch (Throwable e) {
-            this.localMaxStreamsBidi.addAndGet(-upgradeIncr);
-            IOUtils.closeQuietly(frame);
-            future.failed(e);
-        }
-        return future;
+        return upgradeStreams(this.localMaxStreamsBidi, QuicFrameType.MAX_STREAMS_BIDI, upgradeIncr);
     }
 
     // ── Uni Stream ────────────────────────────────────────────────
@@ -359,15 +290,7 @@ public class QuicChannel extends UdpChannel {
      * Computes the next unidirectional stream ID.
      */
     public long allocateUniStreamId() {
-        long id = this.nextUniStreamId.getAndAdd(4);
-        long streamIndex = id / 4;
-        long peerMax = this.asyncChannel().getPeerMaxStreamsUni();
-        if (streamIndex >= peerMax) {
-            this.nextUniStreamId.addAndGet(-4); // Roll back.
-            throw new IllegalStateException("Unidirectional stream limit exceeded: " + peerMax);
-        }
-
-        return id;
+        return this.asyncChannel().allocateStreamId(false);
     }
 
     /**
@@ -375,20 +298,23 @@ public class QuicChannel extends UdpChannel {
      * upgradeIncr.
      */
     public Future<QuicChannel> upgradeUniStreams(long upgradeIncr) {
+        return upgradeStreams(this.localMaxStreamsUni, QuicFrameType.MAX_STREAMS_UNI, upgradeIncr);
+    }
+
+    private Future<QuicChannel> upgradeStreams(AtomicLong requested, int type, long increment) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
-        ByteBuf frame = null;
         try {
-            long newMax = this.localMaxStreamsUni.addAndGet(upgradeIncr);
-            byte[] typeBytes = QuicVarInt.encode(QuicFrameType.MAX_STREAMS_UNI);
-            byte[] valBytes = QuicVarInt.encode(newMax);
-            frame = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(typeBytes.length + valBytes.length);
-            frame.writeBytes(typeBytes);
-            frame.writeBytes(valBytes);
-            future.onFailed(f -> this.localMaxStreamsUni.addAndGet(-upgradeIncr));
-            this.asyncChannel().sendDataFrame(frame, future);
+            long count = requested.updateAndGet(current -> {
+                if (increment < 0 || increment > QuicChannelAsync.MAX_STREAM_COUNT - current) {
+                    throw new IllegalArgumentException("Invalid increase to QUIC stream count");
+                }
+                return current + increment;
+            });
+            byte[] frame = new byte[1 + QuicVarInt.encodedLength(count)];
+            frame[0] = (byte) type;
+            QuicVarInt.encodeTo(frame, 1, count);
+            this.asyncChannel().sendControlFrame(frame, future);
         } catch (Throwable e) {
-            this.localMaxStreamsUni.addAndGet(-upgradeIncr);
-            IOUtils.closeQuietly(frame);
             future.failed(e);
         }
         return future;
@@ -397,16 +323,14 @@ public class QuicChannel extends UdpChannel {
     // ── DATAGRAM API (RFC 9221) ────────────────────────────────────────
 
     /**
-     * Returns whether the current connection supports DATAGRAM frames, which requires both sides to advertise a non-zero
-     * max_datagram_frame_size.
+     * Returns whether the current connection supports sending or receiving DATAGRAM frames.
      */
     public boolean isSupportDatagram() {
-        return this.getDatagramFrameSize() > 0;
+        return !this.quicSoConfig.isDisableDatagram() && this.asyncChannel().supportsDatagram();
     }
 
     /**
-     * Returns the negotiated maximum DATAGRAM frame payload size, taking the smaller of the local and peer limits;
-     * returns 0 when unsupported.
+     * Returns the maximum complete DATAGRAM frame size the peer accepts, or zero when sending is unsupported.
      */
     public long getDatagramFrameSize() {
         return this.asyncChannel().getPeerDatagramMaxData();

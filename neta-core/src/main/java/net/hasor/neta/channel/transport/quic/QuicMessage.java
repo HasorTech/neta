@@ -11,7 +11,7 @@ import net.hasor.cobble.ref.RecycleObjectPool;
 import net.hasor.neta.bytebuf.ByteBuf;
 
 /**
- * Reassembled QUIC stream payload delivered on the connection pipeline when {@link QuicChannelMode#CHANNEL} is enabled.
+ * QUIC stream fragment delivered on a stream subchannel or on the connection in {@link QuicChannelMode#CHANNEL} mode.
  * <p>
  * Ownership follows the standard Neta rule: whoever consumes a received {@link QuicMessage}
  * must call {@link #release()} after finishing with it. For outbound messages submitted through
@@ -21,19 +21,14 @@ import net.hasor.neta.bytebuf.ByteBuf;
  */
 public class QuicMessage implements Release {
     private static final RecycleObjectPool<QuicMessage> RECYCLER = new RecycleObjectPool<>(//
-            QuicMessage::new, QuicMessage::resetState, QuicMessage::onRecycle);
-
-    private long    streamId;
-    private ByteBuf byteBuf;
-    private boolean fin;
+            QuicMessage::new, message -> message.priority = 3, QuicMessage::onRecycle);
+    private              long                           streamId;
+    private              ByteBuf                        byteBuf;
+    private              boolean                        fin;
+    private              int                            priority;
+    private              boolean                        earlyData;
 
     private QuicMessage() {
-    }
-
-    private void resetState() {
-        this.streamId = 0L;
-        this.byteBuf = null;
-        this.fin = false;
     }
 
     private void onRecycle() {
@@ -41,14 +36,6 @@ public class QuicMessage implements Release {
             this.byteBuf.release();
             this.byteBuf = null;
         }
-        this.streamId = 0L;
-        this.fin = false;
-    }
-
-    private void init(long streamId, ByteBuf byteBuf, boolean fin) {
-        this.streamId = streamId;
-        this.byteBuf = byteBuf;
-        this.fin = fin;
     }
 
     /**
@@ -62,8 +49,15 @@ public class QuicMessage implements Release {
      * Creates a QUIC message with explicit FIN metadata.
      */
     public static QuicMessage of(long streamId, ByteBuf byteBuf, boolean fin) {
+        return received(streamId, byteBuf, fin, false);
+    }
+
+    static QuicMessage received(long streamId, ByteBuf byteBuf, boolean fin, boolean earlyData) {
         QuicMessage message = RECYCLER.get();
-        message.init(streamId, byteBuf, fin);
+        message.earlyData = earlyData;
+        message.streamId = streamId;
+        message.byteBuf = byteBuf;
+        message.fin = fin;
         return message;
     }
 
@@ -95,18 +89,42 @@ public class QuicMessage implements Release {
         return this.fin;
     }
 
+    /** Whether this received fragment was authenticated with 0-RTT keys. */
+    public boolean is0RTT() {
+        return this.earlyData;
+    }
+
+    /** Creates an outbound fragment addressed by its stream subchannel. */
+    public static QuicMessage of(ByteBuf content, boolean fin) {
+        return of(-1, content, fin);
+    }
+
+    /** Sets this write's relative stream priority (0 highest, 7 lowest). */
+    public QuicMessage withPriority(int priority) {
+        if (priority < 0 || priority > 7) {
+            throw new IllegalArgumentException("QUIC stream priority must be in 0..7");
+        }
+        this.priority = priority;
+        return this;
+    }
+
+    /** Returns this write's relative stream priority. */
+    public int priority() {
+        return this.priority;
+    }
+
     /**
      * Returns whether the associated stream is bidirectional.
      */
     public boolean isBidi() {
-        return (this.streamId & 0x02) == 0;
+        return this.streamId >= 0 && (this.streamId & 0x02) == 0;
     }
 
     /**
      * Returns whether the associated stream is unidirectional.
      */
     public boolean isUni() {
-        return (this.streamId & 0x02) != 0;
+        return this.streamId >= 0 && (this.streamId & 0x02) != 0;
     }
 
     @Override

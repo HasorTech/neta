@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+import net.hasor.cobble.StringUtils;
+
 /**
  * Exception thrown when a QUIC CONNECTION_CLOSE frame is received or sent.
  * <p>Corresponds to RFC 9000 Section 19.19 and represents connection-level shutdown together with its error reason.
@@ -21,7 +23,7 @@ public class QuicConnectionCloseException extends QuicException {
      */
     public QuicConnectionCloseException(long errorCode, String reason) {
         super(errorCode, "CONNECTION_CLOSE: errorCode=0x" + Long.toHexString(errorCode) + ", reason=" + reason);
-        this.reason = reason != null ? reason : "";
+        this.reason = StringUtils.defaultString(reason);
     }
 
     /**
@@ -32,7 +34,7 @@ public class QuicConnectionCloseException extends QuicException {
      */
     public QuicConnectionCloseException(long errorCode, String reason, Throwable cause) {
         super(errorCode, "CONNECTION_CLOSE: errorCode=0x" + Long.toHexString(errorCode) + ", reason=" + reason, cause);
-        this.reason = reason != null ? reason : "";
+        this.reason = StringUtils.defaultString(reason);
     }
 
     /**

@@ -6,17 +6,35 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
-import java.security.PrivateKey;
 import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import net.hasor.cobble.ArrayUtils;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
+import net.hasor.neta.channel.SoContextService;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
+import net.hasor.neta.channel.transport.quic.frame.QuicAckFrame;
+import net.hasor.neta.channel.transport.quic.frame.codec.QuicControlFrames;
+import net.hasor.neta.channel.transport.quic.handshake.*;
+import net.hasor.neta.channel.transport.quic.packet.QuicPacketNumbers;
+import net.hasor.neta.channel.transport.quic.packet.QuicRetryPacket;
+import net.hasor.neta.channel.transport.quic.parameter.QuicLocalTransportParameters;
+import net.hasor.neta.channel.transport.quic.tls.QuicResumptionCache;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsAlertException;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsCredentials;
+import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.codec.ssl.SslCertConfig;
-import net.hasor.neta.codec.ssl.SslCertHelper;
+
 /**
  * Shared QUIC handshake class used by both client and server.
  * <p>This class holds the pre-connection state machine, including packet number management for
@@ -41,152 +59,340 @@ import net.hasor.neta.codec.ssl.SslCertHelper;
  */
 class QuicAsyncChannelHandshake {
     /** Encryption level constants exposed to external callers; they map to the internal enum. */
-    static final int LEVEL_INITIAL   = 0;
-    static final int LEVEL_HANDSHAKE = 1;
-    static final int LEVEL_APP       = 2;
-    // Transport parameter IDs (RFC 9000 §18.2, RFC 9221).
-    /** Transport parameter IDs used when encoding and decoding QUIC transport parameters, see RFC 9000 §18.2. */
-    static final int            PARAM_ORIGINAL_DESTINATION_CID            = 0x00; // The server must include this.
-    static final int            PARAM_MAX_IDLE_TIMEOUT                    = 0x01;
-    static final int            PARAM_STATELESS_RESET_TOKEN               = 0x02; // Server-only; 16 bytes.
-    static final int            PARAM_MAX_UDP_PAYLOAD_SIZE                = 0x03;
-    static final int            PARAM_INITIAL_MAX_DATA                    = 0x04;
-    static final int            PARAM_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL  = 0x05;
-    static final int            PARAM_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE = 0x06;
-    static final int            PARAM_INITIAL_MAX_STREAM_DATA_UNI         = 0x07;
-    static final int            PARAM_INITIAL_MAX_STREAMS_BIDI            = 0x08;
-    static final int            PARAM_INITIAL_MAX_STREAMS_UNI             = 0x09;
-    static final int            PARAM_ACK_DELAY_EXPONENT                  = 0x0a;
-    static final int            PARAM_MAX_ACK_DELAY                       = 0x0b;
-    static final int            PARAM_DISABLE_ACTIVE_MIGRATION            = 0x0c; // Zero-length flag.
-    static final int            PARAM_ACTIVE_CONNECTION_ID_LIMIT          = 0x0e;
-    static final int            PARAM_INITIAL_SOURCE_CID                  = 0x0f; // Both peers must include this.
-    static final int            PARAM_RETRY_SOURCE_CID                    = 0x10; // Server-only, when a Retry was issued.
-    /** max_datagram_frame_size transport parameter from RFC 9221; 0 means DATAGRAM is not supported. */
-    static final int            PARAM_MAX_DATAGRAM_FRAME_SIZE             = 0x20;
-    private static final Logger logger                                    = Logger.getLogger(QuicAsyncChannelHandshake.class);
+    static final         int                                            LEVEL_INITIAL             = 0;
+    static final         int                                            LEVEL_HANDSHAKE           = 1;
+    static final         int                                            LEVEL_APP                 = 2;
+    private static final Logger                                         logger                    = Logger.getLogger(QuicAsyncChannelHandshake.class);
     // Identity information.
-    private final boolean         clientMode;
-    private final boolean         printLog;
-    private final QuicSoConfig    soConfig;
-    private final DatagramChannel udpChannel;
-    private final SocketAddress   remoteAddress;
-
+    private final        boolean                                        clientMode;
+    private final        boolean                                        printLog;
+    private final        QuicSoConfig                                   soConfig;
+    private final        SslCertConfig                                  sslConfig;
+    private final        String                                         tokenSni;
+    final                QuicLocalTransportParameters                   localParameters;
+    private final        DatagramChannel                                udpChannel;
+    private final        SocketAddress                                  remoteAddress;
+    private              SocketAddress                                  localSourceAddress;
+    //
     // Connection ID (RFC 9000 §5.1).
-    private final byte[] localCid;   // Local Connection ID.
+    private final        byte[]                                         localCid;   // Local Connection ID.
     // QUIC version.
-    private final QuicVersion quicVersion;
-    // Packet numbers, monotonically increasing within each encryption level.
-    private final AtomicLong initialPacketNumber   = new AtomicLong(0);
-    private final AtomicLong handshakePacketNumber = new AtomicLong(0);
-    private final AtomicLong appPacketNumber       = new AtomicLong(0);
-    // Largest received packet numbers, used for ACK generation and packet number reconstruction.
-    private final AtomicLong   maxInitialPacketNumber   = new AtomicLong(-1);
-    private final AtomicLong   maxHandshakePacketNumber = new AtomicLong(-1);
-    private final AtomicLong   maxAppPacketNumber       = new AtomicLong(-1);
-    /** 0-RTT packets received and buffered before the handshake completes. */
-    private final List<byte[]> bufferedRtt0Data         = new ArrayList<byte[]>();
-    /** Seen 0-RTT packet numbers, used for anti-replay protection per RFC 9001 §8.4. */
-    private final Set<Long>    seenRtt0PacketNumbers    = new HashSet<>();
-    private byte[]             originalDcid; // DCID carried in the client's first Initial, used only by the server for transport parameters.
-    private byte[]             remoteCid;  // Peer Connection ID, used as the DCID when sending.
+    private final        QuicVersion                                    firstVersion;
+    private volatile     QuicVersion                                    quicVersion;
+    private final        QuicPacketNumbers                              packetNumbers             = new QuicPacketNumbers();
+    private              boolean                                        packetNumbersExhausted;
+    private final        QuicEarlyPacketBuffer<QuicPacket.ParsedPacket> earlyPackets              = new QuicEarlyPacketBuffer<>();
+    private              byte[]                                         originalDcid; // DCID carried in the client's first Initial, used only by the server for transport parameters.
+    private              byte[]                                         remoteCid;  // Peer Connection ID, used as the DCID when sending.
+    private              byte[]                                         applicationDestinationCid;
+    private              byte[]                                         lastSentHandshakeCid;
+    private              SocketAddress                                  lastSentHandshakeAddress;
+    //
     // Packet protection keys per level [key, iv, hp].
-    private byte[][] clientInitialKeys;
-    private byte[][] serverInitialKeys;
-    private byte[][] clientHandshakeKeys;
-    private byte[][] serverHandshakeKeys;
-    private byte[][] clientAppKeys;
-    private byte[][] serverAppKeys;
+    private final        QuicLongHeaderKeys                             longHeaderKeys            = new QuicLongHeaderKeys();
     // TLS engine, null when sslEnabled=false.
-    private QuicTlsEngine tlsEngine;
+    private              QuicTlsEngine                                  tlsEngine;
     // Handshake state.
-    private volatile QuicAsyncHandshakeState state               = QuicAsyncHandshakeState.INITIAL;
-    /** Key update generation counter, starting from 0 after the handshake completes. */
-    private int                              keyUpdateGeneration = 0;
-    /**
-     * Current outbound Key Phase bit (RFC 9001 §6): flipped by a local proactive key update.
-     * Starts at {@code 0} per §6, matching the generation installed at handshake completion.
-     */
-    private int                              currentKeyPhase     = 0;
-    /**
-     * Current {@code client_application_traffic_secret_N} (RFC 9001 §6.1). Starts as secret_0
-     * from the TLS handshake and is advanced by {@link #rotateWriteKeys} or
-     * {@link #rotateReadKeys} depending on role; null before the handshake completes.
-     */
-    private byte[]                           clientAppSecret;
-    /** Current {@code server_application_traffic_secret_N} (RFC 9001 §6.1); null before the handshake completes. */
-    private byte[]                           serverAppSecret;
-
+    private volatile     QuicHandshakeState                             state                     = QuicHandshakeState.INITIAL;
+    private              QuicApplicationKeys                            applicationKeys;
+    private final        QuicAeadUsage                                  aeadUsage                 = new QuicAeadUsage();
+    private final        long                                           handshakeEncryptionLimit;
+    private final        long[]                                         encryptedHandshakePackets = new long[2];
+    //
     // Retry state (RFC 9000 §17.2.5 / §7.3).
     /** {@code true} once this client has accepted a Retry packet; guards the RFC 9000 §17.2.5.2 "at most one Retry" rule. */
-    private boolean retryProcessed = false;
+    private              boolean                                        retryProcessed            = false;
+    private              boolean                                        peerInitialProcessed;
+    private              boolean                                        clientVersionSelected;
     /** Retry Token to echo in subsequent Initial packets, per RFC 9000 §8.1.2. */
-    private byte[]  retryToken     = new byte[0];
+    private              byte[]                                         initialToken              = new byte[0];
     /**
      * Source Connection ID carried in the server's Retry packet. The client must later verify the server's
      * {@code retry_source_connection_id} transport parameter equals this value (RFC 9000 §7.3).
      */
-    private byte[]  retrySourceCid;
+    private              byte[]                                         retrySourceCid;
     /** Cached ClientHello bytes, reused to retransmit Initial after Retry without touching TLS engine state. */
-    private byte[]  pendingClientHello;
+    private              byte[]                                         pendingClientHello;
+    final                QuicEarlyData                                  earlyWrite;
+    private final        QuicEarlyFlight                                earlyFlight;
 
-    // Peer Transport Parameters (RFC 9000 §18.2) — validated receive-side values.
-    /**
-     * Non-zero when the peer's transport parameters violated a MUST-level RFC 9000 §7.3 / §18.2
-     * constraint; carries the QUIC error code (typically {@code TRANSPORT_PARAMETER_ERROR=0x08})
-     * that callers should use when closing the connection.
-     */
-    private long    peerTransportParamError;
-    /** Human-readable reason accompanying {@link #peerTransportParamError}; never null when the error is non-zero. */
-    private String  peerTransportParamErrorReason;
-    /** Peer-advertised {@code ack_delay_exponent} (RFC 9000 §18.2), defaulting to 3 when omitted. */
-    private int     peerAckDelayExponent        = 3;
-    /** Peer-advertised {@code max_ack_delay} in ms (RFC 9000 §18.2), defaulting to 25 when omitted. */
-    private long    peerMaxAckDelay             = 25L;
-    /** Peer-advertised {@code active_connection_id_limit} (RFC 9000 §18.2), defaulting to 2 when omitted. */
-    private long    peerActiveConnectionIdLimit = 2L;
-    /** Whether the peer sent {@code disable_active_migration} (RFC 9000 §18.2); when true, active migration is forbidden. */
-    private boolean peerDisableActiveMigration;
-    /** Peer-advertised {@code stateless_reset_token} (server only; 16 bytes), or null when absent. */
-    private byte[]  peerStatelessResetToken;
+    int acceptedEarlyBytes() {
+        return acceptedEarlyData() && this.earlyFlight != null ? this.earlyFlight.sentBytes() : 0;
+    }
 
-    // CRYPTO frame reassembly: Initial level, server receives ClientHello.
-    /** Buffer used to reassemble fragmented CRYPTO stream data such as ClientHello. */
-    private byte[]        cryptoReassemblyBuf;
-    /** Tracks which bytes have already been received to avoid double counting during retransmission. */
-    private boolean[]     cryptoReassemblyBitmap;
-    /** Number of unique bytes currently written into the reassembly buffer. */
-    private int           cryptoReassemblyReceived;
-    /** Expected total length of the TLS handshake message, derived from the TLS header; -1 means unknown. */
-    private int           cryptoReassemblyExpected = -1;
-    /** Client address that initiated this handshake, used for deferred TLS processing. */
-    private SocketAddress pendingClientAddr;
+    boolean acceptedEarlyData() {
+        return this.tlsEngine != null && this.tlsEngine.acceptedClientEarlyData();
+    }
 
-    // CRYPTO frame reassembly: Handshake level, client receives server Handshake messages.
-    /** Buffer used to reassemble server Handshake-level CRYPTO data such as EE, Cert, CertVerify, and Finished. */
-    private byte[]    hsReassemblyBuf;
-    /** Tracks which bytes in the server Handshake-level CRYPTO stream have been received. */
-    private boolean[] hsReassemblyBitmap;
-    /** Number of unique bytes written into the server Handshake CRYPTO reassembly buffer. */
-    private int       hsReassemblyReceived;
+    boolean rejectedEarlyFlight() {
+        return this.earlyFlight != null && this.earlyFlight.started() && !acceptedEarlyData();
+    }
+
+    boolean earlyWriteCompleted() {
+        return this.earlyFlight != null && this.earlyFlight.isComplete() && acceptedEarlyData();
+    }
+
+    private void discardEarlyWriteKeys() {
+        if (this.earlyFlight != null) {
+            this.earlyFlight.discardKeys();
+        }
+    }
+
+    void sendEarlyFlight() throws Exception {
+        if (this.earlyFlight != null) {
+            this.earlyFlight.flush(QuicPathValidator.MIN_PATH_DATAGRAM, this::sendEarlyFrame);
+        }
+    }
+
+    private boolean sendEarlyFrame(byte[] frame, byte[][] keys, boolean datagram) throws Exception {
+        int width = this.sentPacketTracker.encodedPacketNumberLength(QuicSentPacketTracker.APPLICATION, this.packetNumbers.next(LEVEL_APP));
+        int budget = QuicPacket.protectedLongHeaderSize(QuicPacket.TYPE_0RTT, this.remoteCid, this.localCid, null, width, frame.length, 0);
+        if (budget > QuicPathValidator.MIN_PATH_DATAGRAM || !this.sentPacketTracker.fitsSendWindow(budget, null) || this.sentPacketTracker.pacingDelayNanos(budget, null) > 0) {
+            return false;
+        }
+
+        long pn = nextAppPacketNumber();
+        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_0RTT, this.remoteCid, this.localCid, null, pn, width, frame, keys[0], keys[1], keys[2], 0);
+        int sent = sendPacket(packet);
+        if (sent == 0) {
+            return false;
+        }
+
+        this.sentPacketTracker.onApplicationPacketSent(pn, datagram ? null : frame, sent, true, true, null, false);
+        this.idleTimer.sent(true);
+        return true;
+    }
+
+    private final QuicPeerTransportParameters peerParameters = new QuicPeerTransportParameters();
+    private       QuicInitConfigData          pendingServerConfig;
+
+    // Local memory policy, not a transport parameter or application stream flow-control window.
+    private final QuicCryptoReassembler     initialCrypto   = new QuicCryptoReassembler(QuicCryptoReassembler.DEFAULT_LIMIT);
+    private final QuicCryptoReassembler     handshakeCrypto = new QuicCryptoReassembler(QuicCryptoReassembler.DEFAULT_LIMIT);
+    private final QuicSentPacketTracker     sentPacketTracker;
+    private final QuicAckTracker[]          handshakeAcks   = { new QuicAckTracker(), new QuicAckTracker() };
+    private final QuicHandshakeFlight       handshakeFlight = new QuicHandshakeFlight();
+    private       long                      receivedHandshakeBytes;
+    private       long                      sentHandshakeBytes;
+    private       boolean                   peerAddressValidated;
+    private final QuicHandshakePacketWriter packetWriter;
+    private       boolean                   recoveryStopped;
+    private final QuicHandshakeRecovery     recovery;
+    private       byte[]                    pendingHandshakeDone;
+    private final QuicIdleTimer             idleTimer;
+
+    private TerminalRoute terminalRoute;
+
+    QuicSentPacketTracker getSentPacketTracker() {
+        return this.sentPacketTracker;
+    }
+
+    synchronized TerminalRoute terminalRoute() {
+        return this.terminalRoute;
+    }
+
+    static final class TerminalRoute {
+        final int                 version;
+        final long                deadline;
+        final QuicClosingResponse response;
+
+        TerminalRoute(int version, QuicClosingResponse response) {
+            this.version = version;
+            this.response = response;
+            this.deadline = response.deadline;
+        }
+
+        TerminalRoute(int version, SocketAddress remote, byte[] flight, long ptoMillis) {
+            this.version = version;
+            this.response = flight == null ? null : new QuicClosingResponse(remote, flight, ptoMillis);
+            this.deadline = this.response == null ? QuicCloseExpiry.deadlineAfter(ptoMillis) : this.response.deadline;
+        }
+    }
+
+    boolean isHandshakeAddress(SocketAddress address) {
+        return this.remoteAddress.equals(address);
+    }
+
+    synchronized long receivedHandshakeBytes() {
+        return this.receivedHandshakeBytes;
+    }
+
+    synchronized void recordReceivedDatagram(int bytes) {
+        if (bytes <= 0) {
+            return;
+        }
+
+        this.receivedHandshakeBytes = Math.min(Long.MAX_VALUE / 3, this.receivedHandshakeBytes + bytes);
+        if (amplificationLimited()) {
+            updateHandshakeProbeBudget();
+        }
+    }
+
+    boolean amplificationLimited() {
+        return !this.clientMode && isSslEnabled() && !this.peerAddressValidated;
+    }
+
+    long handshakeSendAllowance() {
+        return amplificationLimited() ? amplificationCredit() : Long.MAX_VALUE;
+    }
+
+    private long amplificationCredit() {
+        return this.receivedHandshakeBytes * 3 - this.sentHandshakeBytes;
+    }
+
+    int protectedHandshakeSize(int level, int payloadLength, int minimumSize) {
+        boolean initial = level == LEVEL_INITIAL;
+        long next = peekNextPacketNumber(level);
+        int width = this.sentPacketTracker.encodedPacketNumberLength(level, next);
+        return QuicPacket.protectedLongHeaderSize(initial ? QuicPacket.TYPE_INITIAL : QuicPacket.TYPE_HANDSHAKE, this.remoteCid, this.localCid, this.initialToken, width, payloadLength, minimumSize);
+    }
+
+    private void updateHandshakeProbeBudget() {
+        long credit = amplificationCredit();
+        this.sentPacketTracker.allowHandshakeProbes(credit >= QuicPathValidator.MIN_PATH_DATAGRAM, credit >= protectedHandshakeSize(LEVEL_HANDSHAKE, 1, 0));
+    }
+
+    synchronized QuicIdleTimer connectionIdleTimer(long peerMillis) {
+        this.idleTimer.setPeerTimeout(peerMillis);
+        this.recovery.transferIdleExpiry();
+        return this.idleTimer;
+    }
+
+    synchronized void stopRecovery() {
+        if (this.recoveryStopped) {
+            return;
+        }
+
+        this.recoveryStopped = true;
+        discardEarlyWriteKeys();
+        Future<?> recovery = this.recovery.detach();
+        discardInitialKeys();
+        this.handshakeFlight.clear();
+        this.handshakeAcks[LEVEL_HANDSHAKE] = null;
+        this.sentPacketTracker.discardSpace(LEVEL_HANDSHAKE);
+        this.handshakeCrypto.finish();
+        this.longHeaderKeys.discardHandshake();
+        if (this.tlsEngine != null) {
+            this.tlsEngine.discardHandshakeKeys();
+            this.tlsEngine.discardApplicationKeys();
+        }
+        if (recovery != null) {
+            try {
+                recovery.cancel(false);
+            } catch (Throwable callbackFailure) {
+                logger.error("QUIC handshake recovery cancellation listener threw during cleanup", callbackFailure);
+            }
+        }
+    }
+
+    synchronized boolean isRecoveryStopped() {
+        return this.recoveryStopped;
+    }
+
+    synchronized void startRecovery(SoContextService context, Consumer<Throwable> failureHandler) {
+        this.recovery.start(context, failureHandler);
+    }
+
+    boolean hasClientHandshakeKeys() {
+        return this.longHeaderKeys.handshakeKeys(true) != null;
+    }
+
+    void failRecovery(Exception e) {
+        if (e instanceof QuicException && ((QuicException) e).getErrorCode() == QuicErrorCode.AEAD_LIMIT_REACHED) {
+            try {
+                sendTransportClose(QuicErrorCode.AEAD_LIMIT_REACHED, 0);
+            } catch (Exception exhausted) {
+                e.addSuppressed(exhausted);
+            }
+        }
+        this.state = QuicHandshakeState.CLOSED;
+        destroyApplicationKeys();
+        stopRecovery();
+    }
+
+    synchronized void enqueueHandshake(int level, byte[] frame) {
+        if (this.recoveryStopped || level == LEVEL_INITIAL && this.longHeaderKeys.initialDiscarded()) {
+            return;
+        }
+
+        this.handshakeFlight.enqueue(level, frame);
+    }
+
+    int handshakePayloadBudget(int level) {
+        // Allow the peer to choose a 20-byte CID, and allow a four-byte PN on retransmission.
+        int header = 7 + 20 + this.localCid.length + 2 + 4;
+        if (level == LEVEL_INITIAL) {
+            int token = this.initialToken == null ? 0 : this.initialToken.length;
+            header += QuicVarInt.encodedLength(token) + token;
+        }
+        return QuicPathValidator.MIN_PATH_DATAGRAM - header - QuicCrypto.GCM_TAG_LENGTH;
+    }
+
+    private void sendHandshakeCrypto(int level, byte[] data) throws Exception {
+        this.handshakeFlight.enqueueCrypto(level, level == LEVEL_INITIAL, data, handshakePayloadBudget(level));
+        flushHandshakeOutput();
+    }
+
+    synchronized boolean flushHandshakeOutput() throws Exception {
+        return this.packetWriter.flush();
+    }
+
+    byte[] buildProtectedHandshakePacket(int level, long pn, byte[] payload, byte[][] keys, int minimumSize) throws Exception {
+        boolean initial = level == LEVEL_INITIAL;
+        int width = this.sentPacketTracker.encodedPacketNumberLength(level, pn);
+        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, initial ? QuicPacket.TYPE_INITIAL : QuicPacket.TYPE_HANDSHAKE, this.remoteCid, this.localCid, initial && this.clientMode ? this.initialToken : null, pn, width, payload, keys[0], keys[1], keys[2], minimumSize);
+        this.encryptedHandshakePackets[level]++;
+        return packet;
+    }
+
+    boolean sendHandshakeProbe(int level) throws Exception {
+        return this.packetWriter.probe(level);
+    }
+
+    boolean sendHandshakePacket(int level, byte[] frame) throws Exception {
+        return sendHandshakePacket(level, frame, false);
+    }
+
+    synchronized boolean sendHandshakePacket(int level, byte[] frame, boolean probe) throws Exception {
+        return this.packetWriter.send(level, frame, probe);
+    }
+
+    synchronized void receiveHandshakeFrames(QuicPacket.ParsedPacket parsed, int level) throws QuicException {
+        if (this.recoveryStopped) {
+            return;
+        }
+        if (!isSslEnabled()) {
+            checkPeerClose(parsed.payload);
+            return;
+        }
+
+        long receivedAt = parsed.receivedAt == 0 ? System.nanoTime() : parsed.receivedAt;
+        boolean eliciting = checkHandshakeFrames(parsed.payload, level, receivedAt);
+        // Initial keys can still authenticate retransmissions after TLS has consumed the Hello.
+        if (level == LEVEL_INITIAL && this.initialCrypto.isFinished()) {
+            QuicHandshakeCrypto.receive(this.initialCrypto, parsed.payload);
+        }
+        this.idleTimer.received();
+        this.handshakeAcks[level].onPacketReceived(parsed.packetNumber, eliciting, receivedAt);
+    }
+
+    void discardInitialKeys() {
+        if (!this.longHeaderKeys.discardInitial()) {
+            return;
+        }
+        this.sentPacketTracker.discardSpace(LEVEL_INITIAL);
+        this.handshakeFlight.discard(LEVEL_INITIAL);
+        this.handshakeAcks[LEVEL_INITIAL] = null;
+        this.initialCrypto.finish();
+        this.pendingClientHello = null;
+        this.initialToken = null;
+    }
 
     /**
      * Creates a new handshake handler for the given role, configuration, and UDP transport.
      */
-    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig,//
-            DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog) {
-        this.clientMode = clientMode;
-        this.soConfig = soConfig;
-        this.udpChannel = udpChannel;
-        this.remoteAddress = remoteAddress;
-        this.quicVersion = soConfig.getQuicVersion();
-        this.printLog = printLog;
-
-        // Generate the local Connection ID.
-        int cidLen = soConfig.getConnectionIdLength();
-        this.localCid = new byte[cidLen];
-        new SecureRandom().nextBytes(this.localCid);
-        this.remoteCid = new byte[0]; // will be set during handshake
+    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig, DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog) {
+        this(clientMode, soConfig, soConfig.getQuicVersion(), udpChannel, remoteAddress, printLog);
     }
 
     /**
@@ -194,18 +400,35 @@ class QuicAsyncChannelHandshake {
      * This constructor is used when a client receives a Version Negotiation packet (RFC 9000 §6)
      * and restarts the handshake using a version declared by the server.
      */
-    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig, QuicVersion overrideVersion,//
-            DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog) {
+    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig, QuicVersion overrideVersion, DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog) {
+        this(clientMode, soConfig, new QuicProvider.EndpointSettings(soConfig), overrideVersion, udpChannel, remoteAddress, printLog);
+    }
+
+    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig, QuicProvider.EndpointSettings endpoint, QuicVersion overrideVersion, DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog) {
+        this(clientMode, soConfig, endpoint, overrideVersion, udpChannel, remoteAddress, printLog, QuicApplicationKeys.CONFIDENTIALITY_LIMIT);
+    }
+
+    QuicAsyncChannelHandshake(boolean clientMode, QuicSoConfig soConfig, QuicProvider.EndpointSettings endpoint, QuicVersion overrideVersion, DatagramChannel udpChannel, SocketAddress remoteAddress, boolean printLog, long handshakeEncryptionLimit) {
+        this.handshakeEncryptionLimit = handshakeEncryptionLimit;
+        this.earlyWrite = clientMode ? endpoint.earlyData : null;
+        this.earlyFlight = this.earlyWrite == null ? null : new QuicEarlyFlight(this.earlyWrite.payload, this.earlyWrite.mode == QuicEarlyData.Mode.DATAGRAM, this.earlyWrite.streamId(), this.earlyWrite.fin);
+        this.sslConfig = endpoint.sslConfig;
+        this.tokenSni = this.sslConfig == null ? null : this.sslConfig.getSniHostName();
+        this.localParameters = new QuicLocalTransportParameters(soConfig, endpoint.maxUdpPayloadSize);
         this.clientMode = clientMode;
+        this.sentPacketTracker = new QuicSentPacketTracker(clientMode);
         this.soConfig = soConfig;
+        this.idleTimer = new QuicIdleTimer(this.localParameters.getIdleTimeout(), 0, System::nanoTime);
+        this.recovery = new QuicHandshakeRecovery(this, this.sentPacketTracker, this.idleTimer, udpChannel, soConfig);
+        this.packetWriter = new QuicHandshakePacketWriter(this, this.sentPacketTracker, this.handshakeAcks, this.handshakeFlight, this.idleTimer, this.recovery);
         this.udpChannel = udpChannel;
         this.remoteAddress = remoteAddress;
+        this.firstVersion = overrideVersion;
         this.quicVersion = overrideVersion;
         this.printLog = printLog;
 
-        // Generate a new local Connection ID for the new handshake attempt.
-        int cidLen = soConfig.getConnectionIdLength();
-        this.localCid = new byte[cidLen];
+        // Each handshake attempt starts with a fresh local connection ID.
+        this.localCid = new byte[endpoint.cidLength];
         new SecureRandom().nextBytes(this.localCid);
         this.remoteCid = new byte[0]; // will be set during handshake
     }
@@ -213,7 +436,7 @@ class QuicAsyncChannelHandshake {
     /**
      * Concatenates two byte arrays.
      */
-    private static byte[] concat(byte[] a, byte[] b) {
+    static byte[] concat(byte[] a, byte[] b) {
         byte[] result = new byte[a.length + b.length];
         System.arraycopy(a, 0, result, 0, a.length);
         System.arraycopy(b, 0, result, a.length, b.length);
@@ -223,128 +446,16 @@ class QuicAsyncChannelHandshake {
     /**
      * Maps LEVEL_* integer constants to the internal enum values.
      */
-    private static QuicAsyncHandshakeState levelToState(int level) {
+    static QuicHandshakeState levelToState(int level) {
         switch (level) {
             case LEVEL_INITIAL:
-                return QuicAsyncHandshakeState.INITIAL;
+                return QuicHandshakeState.INITIAL;
             case LEVEL_HANDSHAKE:
-                return QuicAsyncHandshakeState.HANDSHAKE;
+                return QuicHandshakeState.HANDSHAKE;
             case LEVEL_APP:
-                return QuicAsyncHandshakeState.ESTABLISHED;
+                return QuicHandshakeState.ESTABLISHED;
             default:
                 throw new IllegalArgumentException("Unknown level: " + level);
-        }
-    }
-
-    /**
-     * Scans TLS handshake messages within buf[0..received) and returns the total length up to the
-     * Finished message; returns -1 if the sequence is not yet fully received.
-     */
-    private static int calcHandshakeMessagesLength(byte[] buf, int received) {
-        int pos = 0;
-        while (pos + 4 <= received) {
-            int msgType = buf[pos] & 0xFF;
-            int msgLen = ((buf[pos + 1] & 0xFF) << 16) | ((buf[pos + 2] & 0xFF) << 8) | (buf[pos + 3] & 0xFF);
-            int msgEnd = pos + 4 + msgLen;
-            if (msgType == 0x14) { // Finished.
-                return msgEnd;
-            }
-            if (msgEnd > received) {
-                return -1; // The current message has not been fully received yet.
-            }
-            pos = msgEnd;
-        }
-        return -1; // Finished has not been seen yet.
-    }
-
-    /**
-     * Returns a human-readable name for common QUIC transport error codes.
-     */
-    private static String quicTransportErrorName(long code) {
-        switch ((int) code) {
-            case 0x00:
-                return "NO_ERROR";
-            case 0x01:
-                return "INTERNAL_ERROR";
-            case 0x02:
-                return "CONNECTION_REFUSED";
-            case 0x03:
-                return "FLOW_CONTROL_ERROR";
-            case 0x04:
-                return "STREAM_LIMIT_ERROR";
-            case 0x05:
-                return "STREAM_STATE_ERROR";
-            case 0x06:
-                return "FINAL_SIZE_ERROR";
-            case 0x07:
-                return "FRAME_ENCODING_ERROR";
-            case 0x08:
-                return "TRANSPORT_PARAMETER_ERROR";
-            case 0x09:
-                return "CONNECTION_ID_LIMIT_ERROR";
-            case 0x0a:
-                return "PROTOCOL_VIOLATION";
-            case 0x0b:
-                return "INVALID_TOKEN";
-            case 0x0c:
-                return "APPLICATION_ERROR";
-            case 0x0d:
-                return "CRYPTO_BUFFER_EXCEEDED";
-            case 0x0e:
-                return "KEY_UPDATE_ERROR";
-            case 0x0f:
-                return "AEAD_LIMIT_REACHED";
-            case 0x10:
-                return "NO_VIABLE_PATH";
-            default:
-                return "unknown(0x" + Long.toHexString(code) + ")";
-        }
-    }
-
-    private static String tlsAlertName(long code) {
-        switch ((int) code) {
-            case 42:
-                return "bad_certificate";
-            case 44:
-                return "certificate_revoked";
-            case 45:
-                return "certificate_expired";
-            case 46:
-                return "certificate_unknown";
-            case 47:
-                return "illegal_parameter";
-            case 48:
-                return "unknown_ca";
-            case 20:
-                return "bad_record_mac";
-            case 21:
-                return "decryption_failed";
-            case 22:
-                return "record_overflow";
-            case 40:
-                return "handshake_failure";
-            case 70:
-                return "protocol_version";
-            case 71:
-                return "insufficient_security";
-            case 80:
-                return "internal_error";
-            case 86:
-                return "inappropriate_fallback";
-            case 90:
-                return "user_canceled";
-            case 109:
-                return "missing_extension";
-            case 110:
-                return "unsupported_extension";
-            case 112:
-                return "unrecognized_name";
-            case 116:
-                return "certificate_required";
-            case 120:
-                return "no_application_protocol";
-            default:
-                return "unknown (" + code + ")";
         }
     }
 
@@ -352,12 +463,18 @@ class QuicAsyncChannelHandshake {
         return this.clientMode;
     }
 
-    public QuicAsyncHandshakeState getState() {
-        return this.state;
+    synchronized boolean canUseApplicationData() {
+        // Application receive keys are installed only after TLS verifies the peer Finished.
+        return isEstablished() || this.applicationKeys != null && !this.recoveryStopped && !isAborted();
+    }
+
+    private void establish() {
+        this.sentPacketTracker.confirmHandshake();
+        this.state = QuicHandshakeState.ESTABLISHED;
     }
 
     public boolean isEstablished() {
-        return this.state == QuicAsyncHandshakeState.ESTABLISHED;
+        return this.state == QuicHandshakeState.ESTABLISHED;
     }
 
     /**
@@ -365,30 +482,12 @@ class QuicAsyncChannelHandshake {
      * the caller should discard the current handler.
      */
     public boolean isAborted() {
-        return this.state == QuicAsyncHandshakeState.CLOSED;
+        return this.state == QuicHandshakeState.CLOSED;
     }
 
-    // Packet number management.
-
-    /**
-     * Returns the current handshake phase mapped to the public {@link QuicHandshakeState} API.
-     */
+    /** Returns the current handshake phase. */
     public QuicHandshakeState getHandshakeState() {
-        if (this.state == null) {
-            return QuicHandshakeState.INITIAL;
-        }
-        switch (this.state) {
-            case INITIAL:
-                return QuicHandshakeState.INITIAL;
-            case HANDSHAKE:
-                return QuicHandshakeState.HANDSHAKE;
-            case ESTABLISHED:
-                return QuicHandshakeState.ESTABLISHED;
-            case CLOSED:
-                return QuicHandshakeState.CLOSED;
-            default:
-                return QuicHandshakeState.INITIAL;
-        }
+        return this.state;
     }
 
     public byte[] getLocalCid() {
@@ -399,6 +498,35 @@ class QuicAsyncChannelHandshake {
         return this.remoteCid;
     }
 
+    synchronized SocketAddress initialCidUsedAddress() {
+        return Arrays.equals(this.remoteCid, this.lastSentHandshakeCid) ? this.lastSentHandshakeAddress : null;
+    }
+
+    synchronized void useRemoteApplicationCid(byte[] cid) {
+        this.applicationDestinationCid = cid;
+    }
+
+    synchronized byte[] applicationDestinationCid() {
+        return this.applicationDestinationCid == null ? this.remoteCid : this.applicationDestinationCid;
+    }
+
+    private boolean acceptsPeerSourceCid(byte[] source) {
+        return !this.peerInitialProcessed || (source == null ? this.remoteCid.length == 0 : Arrays.equals(this.remoteCid, source));
+    }
+
+    private boolean bindPeerInitialCid(byte[] source) {
+        if (this.peerInitialProcessed) {
+            return acceptsPeerSourceCid(source);
+        }
+        this.remoteCid = source != null ? source.clone() : new byte[0];
+        this.peerInitialProcessed = true;
+        return true;
+    }
+
+    synchronized boolean acceptsServerHandshakePacket(QuicPacket.ParsedPacket packet) {
+        return acceptsPeerSourceCid(packet.scid) && (packet.version == this.quicVersion.getVersion() || packet.packetType == QuicPacket.TYPE_INITIAL && this.longHeaderKeys.originalClientKeys() != null && packet.version == this.firstVersion.getVersion());
+    }
+
     public QuicVersion getQuicVersion() {
         return this.quicVersion;
     }
@@ -407,44 +535,75 @@ class QuicAsyncChannelHandshake {
         return this.tlsEngine;
     }
 
+    boolean hasHandshakeKeys() {
+        return this.longHeaderKeys.handshakeKeys(false) != null && this.longHeaderKeys.handshakeKeys(true) != null;
+    }
+
+    SslCertConfig sslConfig() {
+        return this.sslConfig;
+    }
+
     public boolean isSslEnabled() {
-        return this.soConfig.isSslEnabled();
+        return this.sslConfig != null;
     }
 
     public long nextInitialPacketNumber() {
-        return this.initialPacketNumber.getAndIncrement();
+        return reservePacketNumbers(LEVEL_INITIAL, 1);
     }
 
     public long nextHandshakePacketNumber() {
-        return this.handshakePacketNumber.getAndIncrement();
+        return reservePacketNumbers(LEVEL_HANDSHAKE, 1);
     }
 
     public long nextAppPacketNumber() {
-        return this.appPacketNumber.getAndIncrement();
+        return reservePacketNumbers(LEVEL_APP, 1);
+    }
+
+    synchronized long reservePacketNumbers(int level, long count) {
+        return this.packetNumbers.reserve(level, count, this::checkSendNumber);
+    }
+
+    long peekNextPacketNumber(int level) {
+        return this.packetNumbers.next(level);
+    }
+
+    // RFC 9000 §12.3: exhaustion ends the whole connection, even when
+    // another space still has keys and could otherwise carry a close.
+    private void checkSendNumber(long nextNumber) {
+        if (this.packetNumbersExhausted) {
+            throw new IllegalStateException("QUIC packet number space exhausted");
+        }
+        if (nextNumber >= (1L << 62) - 1 && isSslEnabled()) {
+            this.packetNumbersExhausted = true;
+            this.state = QuicHandshakeState.CLOSED;
+            stopRecovery();
+            destroyApplicationKeys();
+            throw new IllegalStateException("QUIC packet number space exhausted");
+        }
     }
 
     // Key accessors.
 
     public void updateMaxInitialPacketNumber(long pn) {
-        this.maxInitialPacketNumber.updateAndGet(cur -> Math.max(cur, pn));
+        this.packetNumbers.recordReceived(LEVEL_INITIAL, pn);
     }
 
     public void updateMaxHandshakePacketNumber(long pn) {
-        this.maxHandshakePacketNumber.updateAndGet(cur -> Math.max(cur, pn));
+        this.packetNumbers.recordReceived(LEVEL_HANDSHAKE, pn);
     }
 
     // Initialization.
 
     public void updateMaxAppPacketNumber(long pn) {
-        this.maxAppPacketNumber.updateAndGet(cur -> Math.max(cur, pn));
+        this.packetNumbers.recordReceived(LEVEL_APP, pn);
     }
 
     public long getMaxInitialPacketNumber() {
-        return this.maxInitialPacketNumber.get();
+        return this.packetNumbers.largestReceived(LEVEL_INITIAL);
     }
 
     public long getMaxHandshakePacketNumber() {
-        return this.maxHandshakePacketNumber.get();
+        return this.packetNumbers.largestReceived(LEVEL_HANDSHAKE);
     }
 
     // Server-side handshake processing.
@@ -454,28 +613,26 @@ class QuicAsyncChannelHandshake {
      * ACK generation and packet number decoding.
      */
     public long getLastRcvAppPacketNumber() {
-        return this.maxAppPacketNumber.get();
+        return this.packetNumbers.largestReceived(LEVEL_APP);
     }
 
     /**
      * Returns the packet number of the most recently <em>sent</em> 1-RTT packet.
      */
     public long getLastSndAppPacketNumber() {
-        return this.appPacketNumber.get() - 1;
+        return this.packetNumbers.next(LEVEL_APP) - 1;
     }
 
     /**
      * Returns the keys used by the current endpoint for sending at the specified level; client
      * mode uses client keys, server mode uses server keys.
      */
-    public byte[][] getSendKeys(QuicAsyncHandshakeState level) {
+    public byte[][] getSendKeys(QuicHandshakeState level) {
         switch (level) {
             case INITIAL:
-                return this.clientMode ? this.clientInitialKeys : this.serverInitialKeys;
+                return this.longHeaderKeys.initialKeys(this.clientMode);
             case HANDSHAKE:
-                return this.clientMode ? this.clientHandshakeKeys : this.serverHandshakeKeys;
-            case ESTABLISHED:
-                return this.clientMode ? this.clientAppKeys : this.serverAppKeys;
+                return this.longHeaderKeys.handshakeKeys(this.clientMode);
             default:
                 return null;
         }
@@ -485,14 +642,12 @@ class QuicAsyncChannelHandshake {
      * Returns the keys used by the current endpoint for receiving at the specified level; client
      * mode uses server keys, server mode uses client keys.
      */
-    public byte[][] getRecvKeys(QuicAsyncHandshakeState level) {
+    public byte[][] getRecvKeys(QuicHandshakeState level) {
         switch (level) {
             case INITIAL:
-                return this.clientMode ? this.serverInitialKeys : this.clientInitialKeys;
+                return this.longHeaderKeys.initialKeys(!this.clientMode);
             case HANDSHAKE:
-                return this.clientMode ? this.serverHandshakeKeys : this.clientHandshakeKeys;
-            case ESTABLISHED:
-                return this.clientMode ? this.serverAppKeys : this.clientAppKeys;
+                return this.longHeaderKeys.handshakeKeys(!this.clientMode);
             default:
                 return null;
         }
@@ -505,15 +660,47 @@ class QuicAsyncChannelHandshake {
      * before sending or processing any Initial packet. The first call also fixes
      * {@code originalDcid}; subsequent calls (e.g. after a Retry) only re-derive keys.
      */
-    public void deriveInitialKeys(byte[] originalDcid) throws Exception {
+    public synchronized void deriveInitialKeys(byte[] originalDcid) throws Exception {
+        if (this.longHeaderKeys.initialDiscarded() || this.recoveryStopped) {
+            throw new IllegalStateException("Initial keys have been discarded");
+        }
+
         if (this.originalDcid == null) {
             // Capture the first DCID chosen by the client (or observed by the server on the very
             // first Initial); RFC 9000 §7.3 requires this to later be echoed as a transport parameter.
             this.originalDcid = originalDcid;
         }
-        byte[][] secrets = QuicCrypto.deriveInitialSecrets(originalDcid, this.quicVersion);
-        this.clientInitialKeys = QuicCrypto.derivePacketKeys(secrets[0], this.quicVersion);
-        this.serverInitialKeys = QuicCrypto.derivePacketKeys(secrets[1], this.quicVersion);
+        this.longHeaderKeys.deriveInitial(originalDcid, this.quicVersion);
+        this.encryptedHandshakePackets[LEVEL_INITIAL] = 0;
+    }
+
+    void restoreServerRetry(byte[] originalCid, byte[] retryCid) {
+        if (this.clientMode) {
+            throw new IllegalStateException("Server Retry state required");
+        }
+
+        this.originalDcid = originalCid.clone();
+        this.retrySourceCid = retryCid.clone();
+        validatePeerAddress();
+    }
+
+    void validatePeerAddress() {
+        this.peerAddressValidated = true;
+        this.sentPacketTracker.allowHandshakeProbes(true, true);
+    }
+
+    void rejectInitial(QuicPacket.ParsedPacket parsed, long errorCode) throws Exception {
+        this.remoteCid = parsed.scid;
+        if (!isSslEnabled()) {
+            this.state = QuicHandshakeState.CLOSED;
+            stopRecovery();
+            byte[] close = concat(QuicVarInt.encode(QuicFrameType.CONNECTION_CLOSE), QuicVarInt.encode(errorCode));
+            close = concat(close, new byte[] { 0, 0 });
+            sendPacket(QuicPacket.buildRawLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL, this.remoteCid, this.localCid, null, nextInitialPacketNumber(), close));
+            return;
+        }
+
+        sendTransportClose(errorCode, 0);
     }
 
     /**
@@ -521,237 +708,135 @@ class QuicAsyncChannelHandshake {
      * private key, while client mode creates the client-side engine.
      */
     public void initTlsEngine() throws Exception {
-        if (!this.soConfig.isSslEnabled()) {
+        initTlsEngine(0);
+    }
+
+    void initTlsEngine(int originalVersion) throws Exception {
+        initTlsEngine(originalVersion, this.clientMode ? null : QuicTlsCredentials.load(this.sslConfig));
+    }
+
+    void initTlsEngine(int originalVersion, QuicTlsCredentials credentials) throws Exception {
+        initTlsEngine(originalVersion, credentials, null);
+    }
+
+    void initTlsEngine(int originalVersion, QuicTlsCredentials credentials, QuicResumptionCache serverCache) throws Exception {
+        if (!isSslEnabled()) {
             this.tlsEngine = null;
             return;
         }
-        if (!this.clientMode) {
-            // Server mode: resolve certificate chain and private key via SslCertHelper
-            SslCertConfig certConfig = this.soConfig.getSslConfig();
-            if (certConfig.getCertChainDirect() == null || certConfig.getPrivateKeyDirect() == null) {
-                // Load from PEM/JKS files if direct values not set
-                Object[] certAndKey = SslCertHelper.loadCertificateAndKey(certConfig);
-                if (certAndKey[0] != null) {
-                    certConfig.setCertChainDirect((X509Certificate[]) certAndKey[0]);
-                }
-                if (certAndKey[1] != null) {
-                    certConfig.setPrivateKeyDirect((PrivateKey) certAndKey[1]);
-                }
-            }
-            this.tlsEngine = new QuicTlsEngine(certConfig, this.soConfig, null);
-        } else {
-            // Client mode: create TLS engine for client handshake
-            SslCertConfig certConfig = this.soConfig.getSslConfig();
-            this.tlsEngine = new QuicTlsEngine(certConfig, this.soConfig, null, true);
+        String peerHost = this.clientMode && this.remoteAddress instanceof InetSocketAddress address ? address.getHostString() : null;
+        this.tlsEngine = new QuicTlsEngine(this.sslConfig, this.localParameters, null, this.clientMode, peerHost, this.quicVersion, originalVersion, credentials);
+        if (this.clientMode && this.remoteAddress instanceof InetSocketAddress peer) {
+            this.tlsEngine.setResumptionPeerPort(peer.getPort());
         }
+        if (!this.clientMode && this.udpChannel.getLocalAddress() instanceof InetSocketAddress local) {
+            this.tlsEngine.setResumptionLocalPort(local.getPort());
+        }
+        this.tlsEngine.setServerResumptionCache(serverCache);
     }
 
     /**
      * Processes an Initial packet received by the server: extracts CRYPTO frames, drives the TLS
      * engine, and sends ServerHello plus server handshake messages.
      */
-    public boolean processServerInitial(QuicPacket.ParsedPacket parsed, SocketAddress clientAddr) throws Exception {
+    public synchronized boolean processServerInitial(QuicPacket.ParsedPacket parsed, SocketAddress clientAddr) throws Exception {
+        if (this.recoveryStopped || this.longHeaderKeys.initialDiscarded() || isAborted() || isEstablished()) {
+            return false;
+        }
+
+        if (!bindPeerInitialCid(parsed.scid)) {
+            return false;
+        }
+        receiveHandshakeFrames(parsed, LEVEL_INITIAL);
+        updateMaxInitialPacketNumber(parsed.packetNumber);
         if (this.printLog) {
             logger.info("[QUIC-HS] processServerInitial state=" + this.state + " pn=" + parsed.packetNumber + " payLen=" + (parsed.payload != null ? parsed.payload.length : -1) + " from " + clientAddr);
         }
-        if (this.state != QuicAsyncHandshakeState.INITIAL) {
+        if (this.state != QuicHandshakeState.INITIAL) {
             logger.debug("processServerInitial: state=" + this.state + " (not INITIAL), ignoring retransmitted Initial pn=" + parsed.packetNumber);
+            flushHandshakeOutput();
             return false;
         }
 
-        // Extract peer's SCID as our remote CID
-        this.remoteCid = parsed.scid != null ? parsed.scid : new byte[0];
-
-        // Update largest received PN
-        updateMaxInitialPacketNumber(parsed.packetNumber);
-
         // Extract CRYPTO frame from payload
-        if (parsed.payload == null || parsed.payload.length == 0) {
+        if (ArrayUtils.isEmpty(parsed.payload)) {
             logger.warn("processServerInitial: empty/null payload, packet may have no CRYPTO frame");
             return false;
         }
-        // ── CRYPTO frame reassembly (RFC 9000 §19.6) ──────────────────
-        // A QUIC Initial packet may contain MULTIPLE CRYPTO frames in a single payload
-        // (e.g. Firefox places different stream-offset fragments in the same packet).
-        // We must scan ALL frames in the payload, not just the first CRYPTO frame.
-        int scanOffset = 0;
-        boolean hasCrypto = false;
-        while (true) {
-            long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, scanOffset);
-            if (cryptoInfo == null) {
-                break; // no more CRYPTO frames in this payload
-            }
-            hasCrypto = true;
-            long cryptoStreamOffset = cryptoInfo[0];
-            int dataOffset = (int) cryptoInfo[1];
-            int dataLength = (int) cryptoInfo[2];
-            // Advance scan position past this CRYPTO frame's data so we find the next frame
-            scanOffset = dataOffset + dataLength;
+        if (!QuicHandshakeCrypto.receive(this.initialCrypto, parsed.payload)) {
+            flushHandshakeOutput();
+            return false;
+        }
+        if (!isSslEnabled()) {
+            this.initialCrypto.finish();
+            return processServerInitialNoTls(clientAddr);
+        }
 
-            int fragStart = (int) cryptoStreamOffset;
-            int fragEnd = fragStart + dataLength;
-
-            if (this.cryptoReassemblyBuf == null) {
-                // First fragment seen — allocate; may grow later
-                int initSize = Math.max(fragEnd, 2048);
-                this.cryptoReassemblyBuf = new byte[initSize];
-                this.cryptoReassemblyBitmap = new boolean[initSize];
-                this.cryptoReassemblyReceived = 0;
-                this.cryptoReassemblyExpected = -1;
-                this.pendingClientAddr = clientAddr;
-            }
-
-            // Grow buffer + bitmap if needed
-            if (fragEnd > this.cryptoReassemblyBuf.length) {
-                int newSize = fragEnd + 512;
-                byte[] biggerBuf = new byte[newSize];
-                System.arraycopy(this.cryptoReassemblyBuf, 0, biggerBuf, 0, this.cryptoReassemblyBuf.length);
-                this.cryptoReassemblyBuf = biggerBuf;
-                boolean[] biggerMap = new boolean[newSize];
-                System.arraycopy(this.cryptoReassemblyBitmap, 0, biggerMap, 0, this.cryptoReassemblyBitmap.length);
-                this.cryptoReassemblyBitmap = biggerMap;
-            }
-
-            // Copy fragment data and count only NEW (non-duplicate) bytes
-            int newBytes = 0;
-            for (int i = 0; i < dataLength; i++) {
-                int bpos = fragStart + i;
-                if (!this.cryptoReassemblyBitmap[bpos]) {
-                    this.cryptoReassemblyBitmap[bpos] = true;
-                    newBytes++;
-                }
-            }
-            System.arraycopy(parsed.payload, dataOffset, this.cryptoReassemblyBuf, fragStart, dataLength);
-            this.cryptoReassemblyReceived += newBytes;
-
-            if (this.printLog) {
-                logger.info("[QUIC-HS] CRYPTO fragment: offset=" + cryptoStreamOffset + " len=" + dataLength + " new=" + newBytes + " received=" + this.cryptoReassemblyReceived + (this.cryptoReassemblyExpected > 0 ? " expected=" + this.cryptoReassemblyExpected : ""));
-            }
-
-            // Once we have bytes 0-3 (TLS handshake header), compute the total expected length
-            if (this.cryptoReassemblyExpected < 0 && this.cryptoReassemblyBitmap[0] && this.cryptoReassemblyBitmap[1] && this.cryptoReassemblyBitmap[2] && this.cryptoReassemblyBitmap[3]) {
-                int tlsMsgLen = ((this.cryptoReassemblyBuf[1] & 0xFF) << 16) | ((this.cryptoReassemblyBuf[2] & 0xFF) << 8) | (this.cryptoReassemblyBuf[3] & 0xFF);
-                this.cryptoReassemblyExpected = 4 + tlsMsgLen;
-                if (this.printLog) {
-                    logger.info("[QUIC-HS] TLS expected total=" + this.cryptoReassemblyExpected + " type=0x" + String.format("%02x", this.cryptoReassemblyBuf[0] & 0xFF));
-                }
-            }
-        } // end while — all CRYPTO frames in this payload processed
-
-        if (!hasCrypto) {
-            // Payload has no CRYPTO frame (ACK-only or PADDING-only Initial — valid per RFC 9000)
-            StringBuilder dbg = new StringBuilder("No CRYPTO frame in payload[" + parsed.payload.length + "]:");
-            for (int i = 0; i < Math.min(parsed.payload.length, 16); i++) {
-                dbg.append(String.format(" %02x", parsed.payload[i] & 0xFF));
-            }
-            logger.warn(dbg.toString());
+        byte[] clientHello = QuicHandshakeCrypto.readFlight(this.initialCrypto, 1);
+        if (clientHello == null) {
+            flushHandshakeOutput();
             return false;
         }
 
-        // Determine whether the full message has already been collected.
-        // In non-TLS mode there is no TLS message header to determine the total length, so as long
-        // as at least one CRYPTO frame is received, this Initial data is treated as complete even
-        // when it carries no actual payload.
-        if (!this.soConfig.isSslEnabled()) {
-            // In non-TLS mode, the currently collected content is treated as the full payload.
-            byte[] cryptoData = new byte[this.cryptoReassemblyReceived];
-            if (this.cryptoReassemblyReceived > 0) {
-                System.arraycopy(this.cryptoReassemblyBuf, 0, cryptoData, 0, cryptoData.length);
-            }
-            return processServerInitialNoTls(cryptoData, this.pendingClientAddr, parsed);
+        boolean processed = processServerInitialWithTls(clientHello, clientAddr);
+        if (processed) {
+            this.initialCrypto.finish();
         }
-        if (this.cryptoReassemblyExpected < 0 || this.cryptoReassemblyReceived < this.cryptoReassemblyExpected) {
-            return false; // wait for more fragments
-        }
-
-        // Reassembly complete - extract the full TLS message.
-        byte[] cryptoData = new byte[this.cryptoReassemblyExpected];
-        System.arraycopy(this.cryptoReassemblyBuf, 0, cryptoData, 0, cryptoData.length);
-        if (this.printLog) {
-            logger.info("[QUIC-HS] CRYPTO reassembly complete: " + cryptoData.length + " bytes");
-        }
-
-        if (this.soConfig.isSslEnabled()) {
-            return processServerInitialWithTls(cryptoData, this.pendingClientAddr);
-        } else {
-            return processServerInitialNoTls(cryptoData, this.pendingClientAddr, parsed);
-        }
+        return processed;
     }
 
     private boolean processServerInitialWithTls(byte[] clientHello, SocketAddress clientAddr) throws Exception {
-        // Print the first few bytes for diagnostics.
-        StringBuilder sb = new StringBuilder("ClientHello data[" + clientHello.length + "]: ");
-        for (int i = 0; i < Math.min(clientHello.length, 16); i++) {
-            sb.append(String.format("%02x ", clientHello[i] & 0xFF));
-        }
         if (this.printLog) {
-            logger.info("[QUIC-HS] ClientHello data[" + clientHello.length + "]: " + sb.toString().trim());
+            String prefix = HexFormat.ofDelimiter(" ").formatHex(clientHello, 0, Math.min(clientHello.length, 16));
+            logger.info("[QUIC-HS] ClientHello data[" + clientHello.length + "]: " + prefix);
         }
         // Process ClientHello via the TLS engine.
         // RFC 9000 §7.3 requires the server to include original_destination_connection_id and
         // initial_source_connection_id inside the EncryptedExtensions transport parameters.
         this.tlsEngine.setConnectionIds(this.localCid, this.originalDcid);
+        this.tlsEngine.setRetrySourceConnectionId(this.retrySourceCid);
         if (!this.tlsEngine.processClientHello(clientHello)) {
             logger.error("Failed to process ClientHello");
             return false;
         }
 
+        QuicVersion negotiated = this.tlsEngine.negotiatedVersion();
+        if (negotiated != this.quicVersion) {
+            this.longHeaderKeys.retainOriginalClientKeys();
+            this.quicVersion = negotiated;
+            deriveInitialKeys(this.retrySourceCid != null ? this.retrySourceCid : this.originalDcid);
+        }
+
+        if (this.tlsEngine.getServerHandshakeKeys() == null) {
+            this.initialCrypto.consumeContiguous();
+            sendHandshakeCrypto(LEVEL_INITIAL, this.tlsEngine.getServerHelloBytes());
+            return false;
+        }
+
+        // Handshake ACKs can arrive before Finished. Decode them using the ClientHello parameters.
+        this.pendingServerConfig = readPeerConfig(clientAddr);
+
         // Extract and install Handshake-level keys from the TLS engine.
-        this.clientHandshakeKeys = this.tlsEngine.getClientHandshakeKeys();
-        this.serverHandshakeKeys = this.tlsEngine.getServerHandshakeKeys();
+        this.longHeaderKeys.installHandshake(this.tlsEngine.getClientHandshakeKeys(), this.tlsEngine.getServerHandshakeKeys());
 
         // Diagnostic logging: output key TLS handshake information for troubleshooting.
         if (this.printLog) {
             logger.info("[QUIC-HS] TLS negotiation: ALPN=" + this.tlsEngine.getNegotiatedAlpn() + " SNI=" + this.tlsEngine.getPeerSniHost());
         }
 
-        // Send ServerHello in an Initial packet.
-        byte[] serverHello = this.tlsEngine.getServerHelloBytes();
-        byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, serverHello);
-        byte[] ackFrame = QuicPacket.buildAckFrame(this.maxInitialPacketNumber.get(), 0);
-        byte[] payload = concat(ackFrame, cryptoFrame);
+        sendHandshakeCrypto(LEVEL_INITIAL, this.tlsEngine.getServerHelloBytes());
+        sendHandshakeCrypto(LEVEL_HANDSHAKE, this.tlsEngine.getHandshakeBytes());
 
-        byte[][] sendKeys = getSendKeys(QuicAsyncHandshakeState.INITIAL);
-        long pn = nextInitialPacketNumber();
-        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL,//
-                this.remoteCid, this.localCid, new byte[0], pn, payload,//
-                sendKeys[0], sendKeys[1], sendKeys[2], 1200);
-        sendPacket(packet, clientAddr);
-
-        // Send subsequent TLS handshake messages in one or more Handshake packets.
-        // Fragmentation is needed because QUIC packets must fit within the PMTU, see RFC 9000 §13.
-        // The initial PMTU is 1200 bytes; after subtracting roughly 35 bytes of QUIC header and a
-        // 16-byte AEAD tag, each packet can safely carry about 1140 bytes of CRYPTO payload.
-        byte[] hsBytes = this.tlsEngine.getHandshakeBytes();
-        if (this.printLog) {
-            logger.info("[QUIC-HS] sending Handshake " + hsBytes.length + " bytes to " + clientAddr);
-        }
-        byte[][] hsSendKeys = getSendKeys(QuicAsyncHandshakeState.HANDSHAKE);
-        final int MAX_CRYPTO_CHUNK = 1140; // Conservative maximum CRYPTO data length inside a single QUIC packet.
-        int hsOffset = 0;
-        while (hsOffset < hsBytes.length) {
-            int chunkLen = Math.min(MAX_CRYPTO_CHUNK, hsBytes.length - hsOffset);
-            byte[] chunk = new byte[chunkLen];
-            System.arraycopy(hsBytes, hsOffset, chunk, 0, chunkLen);
-            byte[] hsCryptoFrame = QuicPacket.buildCryptoFrame(hsOffset, chunk);
-            long hsPn = nextHandshakePacketNumber();
-            byte[] hsPacket = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_HANDSHAKE,//
-                    this.remoteCid, this.localCid, null, hsPn, hsCryptoFrame,//
-                    hsSendKeys[0], hsSendKeys[1], hsSendKeys[2], 0);
-            sendPacket(hsPacket, clientAddr);
-            hsOffset += chunkLen;
-        }
-
-        this.state = QuicAsyncHandshakeState.HANDSHAKE;
+        this.state = QuicHandshakeState.HANDSHAKE;
         return true;
     }
 
     // 1-RTT packet building.
 
-    private boolean processServerInitialNoTls(byte[] cryptoData, SocketAddress clientAddr, QuicPacket.ParsedPacket parsed) throws Exception {
+    private boolean processServerInitialNoTls(SocketAddress clientAddr) throws Exception {
         // In non-TLS mode, send back a minimal ServerHello-like Initial and then switch directly to ESTABLISHED.
-        byte[] ackFrame = QuicPacket.buildAckFrame(this.maxInitialPacketNumber.get(), 0);
-        byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, new byte[0]);
+        byte[] ackFrame = QuicControlFrames.buildAckFrame(this.packetNumbers.largestReceived(LEVEL_INITIAL), 0);
+        byte[] cryptoFrame = QuicControlFrames.buildCryptoFrame(0, new byte[0]);
         byte[] payload = concat(ackFrame, cryptoFrame);
 
         long pn = nextInitialPacketNumber();
@@ -759,7 +844,7 @@ class QuicAsyncChannelHandshake {
                 this.remoteCid, this.localCid, new byte[0], pn, payload);
         sendPacket(packet, clientAddr);
 
-        this.state = QuicAsyncHandshakeState.ESTABLISHED;
+        establish();
         return true;
     }
 
@@ -769,70 +854,85 @@ class QuicAsyncChannelHandshake {
      * Processes a Handshake packet received by the server: verifies the client's Finished and
      * switches to ESTABLISHED.
      */
-    public boolean processServerHandshake(QuicPacket.ParsedPacket parsed, SocketAddress clientAddr) throws Exception {
-        if (this.state != QuicAsyncHandshakeState.HANDSHAKE) {
+    public synchronized boolean processServerHandshake(QuicPacket.ParsedPacket parsed, SocketAddress clientAddr) throws Exception {
+        if (this.recoveryStopped) {
+            return false;
+        }
+        if (this.state != QuicHandshakeState.HANDSHAKE) {
             return false;
         }
 
         updateMaxHandshakePacketNumber(parsed.packetNumber);
+        validatePeerAddress();
+        receiveHandshakeFrames(parsed, LEVEL_HANDSHAKE);
+        discardInitialKeys();
 
-        // Extract client Finished from the CRYPTO frame; parseCryptoFrame already skips ACK/PADDING/CONNECTION_CLOSE.
-        long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, 0);
-        if (cryptoInfo == null) {
-            long closeCode = logHandshakeFrameTypes(parsed.payload);
-            if (closeCode >= 0) {
-                // The client explicitly closed the connection, so mark the handshake as aborted.
-                this.state = QuicAsyncHandshakeState.CLOSED;
-                logger.warn("Client sent CONNECTION_CLOSE (0x" + Long.toHexString(closeCode) + ") during handshake — aborting");
-            }
-            // ACK-only or CONNECTION_CLOSE packets require no further processing; if aborted, cleanup is left to the caller.
+        byte[] clientFinished = null;
+        if (QuicHandshakeCrypto.receive(this.handshakeCrypto, parsed.payload)) {
+            clientFinished = isSslEnabled() && this.tlsEngine.requestsClientCertificate() ? QuicHandshakeCrypto.readFlight(this.handshakeCrypto, 11, -15, 20) : QuicHandshakeCrypto.readFlight(this.handshakeCrypto, 20);
+        }
+        if (clientFinished == null) {
+            flushHandshakeOutput();
             return false;
         }
-        int dataOffset = (int) cryptoInfo[1];
-        int dataLength = (int) cryptoInfo[2];
-        byte[] clientFinished = new byte[dataLength];
-        System.arraycopy(parsed.payload, dataOffset, clientFinished, 0, dataLength);
 
-        if (this.soConfig.isSslEnabled()) {
-            if (!this.tlsEngine.verifyClientFinished(clientFinished)) {
-                logger.error("Client Finished verification failed");
-                return false;
-            }
+        if (isSslEnabled()) {
+            this.tlsEngine.verifyClientFinished(clientFinished);
+            var trace = this.soConfig.handshakeTrace;
+            if (trace != null)
+                trace.accept(clientAddr, "TLS peer authentication and Finished verified");
+
             // Install 1-RTT application keys.
-            this.clientAppKeys = this.tlsEngine.getClientAppKeys();
-            this.serverAppKeys = this.tlsEngine.getServerAppKeys();
-            // Seed the Key Update chain (RFC 9001 §6.1) with the initial application traffic secrets.
-            this.clientAppSecret = this.tlsEngine.getClientAppTrafficSecret();
-            this.serverAppSecret = this.tlsEngine.getServerAppTrafficSecret();
+            installApplicationKeys();
+            this.applicationKeys.confirmHandshake();
         }
 
-        // Send a Handshake ACK back and then send HANDSHAKE_DONE in 1-RTT.
-        // First acknowledge the client's Handshake packet.
-        byte[] hsAck = QuicPacket.buildAckFrame(this.maxHandshakePacketNumber.get(), 0);
-        byte[][] hsSendKeys = getSendKeys(QuicAsyncHandshakeState.HANDSHAKE);
-        long hsAckPn = nextHandshakePacketNumber();
-        byte[] hsAckPacket = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_HANDSHAKE,//
-                this.remoteCid, this.localCid, null, hsAckPn, hsAck,//
-                hsSendKeys[0], hsSendKeys[1], hsSendKeys[2], 0);
-        sendPacket(hsAckPacket, clientAddr);
+        // The server confirms the handshake on verified Finished and immediately retires Handshake keys.
+        stopRecovery();
 
-        // Then send HANDSHAKE_DONE in a 1-RTT Short Header packet.
-        byte[] handshakeDone = QuicPacket.buildHandshakeDoneFrame();
-        if (this.soConfig.isSslEnabled()) {
-            byte[][] appSendKeys = getSendKeys(QuicAsyncHandshakeState.ESTABLISHED);
-            long appPn = nextAppPacketNumber();
-            byte[] appPacket = QuicPacket.buildShortHeaderPacket(this.remoteCid, appPn, handshakeDone,//
-                    appSendKeys[0], appSendKeys[1], appSendKeys[2]);
-            sendPacket(appPacket, clientAddr);
-        } else {
-            // In non-TLS mode, send an unencrypted raw short header directly.
-            sendRaw1RttPacket(handshakeDone, clientAddr);
+        // HANDSHAKE_DONE, rather than a Handshake ACK, confirms the handshake to the client.
+        byte[] handshakeDone = QuicControlFrames.buildHandshakeDoneFrame();
+        try {
+            if (!sendHandshakeDone(handshakeDone, clientAddr)) {
+                this.pendingHandshakeDone = handshakeDone;
+            }
+        } catch (Exception failure) {
+            try {
+                sendTransportClose(failure instanceof QuicException ? ((QuicException) failure).getErrorCode() : QuicErrorCode.INTERNAL_ERROR, 0);
+            } catch (Exception closeFailure) {
+                if (closeFailure != failure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            } finally {
+                destroyApplicationKeys();
+            }
+            throw failure;
         }
 
-        this.state = QuicAsyncHandshakeState.ESTABLISHED;
+        establish();
         if (this.printLog) {
             logger.info("[QUIC-HS] complete (server mode), remote=" + clientAddr);
         }
+        return true;
+    }
+
+    private boolean sendHandshakeDone(byte[] frame, SocketAddress address) throws Exception {
+        byte[] payload = frame;
+        if (isSslEnabled()) {
+            int size = Math.max(minimumResetTriggerSize(), applicationPacketSize(frame.length));
+            if (!this.sentPacketTracker.fitsSendWindow(size, null) || this.sentPacketTracker.pacingDelayNanos(size, null) > 0) {
+                return false;
+            }
+            payload = padControlFrame(frame, size);
+        }
+        byte[] packet = build1RttPacket(payload);
+        if (sendPacket(packet, address) == 0) {
+            return false;
+        }
+        long pn = getLastSndAppPacketNumber();
+        this.idleTimer.sent(true);
+        this.sentPacketTracker.onPacketSent(pn, frame, packet.length, true);
+        applicationPacketSent(pn, null);
         return true;
     }
 
@@ -840,43 +940,55 @@ class QuicAsyncChannelHandshake {
      * Initiates the client-side QUIC handshake by sending an Initial packet carrying a TLS
      * ClientHello CRYPTO frame.
      */
-    public void initiateClientHandshake(SocketAddress serverAddr) throws Exception {
+    public synchronized void initiateClientHandshake(SocketAddress serverAddr) throws Exception {
+        if (this.recoveryStopped) {
+            throw new java.io.IOException("QUIC handshake has been stopped");
+        }
+
         // The client first generates a DCID for the server.
-        int cidLen = this.soConfig.getConnectionIdLength();
+        int cidLen = isSslEnabled() ? Math.max(8, this.localCid.length) : this.localCid.length;
         this.remoteCid = new byte[cidLen];
         new SecureRandom().nextBytes(this.remoteCid);
 
         // Derive Initial keys from the DCID chosen by the client.
         deriveInitialKeys(this.remoteCid);
 
-        if (this.soConfig.isSslEnabled()) {
+        if (isSslEnabled()) {
+            if (this.remoteAddress instanceof InetSocketAddress server) {
+                this.initialToken = QuicAddressTokenCache.CLIENT.take(this.sslConfig, this.tokenSni, server, this.quicVersion.getVersion());
+            }
             // RFC 9000 §7.3: the client MUST advertise initial_source_connection_id in its
             // transport parameters. Push the SCID (= our localCid) into the TLS engine before
             // encoding the ClientHello so the transport parameter extension includes it.
             this.tlsEngine.setConnectionIds(this.localCid, null);
             // Generate ClientHello via the TLS engine and cache it so we can retransmit it verbatim
             // after processing a Retry without re-driving the TLS engine state machine.
+            if (this.earlyWrite != null && (this.earlyWrite.mode != QuicEarlyData.Mode.DATAGRAM || !this.soConfig.isDisableDatagram())) {
+                this.tlsEngine.offerEarlyData(this.earlyWrite::permittedBy);
+            }
             byte[] clientHello = this.tlsEngine.generateClientHello();
+            if (this.earlyFlight != null) {
+                this.earlyFlight.useKeys(this.tlsEngine.clientEarlyWriteKeys(clientHello));
+            }
             this.pendingClientHello = clientHello;
-            byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, clientHello);
-            long pn = nextInitialPacketNumber();
-
-            // Encrypt and send the Initial packet, padding it to 1200 bytes as required by the specification.
-            byte[][] sendKeys = getSendKeys(QuicAsyncHandshakeState.INITIAL);
-            byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL,//
-                    this.remoteCid, this.localCid, this.retryToken, pn, cryptoFrame,//
-                    sendKeys[0], sendKeys[1], sendKeys[2], 1200);
-            sendPacket(packet, serverAddr);
+            sendHandshakeCrypto(LEVEL_INITIAL, clientHello);
+            sendEarlyFlight();
         } else {
             // In non-TLS mode, send a minimal Initial packet with an empty CRYPTO payload.
-            byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, new byte[0]);
+            byte[] cryptoFrame = QuicControlFrames.buildCryptoFrame(0, new byte[0]);
             long pn = nextInitialPacketNumber();
             byte[] packet = QuicPacket.buildRawLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL,//
-                    this.remoteCid, this.localCid, this.retryToken, pn, cryptoFrame);
+                    this.remoteCid, this.localCid, this.initialToken, pn, cryptoFrame);
             sendPacket(packet, serverAddr);
         }
 
-        this.state = QuicAsyncHandshakeState.HANDSHAKE;
+        this.state = QuicHandshakeState.HANDSHAKE;
+    }
+
+    void rememberAddressToken(byte[] frame, int offset, int length) {
+        if (this.sslConfig != null && this.remoteAddress instanceof InetSocketAddress server) {
+            QuicAddressTokenCache.CLIENT.remember(this.sslConfig, this.tokenSni, server, this.quicVersion.getVersion(), frame, offset, length);
+        }
     }
 
     /**
@@ -885,7 +997,8 @@ class QuicAsyncChannelHandshake {
      * <ul>
      *   <li>No prior Retry has been accepted (RFC 9000 §17.2.5.2 — at most one Retry per attempt).</li>
      *   <li>Retry DCID equals the client's original SCID ({@link #localCid}).</li>
-     *   <li>Retry SCID is non-empty.</li>
+     *   <li>Retry SCID differs from the original DCID and the token is non-empty.</li>
+     *   <li>No server Initial has been processed.</li>
      *   <li>Retry version matches the current handshake version.</li>
      *   <li>The Retry Integrity Tag validates against the original DCID (RFC 9001 §5.8).</li>
      * </ul>
@@ -895,38 +1008,40 @@ class QuicAsyncChannelHandshake {
      * @param retryWire raw on-the-wire Retry bytes (for integrity-tag verification)
      * @return {@code true} when the Retry was accepted and a new Initial has been sent
      */
-    public boolean processRetry(QuicPacket.RetryPacket retry, byte[] retryWire) throws Exception {
+    public synchronized boolean processRetry(QuicRetryPacket retry, byte[] retryWire) throws Exception {
+        if (this.recoveryStopped) {
+            return false;
+        }
         if (!this.clientMode) {
             return false;
         }
         if (retry == null || retryWire == null) {
             return false;
         }
-        if (this.retryProcessed) {
+        if (this.retryProcessed || this.peerInitialProcessed) {
             if (this.printLog) {
                 logger.info("[QUIC-HS] ignoring additional Retry: already processed one (RFC 9000 §17.2.5.2)");
             }
             return false;
         }
-        if (this.state != QuicAsyncHandshakeState.HANDSHAKE) {
+        if (this.state != QuicHandshakeState.HANDSHAKE) {
             if (this.printLog) {
                 logger.info("[QUIC-HS] ignoring Retry in state=" + this.state);
             }
             return false;
         }
-        if (retry.version != this.quicVersion.getVersion()) {
+        if (retry.getVersion() != this.quicVersion.getVersion()) {
             if (this.printLog) {
                 logger.info("[QUIC-HS] ignoring Retry with version mismatch: retry=0x" //
-                        + String.format("%08x", retry.version) + " expected=0x" //
+                        + String.format("%08x", retry.getVersion()) + " expected=0x" //
                         + String.format("%08x", this.quicVersion.getVersion()));
             }
             return false;
         }
-        if (retry.scid == null || retry.scid.length == 0) {
-            logger.warn("[QUIC-HS] discarding Retry with empty SCID (RFC 9000 §17.2.5.2)");
+        if (retry.getScid() == null || Arrays.equals(retry.getScid(), this.originalDcid) || ArrayUtils.isEmpty(retry.getRetryToken())) {
             return false;
         }
-        if (retry.dcid == null || !Arrays.equals(retry.dcid, this.localCid)) {
+        if (retry.getDcid() == null || !Arrays.equals(retry.getDcid(), this.localCid)) {
             logger.warn("[QUIC-HS] discarding Retry whose DCID does not match our SCID (RFC 9000 §17.2.5.2)");
             return false;
         }
@@ -939,10 +1054,14 @@ class QuicAsyncChannelHandshake {
         }
 
         // Retry accepted — apply the new state.
+        this.idleTimer.received();
         this.retryProcessed = true;
-        this.retryToken = retry.retryToken != null ? retry.retryToken : new byte[0];
-        this.retrySourceCid = Arrays.copyOf(retry.scid, retry.scid.length);
-        this.remoteCid = Arrays.copyOf(retry.scid, retry.scid.length);
+        this.initialToken = retry.getRetryToken();
+        this.retrySourceCid = Arrays.copyOf(retry.getScid(), retry.getScid().length);
+        this.remoteCid = Arrays.copyOf(retry.getScid(), retry.getScid().length);
+        this.sentPacketTracker.resetRecoveryForRetry();
+        this.handshakeFlight.clear();
+        this.handshakeAcks[LEVEL_INITIAL].commitGeneratedAck();
 
         // Re-derive Initial keys using the server's new Source Connection ID (per RFC 9001 §5.2 / §5.8).
         deriveInitialKeys(this.remoteCid);
@@ -950,26 +1069,27 @@ class QuicAsyncChannelHandshake {
         // Per RFC 9000 §17.2.5.2 the Initial packet number space is not reset; we simply emit the
         // next Initial with the new token, new DCID, and newly derived keys. Reuse the cached
         // ClientHello bytes so the TLS engine state stays untouched.
-        long pn = nextInitialPacketNumber();
-        if (this.soConfig.isSslEnabled()) {
+        if (isSslEnabled()) {
             if (this.pendingClientHello == null) {
                 logger.error("[QUIC-HS] cannot retransmit Initial after Retry: ClientHello not cached");
                 return false;
             }
-            byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, this.pendingClientHello);
-            byte[][] sendKeys = getSendKeys(QuicAsyncHandshakeState.INITIAL);
-            byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL,//
-                    this.remoteCid, this.localCid, this.retryToken, pn, cryptoFrame,//
-                    sendKeys[0], sendKeys[1], sendKeys[2], 1200);
-            sendPacket(packet, this.remoteAddress);
+
+            this.handshakeFlight.restartInitialCrypto();
+            if (this.earlyFlight != null) {
+                this.earlyFlight.restart();
+            }
+            sendHandshakeCrypto(LEVEL_INITIAL, this.pendingClientHello);
+            sendEarlyFlight();
         } else {
-            byte[] cryptoFrame = QuicPacket.buildCryptoFrame(0, new byte[0]);
+            long pn = nextInitialPacketNumber();
+            byte[] cryptoFrame = QuicControlFrames.buildCryptoFrame(0, new byte[0]);
             byte[] packet = QuicPacket.buildRawLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_INITIAL,//
-                    this.remoteCid, this.localCid, this.retryToken, pn, cryptoFrame);
+                    this.remoteCid, this.localCid, this.initialToken, pn, cryptoFrame);
             sendPacket(packet, this.remoteAddress);
         }
         if (this.printLog) {
-            logger.info("[QUIC-HS] Retry accepted; re-sent Initial with token len=" + this.retryToken.length //
+            logger.info("[QUIC-HS] Retry accepted; re-sent Initial with token len=" + this.initialToken.length //
                     + " new DCID len=" + this.remoteCid.length);
         }
         return true;
@@ -993,43 +1113,62 @@ class QuicAsyncChannelHandshake {
      * Processes the server's Initial response received by the client: extracts ServerHello and
      * derives Handshake-level keys.
      */
-    public boolean processClientInitialResponse(QuicPacket.ParsedPacket parsed) throws Exception {
-        if (this.state != QuicAsyncHandshakeState.HANDSHAKE || !this.clientMode) {
+    public synchronized boolean processClientInitialResponse(QuicPacket.ParsedPacket parsed) throws Exception {
+        if (this.recoveryStopped || this.longHeaderKeys.initialDiscarded() || ArrayUtils.isNotEmpty(parsed.token)) {
+            return false;
+        }
+        if (this.state != QuicHandshakeState.HANDSHAKE || !this.clientMode) {
             return false;
         }
 
-        // Update remoteCid with the server's SCID; it will be used as the DCID in later sends.
-        this.remoteCid = parsed.scid != null ? parsed.scid : new byte[0];
+        if (!bindPeerInitialCid(parsed.scid)) {
+            return false;
+        }
         updateMaxInitialPacketNumber(parsed.packetNumber);
+        receiveHandshakeFrames(parsed, LEVEL_INITIAL);
+        // Initial retransmissions must not append ServerHello to the TLS transcript twice.
+        if (this.longHeaderKeys.handshakeKeys(false) != null) {
+            flushHandshakeOutput();
+            return true;
+        }
 
-        if (!this.soConfig.isSslEnabled()) {
+        if (!isSslEnabled()) {
             // In non-TLS mode, the server enters ESTABLISHED immediately after Initial.
-            this.state = QuicAsyncHandshakeState.ESTABLISHED;
+            establish();
             if (this.printLog) {
                 logger.info("[QUIC-HS] complete (client mode, non-TLS)");
             }
             return true;
         }
 
-        // In TLS mode, extract and process the CRYPTO frame containing ServerHello.
-        long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, 0);
-        if (cryptoInfo == null) {
-            logger.error("No CRYPTO frame in server Initial packet");
+        boolean hasCrypto = QuicHandshakeCrypto.receive(this.initialCrypto, parsed.payload);
+        if (hasCrypto) {
+            this.clientVersionSelected = true;
+            this.longHeaderKeys.discardAlternateInitialReadKeys();
+        }
+        byte[] serverHello = hasCrypto ? QuicHandshakeCrypto.readFlight(this.initialCrypto, 2) : null;
+        if (serverHello == null) {
+            flushHandshakeOutput();
             return false;
         }
-        int dataOffset = (int) cryptoInfo[1];
-        int dataLength = (int) cryptoInfo[2];
-        byte[] serverHello = new byte[dataLength];
-        System.arraycopy(parsed.payload, dataOffset, serverHello, 0, dataLength);
 
         if (!this.tlsEngine.processServerHello(serverHello)) {
             logger.error("Failed to process ServerHello");
             return false;
         }
 
+        discardEarlyWriteKeys();
+        byte[] nextHello = this.tlsEngine.takeRetryClientHello();
+        if (nextHello != null) {
+            this.initialCrypto.consumeContiguous();
+            sendHandshakeCrypto(LEVEL_INITIAL, nextHello);
+            return true;
+        }
+
         // Install Handshake-level keys from the TLS engine.
-        this.clientHandshakeKeys = this.tlsEngine.getClientHandshakeKeys();
-        this.serverHandshakeKeys = this.tlsEngine.getServerHandshakeKeys();
+        this.longHeaderKeys.installHandshake(this.tlsEngine.getClientHandshakeKeys(), this.tlsEngine.getServerHandshakeKeys());
+        this.initialCrypto.finish();
+        flushHandshakeOutput();
         if (this.printLog) {
             logger.info("[QUIC-HS] client handshake keys installed, waiting for server Handshake");
         }
@@ -1042,85 +1181,36 @@ class QuicAsyncChannelHandshake {
      * Processes a server Handshake packet received by the client: extracts the server messages
      * and sends the client's Finished.
      */
-    public boolean processClientHandshakeResponse(QuicPacket.ParsedPacket parsed) throws Exception {
-        if (this.state != QuicAsyncHandshakeState.HANDSHAKE || !this.clientMode) {
+    public synchronized boolean processClientHandshakeResponse(QuicPacket.ParsedPacket parsed) throws Exception {
+        if (this.recoveryStopped) {
+            return false;
+        }
+        if (this.state != QuicHandshakeState.HANDSHAKE || !this.clientMode) {
             return false;
         }
 
         updateMaxHandshakePacketNumber(parsed.packetNumber);
+        receiveHandshakeFrames(parsed, LEVEL_HANDSHAKE);
 
-        if (!this.soConfig.isSslEnabled()) {
+        if (!isSslEnabled()) {
             // In non-TLS mode, Handshake packets should not be received in theory, so ignore them.
             return false;
         }
 
-        // Reassemble CRYPTO frames from the server Handshake messages, see RFC 9000 §19.6.
-        // The server sends EE, Cert, CertVerify, and Finished in Handshake packets, and they may
-        // be split across multiple QUIC packets and chained together by contiguous CRYPTO offsets.
-        int scanOffset = 0;
-        boolean hasCrypto = false;
-        while (true) {
-            long[] cryptoInfo = QuicPacket.parseCryptoFrame(parsed.payload, scanOffset);
-            if (cryptoInfo == null) {
-                break;
+        boolean hasCrypto = QuicHandshakeCrypto.receive(this.handshakeCrypto, parsed.payload);
+        if (hasCrypto && this.handshakeCrypto.isFinished()) {
+            byte[] outstanding = this.sentPacketTracker.getProbePayload(LEVEL_HANDSHAKE);
+            if (outstanding != null) {
+                enqueueHandshake(LEVEL_HANDSHAKE, outstanding);
             }
-            hasCrypto = true;
-            long cryptoStreamOffset = cryptoInfo[0];
-            int dataOffset = (int) cryptoInfo[1];
-            int dataLength = (int) cryptoInfo[2];
-            scanOffset = dataOffset + dataLength;
-
-            int fragStart = (int) cryptoStreamOffset;
-            int fragEnd = fragStart + dataLength;
-
-            if (this.hsReassemblyBuf == null) {
-                int initSize = Math.max(fragEnd, 4096);
-                this.hsReassemblyBuf = new byte[initSize];
-                this.hsReassemblyBitmap = new boolean[initSize];
-                this.hsReassemblyReceived = 0;
-            }
-
-            if (fragEnd > this.hsReassemblyBuf.length) {
-                int newSize = fragEnd + 512;
-                byte[] biggerBuf = new byte[newSize];
-                System.arraycopy(this.hsReassemblyBuf, 0, biggerBuf, 0, this.hsReassemblyBuf.length);
-                this.hsReassemblyBuf = biggerBuf;
-                boolean[] biggerMap = new boolean[newSize];
-                System.arraycopy(this.hsReassemblyBitmap, 0, biggerMap, 0, this.hsReassemblyBitmap.length);
-                this.hsReassemblyBitmap = biggerMap;
-            }
-
-            int newBytes = 0;
-            for (int i = 0; i < dataLength; i++) {
-                int bpos = fragStart + i;
-                if (!this.hsReassemblyBitmap[bpos]) {
-                    this.hsReassemblyBitmap[bpos] = true;
-                    newBytes++;
-                }
-            }
-            System.arraycopy(parsed.payload, dataOffset, this.hsReassemblyBuf, fragStart, dataLength);
-            this.hsReassemblyReceived += newBytes;
-
-            if (this.printLog) {
-                logger.info("[QUIC-HS] HS CRYPTO fragment: offset=" + cryptoStreamOffset + " len=" + dataLength + " new=" + newBytes + " received=" + this.hsReassemblyReceived);
-            }
+            flushHandshakeOutput();
+            return true;
         }
 
-        if (!hasCrypto) {
-            logger.warn("No CRYPTO frame in server Handshake packet (may be ACK-only)");
+        byte[] hsData = hasCrypto ? (this.tlsEngine.isSessionResumed() ? QuicHandshakeCrypto.readFlight(this.handshakeCrypto, 8, 20) : QuicHandshakeCrypto.readFlight(this.handshakeCrypto, 8, -13, 11, 15, 20)) : null;
+        if (hsData == null) {
+            flushHandshakeOutput();
             return false;
-        }
-
-        // Check whether a complete TLS handshake message sequence ending with Finished (0x14) has been collected.
-        int expectedTotal = calcHandshakeMessagesLength(this.hsReassemblyBuf, this.hsReassemblyReceived);
-        if (expectedTotal < 0 || this.hsReassemblyReceived < expectedTotal) {
-            return false; // Continue waiting for later fragments.
-        }
-
-        byte[] hsData = new byte[expectedTotal];
-        System.arraycopy(this.hsReassemblyBuf, 0, hsData, 0, expectedTotal);
-        if (this.printLog) {
-            logger.info("[QUIC-HS] HS CRYPTO reassembly complete: " + hsData.length + " bytes");
         }
 
         if (!this.tlsEngine.processServerHandshakeMessages(hsData)) {
@@ -1129,40 +1219,38 @@ class QuicAsyncChannelHandshake {
         }
 
         // Install 1-RTT application keys.
-        this.clientAppKeys = this.tlsEngine.getClientAppKeys();
-        this.serverAppKeys = this.tlsEngine.getServerAppKeys();
-        // Seed the Key Update chain (RFC 9001 §6.1) with the initial application traffic secrets.
-        this.clientAppSecret = this.tlsEngine.getClientAppTrafficSecret();
-        this.serverAppSecret = this.tlsEngine.getServerAppTrafficSecret();
+        installApplicationKeys();
+        this.handshakeCrypto.finish();
+        sendClientFinished();
+        return true;
+    }
 
-        // Send a Handshake ACK back to the server and then send the client's Finished.
-        byte[] hsAck = QuicPacket.buildAckFrame(this.maxHandshakePacketNumber.get(), 0);
-        byte[] clientFinished = this.tlsEngine.getClientFinishedBytes();
-        byte[] clientFinCrypto = QuicPacket.buildCryptoFrame(0, clientFinished);
-        byte[] finPayload = concat(hsAck, clientFinCrypto);
-
-        byte[][] hsSendKeys = getSendKeys(QuicAsyncHandshakeState.HANDSHAKE);
-        long hsPn = nextHandshakePacketNumber();
-        byte[] finPacket = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_HANDSHAKE,//
-                this.remoteCid, this.localCid, null, hsPn, finPayload,//
-                hsSendKeys[0], hsSendKeys[1], hsSendKeys[2], 0);
-        sendPacket(finPacket, this.remoteAddress);
+    private void sendClientFinished() throws Exception {
+        byte[] clientFinished = this.tlsEngine.clientHandshakeFlight();
+        sendHandshakeCrypto(LEVEL_HANDSHAKE, clientFinished);
 
         if (this.printLog) {
             logger.info("[QUIC-HS] Client Finished sent, waiting for HANDSHAKE_DONE");
         }
-        return true;
     }
 
     /**
      * Processes a HANDSHAKE_DONE frame received by the client in a 1-RTT packet and switches the
      * handshake to ESTABLISHED.
      */
-    public boolean processHandshakeDone() {
-        if (this.state != QuicAsyncHandshakeState.HANDSHAKE || !this.clientMode) {
+    public synchronized boolean processHandshakeDone() {
+        if (this.recoveryStopped) {
             return false;
         }
-        this.state = QuicAsyncHandshakeState.ESTABLISHED;
+        if (this.state != QuicHandshakeState.HANDSHAKE || !this.clientMode) {
+            return false;
+        }
+
+        establish();
+        stopRecovery();
+        if (this.applicationKeys != null) {
+            this.applicationKeys.confirmHandshake();
+        }
         if (this.printLog) {
             logger.info("[QUIC-HS] complete (client mode, received HANDSHAKE_DONE)");
         }
@@ -1175,31 +1263,107 @@ class QuicAsyncChannelHandshake {
      * Builds a 1-RTT Short Header QUIC packet; when TLS is enabled it uses application keys for
      * encryption, otherwise it builds a raw packet directly.
      */
-    public byte[] build1RttPacket(byte[] payload) throws Exception {
-        if (this.soConfig.isSslEnabled()) {
-            byte[][] sendKeys = getSendKeys(QuicAsyncHandshakeState.ESTABLISHED);
-            if (sendKeys == null) {
+    public synchronized byte[] build1RttPacket(byte[] payload) throws Exception {
+        return build1RttPacket(payload, applicationDestinationCid());
+    }
+
+    synchronized byte[] build1RttPacket(byte[] payload, byte[] destination) throws Exception {
+        if (isSslEnabled()) {
+            if (this.applicationKeys == null) {
                 throw new IllegalStateException("Application keys not yet derived; handshake incomplete");
             }
+
             long pn = nextAppPacketNumber();
-            return QuicPacket.buildShortHeaderPacket(this.remoteCid, pn, payload,//
-                    sendKeys[0], sendKeys[1], sendKeys[2]);
+            int width = this.sentPacketTracker.encodedPacketNumberLength(QuicSentPacketTracker.APPLICATION, pn);
+            return this.applicationKeys.encrypt(destination, pn, width, payload, this.sentPacketTracker.getApplicationProbeTimeout());
         } else {
-            return buildRaw1RttPacket(payload);
+            return buildRaw1RttPacket(payload, destination);
         }
     }
 
-    /**
-     * Sends a raw QUIC packet to the specified address over UDP and returns the number of bytes
-     * actually sent.
-     */
-    int sendPacket(byte[] packet, SocketAddress target) throws Exception {
-        ByteBuffer buf = ByteBuffer.wrap(packet);
-        if (target != null) {
-            return this.udpChannel.send(buf, target);
-        } else {
-            return this.udpChannel.write(buf);
+    int minimumResetTriggerSize() {
+        return 22 + this.localCid.length;
+    }
+
+    private byte[] padControlFrame(byte[] frame, int packetSize) {
+        int payloadLength = packetSize - applicationPacketOverhead(applicationDestinationCid().length);
+        return payloadLength > frame.length ? Arrays.copyOf(frame, payloadLength) : frame;
+    }
+
+    synchronized int applicationPacketSize(int payloadLength) {
+        return applicationPacketSize(payloadLength, applicationDestinationCid().length);
+    }
+
+    synchronized int applicationPacketSize(int payloadLength, int cidLength) {
+        int size = applicationPacketOverhead(cidLength) + payloadLength;
+        return isSslEnabled() ? Math.max(21 + cidLength, size) : size;
+    }
+
+    synchronized int applicationPacketOverhead(int cidLength) {
+        if (!isSslEnabled()) {
+            return 2 + cidLength;
         }
+        long pn = this.packetNumbers.next(LEVEL_APP);
+        checkSendNumber(pn);
+        int width = this.sentPacketTracker.encodedPacketNumberLength(QuicSentPacketTracker.APPLICATION, pn);
+        return 1 + cidLength + width + QuicCrypto.GCM_TAG_LENGTH;
+    }
+
+    void setLocalSourceAddress(SocketAddress localSourceAddress) {
+        this.localSourceAddress = localSourceAddress;
+    }
+
+    // IP_TOS belongs to the socket. Serialize the temporary marking with every
+    // QUIC sender on the listener, including Retry, reset and terminal responses.
+    synchronized int sendEct0Packet(DatagramChannel socket, byte[] packet, SocketAddress target) throws Exception {
+        return sendEct0Packet(socket, packet, target, this.localSourceAddress);
+    }
+
+    synchronized int sendEct0Packet(DatagramChannel socket, byte[] packet, SocketAddress target, SocketAddress localSource) throws Exception {
+        synchronized (socket) {
+            int original;
+            try {
+                original = socket.getOption(StandardSocketOptions.IP_TOS);
+                socket.setOption(StandardSocketOptions.IP_TOS, (original & ~3) | 2);
+            } catch (UnsupportedOperationException | IOException failure) {
+                return -1;
+            }
+            try {
+                return sendPacket(socket, packet, target, localSource);
+            } finally {
+                socket.setOption(StandardSocketOptions.IP_TOS, original);
+            }
+        }
+    }
+
+    synchronized int sendPacket(byte[] packet, SocketAddress target) throws Exception {
+        return sendPacket(this.udpChannel, packet, target);
+    }
+
+    synchronized int sendPacket(DatagramChannel socket, byte[] packet, SocketAddress target) throws Exception {
+        return sendPacket(socket, packet, target, this.localSourceAddress);
+    }
+
+    synchronized int sendPacket(DatagramChannel socket, byte[] packet, SocketAddress target, SocketAddress localSource) throws Exception {
+        if (this.packetNumbersExhausted) {
+            throw new IllegalStateException("QUIC packet number space exhausted");
+        }
+        boolean limited = amplificationLimited();
+        if (limited && packet.length > amplificationCredit()) {
+            return 0;
+        }
+
+        ByteBuffer buf = ByteBuffer.wrap(packet);
+        int sent = QuicDatagramWriter.send(socket, buf, target);
+        if (sent > 0 && packet.length >= 6 && (packet[0] & 0x80) != 0 && (packet[5] & 255) == this.remoteCid.length && packet.length >= 6 + this.remoteCid.length && Arrays.equals(packet, 6, 6 + this.remoteCid.length, this.remoteCid, 0, this.remoteCid.length)) {
+            this.lastSentHandshakeCid = this.remoteCid;
+            this.lastSentHandshakeAddress = target == null ? this.remoteAddress : target;
+        }
+        if (limited && sent > 0) {
+            this.sentHandshakeBytes += sent;
+            updateHandshakeProbeBudget();
+        }
+        return sent;
     }
 
     /**
@@ -1210,6 +1374,146 @@ class QuicAsyncChannelHandshake {
         return sendPacket(packet, this.remoteAddress);
     }
 
+    void reportHandshakeFailure(Exception error) {
+        int alert = QuicTlsAlertException.forHandshakeFailure(error);
+        try {
+            if (alert >= 0) {
+                sendTlsAlert(alert);
+            } else if (error instanceof QuicException transport && !isAborted()) {
+                sendTransportClose(transport.getErrorCode(), QuicException.triggeringFrame(transport));
+            }
+        } catch (Exception closeFailure) {
+            if (closeFailure != error) {
+                error.addSuppressed(closeFailure);
+            }
+        }
+    }
+
+    void sendTlsAlert(int alert) throws Exception {
+        sendTransportClose(QuicErrorCode.CRYPTO_ERROR_BASE + alert, QuicFrameType.CRYPTO);
+    }
+
+    synchronized void sendTransportClose(long code, long triggeringFrame) throws Exception {
+        sendTransportClose(code, triggeringFrame, null);
+    }
+
+    synchronized boolean closeBeforeConfirmation(long code, long triggeringFrame, byte[] applicationClose) throws Exception {
+        if (this.state != QuicHandshakeState.HANDSHAKE || this.applicationKeys == null) {
+            return false;
+        }
+        if (applicationClose != null && applicationClose[0] == QuicFrameType.CONNECTION_CLOSE_APP) {
+            code = QuicErrorCode.APPLICATION_ERROR;
+            triggeringFrame = 0;
+        }
+        if (!sendTransportClose(code, triggeringFrame, applicationClose)) {
+            throw new IOException("QUIC close could not be sent before handshake confirmation");
+        }
+        return true;
+    }
+
+    private boolean sendTransportClose(long code, long triggeringFrame, byte[] applicationClose) throws Exception {
+        if (this.state == QuicHandshakeState.CLOSED) {
+            return false;
+        }
+
+        long ptoMillis = this.sentPacketTracker.getHandshakeProbeTimeout();
+        ArrayDeque<byte[]> flight = new ArrayDeque<>(3);
+        this.state = QuicHandshakeState.CLOSED;
+        try {
+            byte[] close = concat(QuicVarInt.encode(QuicFrameType.CONNECTION_CLOSE), QuicVarInt.encode(code));
+            close = concat(close, QuicVarInt.encode(triggeringFrame));
+            close = concat(close, QuicVarInt.encode(0)); // No peer identity or certificate details on the wire.
+
+            boolean sent = false;
+            if (this.applicationKeys != null) {
+                byte[] frame = applicationClose == null ? close : applicationClose;
+                int minimumSize = minimumResetTriggerSize();
+                boolean pad = applicationPacketSize(frame.length) < minimumSize && (!amplificationLimited() || amplificationCredit() >= minimumSize) && this.sentPacketTracker.fitsSendWindow(minimumSize, null);
+                byte[] packet = build1RttPacket(pad ? padControlFrame(frame, minimumSize) : frame);
+                sent = sendClosePacket(packet, flight);
+                if (sent && pad) {
+                    this.sentPacketTracker.onPacketSent(QuicSentPacketTracker.APPLICATION, getLastSndAppPacketNumber(), null, packet.length, false, true);
+                }
+            }
+            byte[][] handshakeKeys = getSendKeys(QuicHandshakeState.HANDSHAKE);
+            if (handshakeKeys != null) {
+                sent |= sendLongHeaderClose(LEVEL_HANDSHAKE, close, handshakeKeys, flight);
+            }
+            // Before the server processes a Handshake packet the client might still lack ServerHello.
+            if (!this.clientMode || handshakeKeys == null && this.applicationKeys == null) {
+                byte[][] initialKeys = getSendKeys(QuicHandshakeState.INITIAL);
+                if (initialKeys != null) {
+                    sent |= sendLongHeaderClose(LEVEL_INITIAL, close, initialKeys, flight);
+                }
+            }
+            return sent;
+        } finally {
+            if (!this.clientMode && isSslEnabled()) {
+                byte[] repeat = flight.pollFirst();
+                for (byte[] packet : flight) {
+                    repeat = concat(repeat, packet);
+                }
+                this.terminalRoute = new TerminalRoute(this.quicVersion.getVersion(), this.remoteAddress, this.packetNumbersExhausted ? null : repeat, ptoMillis);
+            }
+            stopRecovery();
+        }
+    }
+
+    private boolean sendLongHeaderClose(int level, byte[] close, byte[][] keys, ArrayDeque<byte[]> flight) throws Exception {
+        checkHandshakeEncryption(level, true);
+        long pn = level == LEVEL_INITIAL ? nextInitialPacketNumber() : nextHandshakePacketNumber();
+        int minimumSize = this.clientMode && level == LEVEL_INITIAL ? QuicPathValidator.MIN_PATH_DATAGRAM : 0;
+        int width = this.sentPacketTracker.encodedPacketNumberLength(level, pn);
+        boolean padded = minimumSize > 0 && QuicPacket.protectedLongHeaderSize(QuicPacket.TYPE_INITIAL, this.remoteCid, this.localCid, this.initialToken, width, close.length, 0) < minimumSize;
+        if (padded && !this.sentPacketTracker.fitsSendWindow(minimumSize, null)) {
+            return false;
+        }
+        byte[] packet = buildProtectedHandshakePacket(level, pn, close, keys, minimumSize);
+        boolean sent = sendClosePacket(packet, flight);
+        if (sent && padded) {
+            this.sentPacketTracker.onPacketSent(level, pn, null, packet.length, false, true);
+        }
+        return sent;
+    }
+
+    private boolean sendClosePacket(byte[] packet, ArrayDeque<byte[]> flight) throws Exception {
+        boolean sent = sendPacket(packet) > 0;
+        if (!this.clientMode) {
+            // A later datagram can supply credit even when the first transmission was blocked.
+            // Prepend each protected packet so the cached flight starts at the lowest available level.
+            flight.addFirst(packet);
+        }
+        return sent;
+    }
+
+    synchronized boolean acceptsClientHandshakePacket(QuicPacket.ParsedPacket packet) {
+        if (packet.packetType == QuicPacket.TYPE_INITIAL && ArrayUtils.isNotEmpty(packet.token)) {
+            return false;
+        }
+        int version = packet.version;
+        return acceptsPeerSourceCid(packet.scid) && (this.quicVersion.getVersion() == version || !this.clientVersionSelected && !this.longHeaderKeys.initialDiscarded() && this.tlsEngine != null && this.tlsEngine.offersCompatibleVersion() && QuicVersion.fromVersion(version) != null);
+    }
+
+    synchronized boolean admitProtectedClientHandshakePacket(byte[] data, int offset, QuicPacket.ParsedPacket parsed, int level) throws Exception {
+        if (parsed.version == this.quicVersion.getVersion()) {
+            return decryptLongHeaderPacket(data, offset, parsed, level) && admitHandshakePacket(level, parsed.packetNumber);
+        }
+        if (level != LEVEL_INITIAL || !acceptsClientHandshakePacket(parsed)) {
+            return false;
+        }
+        QuicVersion alternate = QuicVersion.fromVersion(parsed.version);
+        byte[] cid = this.retrySourceCid != null ? this.retrySourceCid : this.originalDcid;
+        byte[][] keys = this.longHeaderKeys.alternateServerKeys(cid, alternate);
+        if (!authenticateLongHeader(data, offset, parsed, keys, this.packetNumbers.largestReceived(LEVEL_INITIAL)) || !admitHandshakePacket(level, parsed.packetNumber)) {
+            return false;
+        }
+        this.clientVersionSelected = true;
+        this.quicVersion = alternate;
+        this.tlsEngine.selectClientVersion(alternate);
+        deriveInitialKeys(cid);
+        return true;
+    }
+
     /**
      * Decrypts a received Long Header packet using the keys for the given level.
      * @param data the raw packet byte array
@@ -1218,22 +1522,63 @@ class QuicAsyncChannelHandshake {
      * @param level the encryption level, either {@link #LEVEL_INITIAL} or {@link #LEVEL_HANDSHAKE}
      * @return {@code true} if decryption succeeds
      */
-    public boolean decryptLongHeaderPacket(byte[] data, int offset, QuicPacket.ParsedPacket parsed, int level) {
-        if (!this.soConfig.isSslEnabled()) {
+    public synchronized boolean decryptLongHeaderPacket(byte[] data, int offset, QuicPacket.ParsedPacket parsed, int level) throws QuicException {
+        if (!isSslEnabled()) {
             return true; // Encryption is not enabled.
         }
-        QuicAsyncHandshakeState hsLevel = levelToState(level);
+
+        QuicHandshakeState hsLevel = levelToState(level);
         byte[][] recvKeys = getRecvKeys(hsLevel);
+        if (parsed.version != this.quicVersion.getVersion()) {
+            recvKeys = level == LEVEL_INITIAL && parsed.version == this.firstVersion.getVersion() ? this.longHeaderKeys.originalClientKeys() : null;
+        }
         if (recvKeys == null) {
-            logger.error("decryptLongHeaderPacket: recvKeys==null for level=" + hsLevel + " (keys not yet derived?) offset=" + offset);
             return false;
         }
-        long largestPn = (hsLevel == QuicAsyncHandshakeState.INITIAL) ? this.maxInitialPacketNumber.get() : this.maxHandshakePacketNumber.get();
+        long largestPn = (hsLevel == QuicHandshakeState.INITIAL) ? this.packetNumbers.largestReceived(LEVEL_INITIAL) : this.packetNumbers.largestReceived(LEVEL_HANDSHAKE);
+        return authenticateLongHeader(data, offset, parsed, recvKeys, largestPn);
+    }
+
+    private boolean authenticateLongHeader(byte[] data, int offset, QuicPacket.ParsedPacket parsed, byte[][] recvKeys, long largestPn) throws QuicException {
+        this.aeadUsage.check();
         boolean ok = QuicPacket.decryptLongHeaderPacket(data, offset, parsed, recvKeys[0], recvKeys[1], recvKeys[2], Math.max(largestPn, 0));
         if (!ok) {
-            logger.error("decryptLongHeaderPacket: AEAD failed for level=" + hsLevel + " offset=" + offset + " pn=" + parsed.packetNumber);
+            this.aeadUsage.failed();
+            logger.error("decryptLongHeaderPacket: AEAD failed for packet type=" + parsed.packetType + " offset=" + offset + " pn=" + parsed.packetNumber);
+        } else if ((data[offset] & 0x0c) != 0) {
+            // Check protected reserved bits only after authenticating the complete packet.
+            throw new QuicException(QuicErrorCode.PROTOCOL_VIOLATION, "Non-zero reserved bits in long header");
         }
         return ok;
+    }
+
+    synchronized boolean decryptEarlyPacket(byte[] data, int offset, QuicPacket.ParsedPacket packet) throws QuicException {
+        byte[][] keys = this.tlsEngine == null ? null : this.tlsEngine.earlyReadKeys();
+        if (keys == null || packet.packetType != QuicPacket.TYPE_0RTT || !acceptsServerHandshakePacket(packet) || !authenticateLongHeader(data, offset, packet, keys, this.packetNumbers.largestReceived(LEVEL_APP))) {
+            return false;
+        }
+        updateMaxAppPacketNumber(packet.packetNumber);
+        return true;
+    }
+
+    synchronized void deferEarlyPacket(byte[] data, int offset, QuicPacket.ParsedPacket packet) throws QuicException {
+        if (!decryptEarlyPacket(data, offset, packet)) {
+            return;
+        }
+        this.earlyPackets.offer(packet.packetNumber, packet.payload.length, packet);
+    }
+
+    synchronized int bufferedEarlyPacketCount() {
+        return this.earlyPackets.size();
+    }
+
+    synchronized QuicPacket.ParsedPacket[] takeEarlyPackets() {
+        return this.earlyPackets.drain(QuicPacket.ParsedPacket[]::new);
+    }
+
+    synchronized boolean admitHandshakePacket(int level, long pn) {
+        QuicAckTracker tracker = this.handshakeAcks[level];
+        return tracker != null && tracker.admit(pn);
     }
 
     /**
@@ -1243,46 +1588,33 @@ class QuicAsyncChannelHandshake {
      * @param length the packet length
      * @return the decrypted parse result, or {@code null} if decryption fails
      */
-    public QuicPacket.ParsedPacket decrypt1RttPacket(byte[] data, int offset, int length) {
-        if (!this.soConfig.isSslEnabled()) {
-            return QuicAsyncServerChannel.parseRawShortHeader(data, this.localCid.length);
+    public synchronized QuicPacket.ParsedPacket decrypt1RttPacket(byte[] data, int offset, int length) throws Exception {
+        if (!isSslEnabled()) {
+            return QuicPacket.parseRawShortHeader(data, this.localCid.length);
         }
-        byte[][] recvKeys = getRecvKeys(QuicAsyncHandshakeState.ESTABLISHED);
-        if (recvKeys == null) {
+        if (this.applicationKeys == null) {
             return null;
         }
-        return QuicPacket.decryptShortHeaderPacket(data, offset, length, this.localCid.length,//
-                recvKeys[0], recvKeys[1], recvKeys[2], Math.max(this.maxAppPacketNumber.get(), 0));
+
+        var packet = this.applicationKeys.decrypt(data, offset, length, this.localCid.length, this.packetNumbers.largestReceived(LEVEL_APP), this.sentPacketTracker.getApplicationProbeTimeout());
+        if (packet != null && this.tlsEngine != null) {
+            this.tlsEngine.discardEarlyReadKeys();
+        }
+        return packet;
     }
 
     /**
      * Builds a raw unencrypted 1-RTT short-header packet for non-TLS mode.
      */
-    private byte[] buildRaw1RttPacket(byte[] payload) {
-        int pnLength = 1;
+    private byte[] buildRaw1RttPacket(byte[] payload, byte[] destination) {
         long pn = nextAppPacketNumber();
-        byte[] pnBytes = QuicPacket.encodePacketNumber(pn, pnLength);
-
-        int totalSize = 1 + this.remoteCid.length + pnLength + payload.length;
-        byte[] packet = new byte[totalSize];
-        int pos = 0;
-        packet[pos++] = (byte) (0x40 | (pnLength - 1));
-        System.arraycopy(this.remoteCid, 0, packet, pos, this.remoteCid.length);
-        pos += this.remoteCid.length;
-        System.arraycopy(pnBytes, 0, packet, pos, pnLength);
-        pos += pnLength;
+        byte[] packet = new byte[2 + destination.length + payload.length];
+        packet[0] = 0x40;
+        System.arraycopy(destination, 0, packet, 1, destination.length);
+        int pos = 1 + destination.length;
+        packet[pos++] = (byte) pn;
         System.arraycopy(payload, 0, packet, pos, payload.length);
         return packet;
-    }
-
-    // 0-RTT data buffering and draining.
-
-    /**
-     * Wraps the given payload into a raw 1-RTT packet and sends it to the specified address.
-     */
-    private void sendRaw1RttPacket(byte[] payload, SocketAddress target) throws Exception {
-        byte[] packet = buildRaw1RttPacket(payload);
-        sendPacket(packet, target);
     }
 
     /**
@@ -1290,522 +1622,174 @@ class QuicAsyncChannelHandshake {
      * handshake; falls back to local soConfig defaults when no negotiated result is available.
      * <p>
      * This method also performs RFC 9000 §7.3 / §18.2 receive-side validation and records any
-     * violation into {@link #peerTransportParamError} / {@link #peerTransportParamErrorReason};
+     * violation into the peer transport parameters;
      * callers must consult {@link #getPeerTransportParamError()} after invocation and close the
      * connection with the returned error code on violation.
      */
     public QuicInitConfigData buildInitConfigData(SocketAddress localAddr, SocketAddress remoteAddr) {
-        QuicInitConfigData data = new QuicInitConfigData();
+        QuicInitConfigData data = this.pendingServerConfig != null ? this.pendingServerConfig : readPeerConfig(remoteAddr);
+        this.pendingServerConfig = null;
         data.setLocalAddr(localAddr);
         data.setRemoteAddr(remoteAddr);
-
-        if (this.tlsEngine != null) {
-            byte[] peerParams = this.tlsEngine.getPeerTransportParams();
-            if (peerParams != null && peerParams.length > 0) {
-                // Raw CID-valued transport parameters, validated below per RFC 9000 §7.3.
-                byte[] tpOriginalDcid = null;
-                byte[] tpInitialScid = null;
-                byte[] tpRetryScid = null;
-                boolean sawInitialScid = false;
-                boolean sawOriginalDcid = false;
-                boolean sawRetryScid = false;
-
-                // Parse QUIC transport parameters, see RFC 9000 §18: each item is varint(id) + varint(len) + value.
-                int pos = 0;
-                while (pos < peerParams.length) {
-                    long[] idResult = QuicVarInt.decode(peerParams, pos);
-                    int paramId = (int) idResult[0];
-                    pos += (int) idResult[1];
-
-                    long[] lenResult = QuicVarInt.decode(peerParams, pos);
-                    int paramLen = (int) lenResult[0];
-                    pos += (int) lenResult[1];
-
-                    // Decode the parameter value as varint; most transport parameters are varint integers.
-                    long paramValue = 0;
-                    if (paramLen > 0 && pos < peerParams.length) {
-                        long[] valResult = QuicVarInt.decode(peerParams, pos);
-                        paramValue = valResult[0];
-                    }
-                    int valueStart = pos;
-                    pos += paramLen;
-
-                    switch (paramId) {
-                        case PARAM_INITIAL_MAX_DATA:
-                            data.setPeerMaxData(paramValue);
-                            break;
-                        case PARAM_INITIAL_MAX_STREAMS_BIDI:
-                            data.setPeerMaxStreamsBidi(paramValue);
-                            break;
-                        case PARAM_INITIAL_MAX_STREAMS_UNI:
-                            data.setPeerMaxStreamsUni(paramValue);
-                            break;
-                        case PARAM_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL:
-                            // The peer's bidi local value limits our send quota on peer-initiated bidirectional streams.
-                            data.setPeerStreamMaxDataBidiLocal(paramValue);
-                            break;
-                        case PARAM_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE:
-                            // The peer's bidi remote value limits our send quota on locally initiated bidirectional streams.
-                            data.setPeerStreamMaxDataBidiRemote(paramValue);
-                            break;
-                        case PARAM_INITIAL_MAX_STREAM_DATA_UNI:
-                            data.setPeerStreamMaxDataUni(paramValue);
-                            break;
-                        case PARAM_MAX_DATAGRAM_FRAME_SIZE:
-                            data.setDatagramMaxDataSize(paramValue);
-                            break;
-                        case PARAM_ACK_DELAY_EXPONENT:
-                            // RFC 9000 §18.2: value MUST NOT exceed 20; any larger value is a TRANSPORT_PARAMETER_ERROR.
-                            if (paramValue > 20) {
-                                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "ack_delay_exponent " + paramValue + " > 20 (RFC 9000 §18.2)");
-                            } else {
-                                this.peerAckDelayExponent = (int) paramValue;
-                            }
-                            break;
-                        case PARAM_MAX_ACK_DELAY:
-                            // RFC 9000 §18.2: MUST be less than 2^14 ms (16384); values above are a TRANSPORT_PARAMETER_ERROR.
-                            if (paramValue >= (1L << 14)) {
-                                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "max_ack_delay " + paramValue + " >= 2^14 (RFC 9000 §18.2)");
-                            } else {
-                                this.peerMaxAckDelay = paramValue;
-                            }
-                            break;
-                        case PARAM_ACTIVE_CONNECTION_ID_LIMIT:
-                            // RFC 9000 §18.2: MUST be >= 2; value less than 2 is a TRANSPORT_PARAMETER_ERROR.
-                            if (paramValue < 2) {
-                                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "active_connection_id_limit " + paramValue + " < 2 (RFC 9000 §18.2)");
-                            } else {
-                                this.peerActiveConnectionIdLimit = paramValue;
-                            }
-                            break;
-                        case PARAM_DISABLE_ACTIVE_MIGRATION:
-                            // RFC 9000 §18.2: zero-length flag parameter.
-                            this.peerDisableActiveMigration = true;
-                            break;
-                        case PARAM_STATELESS_RESET_TOKEN:
-                            // RFC 9000 §18.2: 16 bytes, server-only. A client sending this is a TRANSPORT_PARAMETER_ERROR.
-                            if (this.clientMode) {
-                                if (paramLen != 16) {
-                                    markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "stateless_reset_token length " + paramLen + " != 16 (RFC 9000 §18.2)");
-                                } else {
-                                    this.peerStatelessResetToken = slice(peerParams, valueStart, paramLen);
-                                }
-                            } else {
-                                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "stateless_reset_token received from client (RFC 9000 §18.2)");
-                            }
-                            break;
-                        case PARAM_ORIGINAL_DESTINATION_CID:
-                            sawOriginalDcid = true;
-                            tpOriginalDcid = slice(peerParams, valueStart, paramLen);
-                            break;
-                        case PARAM_INITIAL_SOURCE_CID:
-                            sawInitialScid = true;
-                            tpInitialScid = slice(peerParams, valueStart, paramLen);
-                            break;
-                        case PARAM_RETRY_SOURCE_CID:
-                            sawRetryScid = true;
-                            tpRetryScid = slice(peerParams, valueStart, paramLen);
-                            break;
-                        default:
-                            // Unknown or currently unsupported transport parameters are skipped directly.
-                            break;
-                    }
-                }
-
-                // ── RFC 9000 §7.3 CID transport parameter receive-side validation ─────────
-                if (this.peerTransportParamError == 0) {
-                    validatePeerCidParams(sawOriginalDcid, tpOriginalDcid, sawInitialScid, tpInitialScid, sawRetryScid, tpRetryScid);
-                }
-                return data;
-            }
-        }
-
-        // Fall back to local soConfig defaults if no peer transport parameters were obtained.
-        data.setPeerMaxData(this.soConfig.getTpInitialFrameMaxData());
-        data.setPeerMaxStreamsBidi(this.soConfig.getTpInitialMaxStreamsBidi());
-        data.setPeerMaxStreamsUni(this.soConfig.getTpInitialMaxStreamsUni());
-        data.setPeerStreamMaxDataBidiLocal(this.soConfig.getTpInitialMaxStreamDataBidiLocal());
-        data.setPeerStreamMaxDataBidiRemote(this.soConfig.getTpInitialMaxStreamDataBidiRemote());
-        data.setPeerStreamMaxDataUni(this.soConfig.getTpInitialMaxStreamDataUni());
-        data.setDatagramMaxDataSize(this.soConfig.getTpInitialDatagramFrameMaxData());
         return data;
     }
 
-    /**
-     * Performs RFC 9000 §7.3 receive-side CID validation and, on violation, records the QUIC
-     * error code into {@link #peerTransportParamError}.
-     * <p>
-     * Rules enforced (excerpt):
-     * <ul>
-     *   <li>Server MUST send {@code original_destination_connection_id}; client MUST check it
-     *       against the DCID carried in its first Initial.</li>
-     *   <li>Both peers MUST send {@code initial_source_connection_id}; the receiver MUST match it
-     *       against the SCID the peer used in its first Initial.</li>
-     *   <li>If a Retry was processed by the client, the server MUST send {@code retry_source_connection_id}
-     *       equal to the SCID carried in the Retry, and MUST NOT send it otherwise.</li>
-     * </ul>
-     */
-    private void validatePeerCidParams(boolean sawOdcid, byte[] tpOdcid, boolean sawIscid, byte[] tpIscid, boolean sawRscid, byte[] tpRscid) {
-        // initial_source_connection_id is mandatory for both peers.
-        if (!sawIscid) {
-            markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "missing initial_source_connection_id (RFC 9000 §7.3)");
-            return;
-        }
-        if (!bytesEqual(tpIscid, this.remoteCid)) {
-            markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "initial_source_connection_id mismatch (RFC 9000 §7.3)");
-            return;
-        }
+    private QuicInitConfigData readPeerConfig(SocketAddress remoteAddr) {
+        byte[] peerParams = this.tlsEngine == null ? null : this.tlsEngine.getPeerTransportParams();
+        return readPeerConfig(remoteAddr, peerParams, this.originalDcid, this.remoteCid);
+    }
 
-        if (this.clientMode) {
-            // Client expectations on server's transport parameters.
-            if (!sawOdcid) {
-                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "server missing original_destination_connection_id (RFC 9000 §7.3)");
-                return;
+    QuicInitConfigData readPeerConfig(SocketAddress remoteAddr, byte[] peerParams, byte[] expectedOriginalDcid, byte[] expectedScid) {
+        QuicInitConfigData data = this.peerParameters.read(remoteAddr, peerParams, this.clientMode, this.soConfig, expectedOriginalDcid, expectedScid, this.retryProcessed, this.retrySourceCid);
+        if (peerParams != null && this.peerParameters.getPeerTransportParamError() == 0) {
+            this.idleTimer.setPeerTimeout(data.getPeerMaxIdleTimeout());
+        } else if (this.peerParameters.getPeerTransportParamError() != 0 && this.printLog) {
+            logger.info("[QUIC-HS] transport parameter violation (0x" + Long.toHexString(getPeerTransportParamError()) + "): " + getPeerTransportParamErrorReason());
+        }
+        return data;
+    }
+
+    long peerAckDelayMicros(QuicAckFrame ack) {
+        return this.peerParameters.peerAckDelayMicros(ack, isEstablished());
+    }
+
+    long getPeerTransportParamError() {
+        return this.peerParameters.getPeerTransportParamError();
+    }
+
+    String getPeerTransportParamErrorReason() {
+        return this.peerParameters.getPeerTransportParamErrorReason();
+    }
+
+    int getPeerAckDelayExponent() {
+        return this.peerParameters.getPeerAckDelayExponent();
+    }
+
+    long getPeerMaxAckDelay() {
+        return this.peerParameters.getPeerMaxAckDelay();
+    }
+
+    long getPeerActiveConnectionIdLimit() {
+        return this.peerParameters.getPeerActiveConnectionIdLimit();
+    }
+
+    boolean isPeerDisableActiveMigration() {
+        return this.peerParameters.isPeerDisableActiveMigration();
+    }
+
+    byte[] getPeerStatelessResetToken() {
+        return this.peerParameters.getPeerStatelessResetToken();
+    }
+
+    private void installApplicationKeys() throws Exception {
+        byte[] client = this.tlsEngine.getClientAppTrafficSecret();
+        byte[] server = this.tlsEngine.getServerAppTrafficSecret();
+        this.applicationKeys = new QuicApplicationKeys(this.quicVersion, this.clientMode ? server : client, this.clientMode ? client : server, System::nanoTime, this.aeadUsage);
+        this.tlsEngine.discardApplicationKeys();
+    }
+
+    synchronized long encryptedHandshakePacketCount(int level) {
+        return this.encryptedHandshakePackets[level];
+    }
+
+    synchronized boolean retainsClientInitial() {
+        return this.pendingClientHello != null || this.initialToken != null;
+    }
+
+    synchronized long handshakePacingDelayNanos() {
+        return this.packetWriter.pacingDelayNanos();
+    }
+
+    void checkHandshakeEncryption(int level, boolean close) throws QuicException {
+        this.aeadUsage.check();
+        long maximum = this.handshakeEncryptionLimit - (close ? 0 : 1);
+        if (this.encryptedHandshakePackets[level] >= maximum) {
+            throw new QuicException(QuicErrorCode.AEAD_LIMIT_REACHED, "Handshake encryption limit reached");
+        }
+    }
+
+    synchronized void applicationPacketSent(long pn, byte[] ackFrame) {
+        if (this.applicationKeys != null) {
+            this.applicationKeys.sent(pn, ackFrame);
+        }
+    }
+
+    synchronized void applicationPacketAcknowledged(long pn) {
+        if (this.applicationKeys != null) {
+            this.applicationKeys.acknowledged(pn);
+        }
+    }
+
+    QuicApplicationKeys applicationKeys() {
+        return this.applicationKeys;
+    }
+
+    synchronized void exhaustIntegrityBudget() {
+        this.aeadUsage.exhaust();
+    }
+
+    synchronized long applicationKeyExpiryDelay() {
+        return this.applicationKeys == null ? Long.MAX_VALUE : this.applicationKeys.expiryDelayMillis();
+    }
+
+    synchronized byte[] takePendingHandshakeDone() {
+        byte[] frame = this.pendingHandshakeDone;
+        this.pendingHandshakeDone = null;
+        return frame;
+    }
+
+    synchronized void destroyApplicationKeys() {
+        this.pendingHandshakeDone = null;
+        this.earlyPackets.clear();
+        if (this.tlsEngine != null) {
+            this.tlsEngine.discardEarlyReadKeys();
+            this.tlsEngine.destroyResumptionSecret();
+        }
+        if (this.applicationKeys != null) {
+            this.applicationKeys.destroy();
+        }
+    }
+
+    synchronized byte[] issueNewSessionTicket(byte[] ticketState) throws Exception {
+        return this.tlsEngine == null ? null : this.tlsEngine.issueNewSessionTicket(ticketState);
+    }
+
+    synchronized void acceptNewSessionTicket(byte[] body) throws Exception {
+        if (this.tlsEngine != null && this.remoteAddress instanceof InetSocketAddress peer) {
+            this.tlsEngine.acceptNewSessionTicket(body, peer.getPort());
+        }
+    }
+
+    /** Detects peer termination before delivering CRYPTO bytes from an Initial/Handshake packet. */
+    synchronized void checkPeerClose(byte[] payload) throws QuicException {
+        checkHandshakeFrames(payload, -1, 0);
+    }
+
+    private boolean checkHandshakeFrames(byte[] payload, int level, long receivedAt) throws QuicException {
+        return QuicHandshakeFrames.read(payload, isSslEnabled(), frame -> {
+            if (level >= 0) {
+                receiveHandshakeAck(level, receivedAt, frame);
             }
-            if (!bytesEqual(tpOdcid, this.originalDcid)) {
-                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "original_destination_connection_id mismatch (RFC 9000 §7.3)");
-                return;
-            }
-            if (this.retryProcessed) {
-                if (!sawRscid) {
-                    markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "server missing retry_source_connection_id after Retry (RFC 9000 §7.3)");
-                    return;
-                }
-                if (!bytesEqual(tpRscid, this.retrySourceCid)) {
-                    markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "retry_source_connection_id mismatch (RFC 9000 §7.3)");
-                }
-            } else if (sawRscid) {
-                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "retry_source_connection_id sent without Retry (RFC 9000 §7.3)");
-            }
-        } else {
-            // Server expectations on client's transport parameters: must NOT send ODCID / RSCID.
-            if (sawOdcid) {
-                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "client sent original_destination_connection_id (RFC 9000 §18.2)");
-                return;
-            }
-            if (sawRscid) {
-                markTpError(QuicErrorCode.TRANSPORT_PARAMETER_ERROR, "client sent retry_source_connection_id (RFC 9000 §18.2)");
-            }
+        }, this::peerClosedHandshake);
+    }
+
+    private void receiveHandshakeAck(int level, long receivedAt, QuicAckFrame frame) throws QuicException {
+        long delayUs = level == LEVEL_INITIAL ? 0 : peerAckDelayMicros(frame);
+        QuicSentPacketTracker.AckResult ack = this.sentPacketTracker.onAckReceivedAt(level, frame.getRanges(), frame, true, delayUs, TimeUnit.NANOSECONDS.toMillis(receivedAt));
+        this.handshakeAcks[level].confirmAcks(frame.getRanges());
+        if (!ack.ackedPayloads.isEmpty()) {
+            this.handshakeFlight.acknowledge(level, ack.ackedPayloads);
+        }
+        for (byte[] lost : ack.lostPayloads) {
+            enqueueHandshake(level, lost);
         }
     }
 
-    /** Sets {@link #peerTransportParamError} only when no prior error has been recorded. */
-    private void markTpError(long code, String reason) {
-        if (this.peerTransportParamError == 0) {
-            this.peerTransportParamError = code;
-            this.peerTransportParamErrorReason = reason;
-            if (this.printLog) {
-                logger.info("[QUIC-HS] transport parameter violation (0x" + Long.toHexString(code) + "): " + reason);
-            }
+    private void peerClosedHandshake() {
+        if (!this.clientMode && isSslEnabled()) {
+            this.terminalRoute = new TerminalRoute(this.quicVersion.getVersion(), this.remoteAddress, null, this.sentPacketTracker.getHandshakeProbeTimeout());
         }
-    }
-
-    /** Copies {@code length} bytes from {@code src[offset..offset+length)}; returns an empty array when {@code length == 0}. */
-    private static byte[] slice(byte[] src, int offset, int length) {
-        byte[] out = new byte[length];
-        if (length > 0) {
-            System.arraycopy(src, offset, out, 0, length);
-        }
-        return out;
-    }
-
-    /** Byte-array equality tolerating null as "absent" (two nulls are equal). */
-    private static boolean bytesEqual(byte[] a, byte[] b) {
-        return Arrays.equals(a == null ? new byte[0] : a, b == null ? new byte[0] : b);
-    }
-
-    /**
-     * Returns the QUIC error code recorded during peer transport-parameter validation, or
-     * {@code 0} when no violation was detected. Callers should invoke this after
-     * {@link #buildInitConfigData} and close the connection with the returned code when non-zero.
-     */
-    public long getPeerTransportParamError() {
-        return this.peerTransportParamError;
-    }
-
-    /** Returns a human-readable reason for the transport-parameter violation; never null when the error is non-zero. */
-    public String getPeerTransportParamErrorReason() {
-        return this.peerTransportParamErrorReason;
-    }
-
-    /** Returns the peer-advertised {@code ack_delay_exponent} (RFC 9000 §18.2), 3 when omitted. */
-    public int getPeerAckDelayExponent() {
-        return this.peerAckDelayExponent;
-    }
-
-    /** Returns the peer-advertised {@code max_ack_delay} in milliseconds (RFC 9000 §18.2), 25 when omitted. */
-    public long getPeerMaxAckDelay() {
-        return this.peerMaxAckDelay;
-    }
-
-    /** Returns the peer-advertised {@code active_connection_id_limit} (RFC 9000 §18.2), 2 when omitted. */
-    public long getPeerActiveConnectionIdLimit() {
-        return this.peerActiveConnectionIdLimit;
-    }
-
-    /** Returns {@code true} when the peer sent {@code disable_active_migration} (RFC 9000 §18.2). */
-    public boolean isPeerDisableActiveMigration() {
-        return this.peerDisableActiveMigration;
-    }
-
-    /** Returns the peer-advertised {@code stateless_reset_token} (server only), or null when absent. */
-    public byte[] getPeerStatelessResetToken() {
-        return this.peerStatelessResetToken;
-    }
-
-    /**
-     * Buffers one raw 0-RTT packet received before the handshake completes, keeping at most 64
-     * packets until delivery after the handshake finishes.
-     */
-    public void buffer0RttData(byte[] rawData) {
-        synchronized (this.bufferedRtt0Data) {
-            if (this.bufferedRtt0Data.size() < 64) { // Limit the number of buffered packets to avoid extra memory pressure.
-                this.bufferedRtt0Data.add(rawData);
-            } else {
-                if (this.printLog) {
-                    logger.info("[QUIC-HS] 0-RTT buffer full, discarding packet");
-                }
-            }
-        }
-    }
-
-    /**
-     * Drains the currently buffered 0-RTT data and returns the packet list; the buffer is cleared
-     * after the call.
-     */
-    public List<byte[]> drain0RttData() {
-        synchronized (this.bufferedRtt0Data) {
-            if (this.bufferedRtt0Data.isEmpty()) {
-                return new ArrayList<byte[]>();
-            }
-            List<byte[]> result = new ArrayList<byte[]>(this.bufferedRtt0Data);
-            this.bufferedRtt0Data.clear();
-            return result;
-        }
-    }
-
-    /**
-     * Returns whether there are still buffered 0-RTT packets.
-     */
-    public boolean has0RttData() {
-        return !this.bufferedRtt0Data.isEmpty();
-    }
-
-    // Key Update (RFC 9001 §6, RFC 8446 §7.2).
-
-    /**
-     * Returns the number of currently buffered 0-RTT packets without clearing the buffer.
-     */
-    public int getBuffered0RttCount() {
-        synchronized (this.bufferedRtt0Data) {
-            return this.bufferedRtt0Data.size();
-        }
-    }
-
-    /**
-     * Performs anti-replay checking for a 0-RTT packet number, see RFC 9001 §8.4.
-     */
-    public boolean checkAndMarkRtt0Pn(long pn) {
-        synchronized (this.seenRtt0PacketNumbers) {
-            return this.seenRtt0PacketNumbers.add(pn);
-        }
-    }
-
-    /**
-     * Advances the <em>read</em> application-phase traffic secret by one generation per
-     * RFC 9001 §6.1, then re-derives the matching packet-protection key and IV.
-     * <p>
-     * Derivation chain (RFC 8446 §7.5 / RFC 9001 §6.1):
-     * <pre>
-     *   secret_{N+1} = HKDF-Expand-Label(secret_N, "quic ku", "", Hash.length)
-     *   key_{N+1}    = HKDF-Expand-Label(secret_{N+1}, "quic key", "", key_len)
-     *   iv_{N+1}     = HKDF-Expand-Label(secret_{N+1}, "quic iv",  "", iv_len)
-     * </pre>
-     * The header-protection key is intentionally preserved across generations, per RFC 9001 §6.6.
-     * <p>
-     * Note: this method only rolls local key material; packet-level receive-path trial decryption
-     * with the next-generation keys and the three-generation retention window remain part of the
-     * P1.6 work outlined in the RFC gap audit and are not executed here.
-     */
-    public void rotateReadKeys() throws Exception {
-        byte[] currentSecret = this.clientMode ? this.serverAppSecret : this.clientAppSecret;
-        byte[][] currentRecvKeys = getRecvKeys(QuicAsyncHandshakeState.ESTABLISHED);
-        if (currentSecret == null || currentRecvKeys == null || currentRecvKeys.length < 3) {
-            throw new IllegalStateException("No application read secret/keys available for rotation");
-        }
-        int keyLen = currentRecvKeys[0].length;
-        int ivLen = currentRecvKeys[1].length;
-        int hashLen = currentSecret.length;
-        // Advance the traffic secret by one generation with the "quic ku" label.
-        byte[] nextSecret = QuicCrypto.hkdfExpandLabel(currentSecret, "quic ku", new byte[0], hashLen, "tls13 ");
-        // Re-derive the packet key and IV from the new secret; HP key is preserved.
-        byte[] nextKey = QuicCrypto.hkdfExpandLabel(nextSecret, "quic key", new byte[0], keyLen, "tls13 ");
-        byte[] nextIv = QuicCrypto.hkdfExpandLabel(nextSecret, "quic iv", new byte[0], ivLen, "tls13 ");
-        byte[] hp = currentRecvKeys[2];
-        byte[][] newRecvKeys = new byte[][] { nextKey, nextIv, hp };
-        if (this.clientMode) {
-            this.serverAppSecret = nextSecret;
-            this.serverAppKeys = newRecvKeys;
-        } else {
-            this.clientAppSecret = nextSecret;
-            this.clientAppKeys = newRecvKeys;
-        }
-        if (this.printLog) {
-            logger.info("[QUIC-HS] read keys rotated (generation " + (this.keyUpdateGeneration + 1) + ")");
-        }
-    }
-
-    /**
-     * Advances the <em>write</em> application-phase traffic secret by one generation per
-     * RFC 9001 §6.1, re-derives the matching packet-protection key and IV, flips the local
-     * {@linkplain #getCurrentKeyPhase() Key Phase} bit, and bumps
-     * {@link #getKeyUpdateGeneration()}.
-     * <p>
-     * See {@link #rotateReadKeys()} for the HKDF chain; the header-protection key is preserved
-     * per RFC 9001 §6.6. Packet-level outbound Key Phase bit usage remains the responsibility of
-     * the send path, which should consult {@link #getCurrentKeyPhase()} on every short-header
-     * 1-RTT packet.
-     */
-    public void rotateWriteKeys() throws Exception {
-        byte[] currentSecret = this.clientMode ? this.clientAppSecret : this.serverAppSecret;
-        byte[][] currentSendKeys = getSendKeys(QuicAsyncHandshakeState.ESTABLISHED);
-        if (currentSecret == null || currentSendKeys == null || currentSendKeys.length < 3) {
-            throw new IllegalStateException("No application write secret/keys available for rotation");
-        }
-        int keyLen = currentSendKeys[0].length;
-        int ivLen = currentSendKeys[1].length;
-        int hashLen = currentSecret.length;
-        byte[] nextSecret = QuicCrypto.hkdfExpandLabel(currentSecret, "quic ku", new byte[0], hashLen, "tls13 ");
-        byte[] nextKey = QuicCrypto.hkdfExpandLabel(nextSecret, "quic key", new byte[0], keyLen, "tls13 ");
-        byte[] nextIv = QuicCrypto.hkdfExpandLabel(nextSecret, "quic iv", new byte[0], ivLen, "tls13 ");
-        byte[] hp = currentSendKeys[2];
-        byte[][] newSendKeys = new byte[][] { nextKey, nextIv, hp };
-        if (this.clientMode) {
-            this.clientAppSecret = nextSecret;
-            this.clientAppKeys = newSendKeys;
-        } else {
-            this.serverAppSecret = nextSecret;
-            this.serverAppKeys = newSendKeys;
-        }
-        this.keyUpdateGeneration++;
-        this.currentKeyPhase ^= 1;
-        if (this.printLog) {
-            logger.info("[QUIC-HS] write keys rotated (generation " + this.keyUpdateGeneration + ", key phase=" + this.currentKeyPhase + ")");
-        }
-    }
-
-    /**
-     * Returns the current outbound Key Phase bit (0 or 1) per RFC 9001 §6. The short-header
-     * send path must encode this value into bit 0x04 of the first byte on every 1-RTT packet.
-     */
-    public int getCurrentKeyPhase() {
-        return this.currentKeyPhase;
-    }
-
-    /**
-     * Returns the current key update generation number.
-     */
-    public int getKeyUpdateGeneration() {
-        return this.keyUpdateGeneration;
-    }
-
-    /**
-     * Scans frame types in a Handshake payload for diagnostics; returns the corresponding error
-     * code if CONNECTION_CLOSE is found, otherwise returns -1.
-     */
-    private long logHandshakeFrameTypes(byte[] payload) {
-        StringBuilder sb = new StringBuilder("Handshake packet has no CRYPTO frame. Frame types:");
-        boolean hasConnectionClose = false;
-        long closeErrorCode = -1;
-        String closeReason = "";
-        int pos = 0;
-        while (pos < payload.length) {
-            try {
-                long[] typeResult = QuicVarInt.decode(payload, pos);
-                int ft = (int) typeResult[0];
-                pos += (int) typeResult[1];
-                sb.append(" 0x").append(Integer.toHexString(ft));
-                if (ft == QuicFrameType.PADDING || ft == QuicFrameType.PING) {
-                    continue;
-                } else if (ft == QuicFrameType.ACK || ft == QuicFrameType.ACK_ECN) {
-                    long[] tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // Largest Acked
-                    tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // ACK Delay
-                    tmp = QuicVarInt.decode(payload, pos);
-                    long rangeCount = tmp[0];
-                    pos += (int) tmp[1];
-                    tmp = QuicVarInt.decode(payload, pos);
-                    pos += (int) tmp[1]; // First ACK Range
-                    for (long i = 0; i < rangeCount; i++) {
-                        tmp = QuicVarInt.decode(payload, pos);
-                        pos += (int) tmp[1];
-                        tmp = QuicVarInt.decode(payload, pos);
-                        pos += (int) tmp[1];
-                    }
-                    if (ft == QuicFrameType.ACK_ECN) {
-                        for (int i = 0; i < 3; i++) {
-                            tmp = QuicVarInt.decode(payload, pos);
-                            pos += (int) tmp[1];
-                        }
-                    }
-                } else if (ft == QuicFrameType.CONNECTION_CLOSE || ft == QuicFrameType.CONNECTION_CLOSE_APP) {
-                    hasConnectionClose = true;
-                    long[] tmp = QuicVarInt.decode(payload, pos);
-                    closeErrorCode = tmp[0];
-                    pos += (int) tmp[1];
-                    long triggerFrameType = -1;
-                    if (ft == QuicFrameType.CONNECTION_CLOSE) {
-                        tmp = QuicVarInt.decode(payload, pos);
-                        triggerFrameType = tmp[0];
-                        pos += (int) tmp[1]; // triggering frame type
-                    }
-                    tmp = QuicVarInt.decode(payload, pos);
-                    int reasonLen = (int) tmp[0];
-                    pos += (int) tmp[1];
-                    if (reasonLen > 0 && pos + reasonLen <= payload.length) {
-                        closeReason = new String(payload, pos, reasonLen, java.nio.charset.StandardCharsets.UTF_8);
-                        pos += reasonLen;
-                    }
-                    sb.append("(errorCode=0x").append(Long.toHexString(closeErrorCode));
-                    if (triggerFrameType >= 0) {
-                        sb.append(" triggerFrame=0x").append(Long.toHexString(triggerFrameType));
-                    }
-                    if (!closeReason.isEmpty()) {
-                        sb.append(" reason='").append(closeReason).append("'");
-                    }
-                    sb.append(")");
-                } else {
-                    break; // unknown frame type — cannot determine length, stop
-                }
-            } catch (Exception e) {
-                sb.append(" [parse-error:" + e.getMessage() + "]");
-                break;
-            }
-        }
-        if (hasConnectionClose) {
-            // QUIC CRYPTO_ERROR codes are 0x100-0x1ff; lower codes are QUIC transport errors.
-            if (closeErrorCode >= 0x100L && closeErrorCode <= 0x1ffL) {
-                long tlsAlertCode = closeErrorCode - 0x100L;
-                String alertName = tlsAlertName(tlsAlertCode);
-                logger.warn(sb + " | TLS CRYPTO_ERROR alert=" + tlsAlertCode + " (" + alertName + ")");
-            } else {
-                String errName = quicTransportErrorName(closeErrorCode);
-                logger.warn(sb + " | QUIC transport error 0x" + Long.toHexString(closeErrorCode) + " (" + errName + ")");
-            }
-            return closeErrorCode;
-        } else {
-            // ACK-only Handshake packets are perfectly normal (RFC 9000); log at DEBUG only.
-            logger.debug(sb.toString());
-            return -1;
-        }
-    }
-
-    /** Handshake state machine. */
-    private enum QuicAsyncHandshakeState {
-        INITIAL,
-        HANDSHAKE,
-        ESTABLISHED,
-        CLOSED
+        this.state = QuicHandshakeState.CLOSED;
+        stopRecovery();
     }
 }

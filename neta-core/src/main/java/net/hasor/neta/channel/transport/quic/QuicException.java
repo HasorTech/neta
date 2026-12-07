@@ -7,6 +7,8 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import net.hasor.neta.channel.SoException;
+import net.hasor.neta.channel.transport.quic.frame.QuicFrameException;
+
 /**
  * Base class for QUIC protocol exceptions, carrying a QUIC error code.
  * <p>Corresponds to RFC 9000 Section 20 and serves as a unified exception entry point for connection-level or stream-level protocol errors.
@@ -14,6 +16,7 @@ import net.hasor.neta.channel.SoException;
  */
 public class QuicException extends SoException {
     private final long errorCode;
+    private final long frameType;
 
     /**
      * Creates an exception from an error code and message.
@@ -23,6 +26,7 @@ public class QuicException extends SoException {
     public QuicException(long errorCode, String message) {
         super(message);
         this.errorCode = errorCode;
+        this.frameType = 0;
     }
 
     /**
@@ -32,8 +36,20 @@ public class QuicException extends SoException {
      * @param cause root cause exception
      */
     public QuicException(long errorCode, String message, Throwable cause) {
+        this(0, errorCode, message, cause);
+    }
+
+    QuicException(long frameType, long errorCode, String message, Throwable cause) {
         super(message, cause);
+        this.frameType = frameType;
         this.errorCode = errorCode;
+    }
+
+    static long triggeringFrame(Throwable error) {
+        if (error instanceof QuicFrameException frameError) {
+            return frameError.getTriggeringFrame();
+        }
+        return error instanceof QuicException failure ? failure.frameType : 0;
     }
 
     /**

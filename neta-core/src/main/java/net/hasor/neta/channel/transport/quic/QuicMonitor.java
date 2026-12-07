@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import net.hasor.neta.channel.NetMonitor;
+
 /**
  * QUIC-specific extension view of {@link NetMonitor}, exposing runtime state and debugging metrics.
  * @author 赵永春 (zyc@hasor.net)
@@ -57,19 +58,18 @@ public class QuicMonitor extends NetMonitor {
     // ── 0-RTT buffering ───────────────────────────────────────────────
 
     /**
-     * Returns whether any 0-RTT packets are currently waiting to be processed after handshake completion.
+     * Returns whether authenticated early packets are waiting for delivery.
      */
     public boolean has0RttData() {
-        QuicAsyncChannelHandshake hs = this.connCh.getHandshake();
-        return hs != null && hs.has0RttData();
+        return getBuffered0RttPacketCount() != 0;
     }
 
     /**
-     * Returns the number of 0-RTT packets currently buffered.
+     * Returns the number of authenticated early packets queued during the handshake.
      */
     public int getBuffered0RttPacketCount() {
-        QuicAsyncChannelHandshake hs = this.connCh.getHandshake();
-        return hs != null ? hs.getBuffered0RttCount() : 0;
+        QuicAsyncChannelHandshake handshake = this.connCh.getHandshake();
+        return handshake == null ? 0 : handshake.bufferedEarlyPacketCount();
     }
 
     // ── Packet number statistics ──────────────────────────────────────
@@ -126,7 +126,7 @@ public class QuicMonitor extends NetMonitor {
      * <p>This value reflects the latest MAX_DATA update from the peer.
      */
     public long getNegotiationMaxData() {
-        return this.connCh.getConnectionMaxData();
+        return this.connCh.negotiatedPeerDataLimit();
     }
 
     /**
@@ -224,7 +224,7 @@ public class QuicMonitor extends NetMonitor {
 
     /**
      * Returns the current congestion window size.
-     * <p>The value is in bytes and starts at 14720.
+     * <p>The initial window is ten 1200-byte UDP payloads.
      */
     public long getCongestionWindow() {
         return this.connCh.getCongestionControl().getCwnd();
