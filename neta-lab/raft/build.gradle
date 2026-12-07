@@ -1,0 +1,8 @@
+plugins { id 'java-library'; id 'maven-publish' }
+
+ext.pomName = 'Neta Raft'
+description = 'Fixed-membership Raft replication over Neta TCP.'
+
+dependencies {
+    api project(':neta-core')
+}
