@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -20,6 +21,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.data.ProtoSndQueueView;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -199,7 +201,7 @@ public class CorsHttp2LifecycleInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             int port = ((InetSocketAddress) listener.getLocalAddr()).getPort();
             SslContextFactory.Client ssl = null;
             if (tls != null) {
@@ -328,14 +330,7 @@ public class CorsHttp2LifecycleInteropTest {
         return opened.get(5, TimeUnit.SECONDS);
     }
 
-    private static final class ObservedQueue implements ProtoSndQueue<Object> {
-        private final ProtoSndQueue<Object> delegate;
-        private final BiConsumer<Object, Boolean> observer;
-
-        private ObservedQueue(ProtoSndQueue<Object> delegate, BiConsumer<Object, Boolean> observer) {
-            this.delegate = delegate;
-            this.observer = observer;
-        }
+    private record ObservedQueue(ProtoSndQueue<Object> delegate, BiConsumer<Object, Boolean> observer) implements ProtoSndQueue<Object> {
 
         @Override
         public boolean offerMessage(Object message) {
@@ -384,26 +379,9 @@ public class CorsHttp2LifecycleInteropTest {
             return this.delegate.hasSub(key);
         }
 
-        public ProtoSndQueue<Object> getDelegate() {
-            return this.delegate;
-        }
-
-        public BiConsumer<Object, Boolean> getObserver() {
-            return this.observer;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ObservedQueue other
-                && java.util.Objects.equals(this.delegate, other.delegate)
-                && java.util.Objects.equals(this.observer, other.observer);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.delegate);
-            hash = 31 * hash + java.util.Objects.hashCode(this.observer);
-            return hash;
+            return obj instanceof ObservedQueue other && Objects.equals(this.delegate, other.delegate) && Objects.equals(this.observer, other.observer);
         }
 
         @Override

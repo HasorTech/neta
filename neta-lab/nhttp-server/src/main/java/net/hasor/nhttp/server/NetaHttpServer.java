@@ -360,13 +360,17 @@ public class NetaHttpServer {
         return startHttp3(new InetSocketAddress(port));
     }
 
-    /** Starts an HTTP/3 over QUIC (UDP) listener on the given address. */
+    /** Starts an HTTP/3 listener with the server certificate and h3 ALPN configured through {@link #ssl}. */
     public NetaHttpServer startHttp3(InetSocketAddress address) throws Exception {
+        if (this.sslConfig == null || !Arrays.equals(new String[] { "h3" }, this.sslConfig.getAppProtocol())) {
+            throw new IllegalStateException("HTTP/3 requires SSL configuration with h3 as the only ALPN protocol. Call ssl() first.");
+        }
+
         ensureNotRunning();
         initComponents();
 
-        this.http3Port = address.getPort();
         this.bindConnector(new Http3Connector(), address);
+        this.http3Port = this.getLocalAddress().getPort();
 
         logger.info("Neta HTTP/3 (QUIC) server started on UDP " + this.getLocalAddress());
         this.eventBus.fireServerStarted(this);

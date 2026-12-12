@@ -7,18 +7,19 @@
  */
 package net.hasor.nhttp.server.connector;
 import java.net.InetSocketAddress;
+import java.util.Objects;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
-import net.hasor.neta.channel.transport.udp.UdpSoConfig;
+import net.hasor.neta.channel.transport.quic.QuicProvider;
+import net.hasor.neta.channel.transport.quic.QuicSoConfig;
+import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
 import net.hasor.nhttp.server.ServerConfig;
 
 /**
  * HTTP/3 over QUIC (UDP) connector.
  *
- * <p>Binds to a UDP port and sets up the
- * {@code Http3FrameDuplexe → Http3ObjectDuplexe → HttpRequestHandler} pipeline.</p>
+ * <p>Installs HTTP/3 on the QUIC connection and a request handler on each request stream.</p>
  *
  * @author 赵永春 (zyc@hasor.net)
  */
@@ -34,10 +35,11 @@ public class Http3Connector implements Connector {
     @Override
     public void start(NetManager netManager, InetSocketAddress address, ServerConfig config, RequestDispatchCallback callback) throws Exception {
         ProtoInitializer pipeline = PipelineFactory.createHttp3Pipeline(config, callback);
-        UdpSoConfig udpConfig = SoConfig.UDP();
-        udpConfig.setRcvPacketSize(65535); // max UDP packet size for QUIC
+        QuicSoConfig quicConfig = QuicProvider.newConfig();
+        quicConfig.setSslConfig(Objects.requireNonNull(config.getSslConfig(), "SSL configuration is required for HTTP/3"));
+        quicConfig.setTicketPolicy(QuicTicketPolicy.REJECT);
 
-        this.listen = netManager.bind(address, pipeline, udpConfig);
+        this.listen = netManager.bind(address, pipeline, quicConfig);
         this.localAddress = (InetSocketAddress) this.listen.getLocalAddr();
     }
 

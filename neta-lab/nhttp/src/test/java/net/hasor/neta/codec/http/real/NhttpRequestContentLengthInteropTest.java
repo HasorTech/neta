@@ -9,17 +9,14 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.http.client.HttpClientConfig;
@@ -60,7 +57,7 @@ class NhttpRequestContentLengthInteropTest {
             try {
                 for (Probe probe : PROBES) {
                     var received = executor.submit(() -> acceptHttp1(listener, "HTTP/1.0", false));
-                    NetChannel channel = manager.connectSync(new InetSocketAddress("127.0.0.1", listener.getLocalPort()), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), SoConfig.TCP());
+                    NetChannel channel = manager.connectSync(new InetSocketAddress("127.0.0.1", listener.getLocalPort()), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), TcpProvider.newConfig());
                     HttpObject[] objects = new HttpObjectWriter().write(probe.request(listener.getLocalPort()), HttpVersion.HTTP_1_0);
                     channel.sendData(objects).get(TIMEOUT, TimeUnit.MILLISECONDS);
                     verify(HttpVersion.HTTP_1_0, probe, received.get(TIMEOUT, TimeUnit.MILLISECONDS));
@@ -91,7 +88,7 @@ class NhttpRequestContentLengthInteropTest {
             try {
                 var received = executor.submit(() -> acceptHttp1(listener, "HTTP/1.0", false));
                 int port = listener.getLocalPort();
-                NetChannel channel = manager.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), SoConfig.TCP());
+                NetChannel channel = manager.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), TcpProvider.newConfig());
                 HttpObject[] objects = new HttpObjectWriter().write(orderedRequest(port, explicitHost), HttpVersion.HTTP_1_0);
                 channel.sendData(objects).get(TIMEOUT, TimeUnit.MILLISECONDS);
                 assertHostAndFieldOrder(port, received.get(TIMEOUT, TimeUnit.MILLISECONDS));
@@ -327,22 +324,7 @@ class NhttpRequestContentLengthInteropTest {
         return value.getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static final class Probe {
-        private final String name;
-        private final String method;
-        private final boolean shouldOmitLength;
-        private final boolean unknownStream;
-        private final String body;
-        private final Consumer<Request.Builder> configure;
-
-        private Probe(String name, String method, boolean shouldOmitLength, boolean unknownStream, String body, Consumer<Request.Builder> configure) {
-            this.name = name;
-            this.method = method;
-            this.shouldOmitLength = shouldOmitLength;
-            this.unknownStream = unknownStream;
-            this.body = body;
-            this.configure = configure;
-        }
+    private record Probe(String name, String method, boolean shouldOmitLength, boolean unknownStream, String body, Consumer<Request.Builder> configure) {
 
         private Request request(int port) {
             Request.Builder builder = new Request.Builder().url("http://127.0.0.1:" + port + "/" + this.name);
@@ -350,49 +332,19 @@ class NhttpRequestContentLengthInteropTest {
             return builder.build();
         }
 
-        public String getName() {
-            return this.name;
-        }
-
-        public String getMethod() {
-            return this.method;
-        }
-
-        public boolean isShouldOmitLength() {
-            return this.shouldOmitLength;
-        }
-
-        public boolean isUnknownStream() {
-            return this.unknownStream;
-        }
-
-        public String getBody() {
-            return this.body;
-        }
-
-        public Consumer<Request.Builder> getConfigure() {
-            return this.configure;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof Probe other
-                && java.util.Objects.equals(this.name, other.name)
-                && java.util.Objects.equals(this.method, other.method)
-                && this.shouldOmitLength == other.shouldOmitLength
-                && this.unknownStream == other.unknownStream
-                && java.util.Objects.equals(this.body, other.body)
-                && java.util.Objects.equals(this.configure, other.configure);
+            return obj instanceof Probe other && Objects.equals(this.name, other.name) && Objects.equals(this.method, other.method) && this.shouldOmitLength == other.shouldOmitLength && this.unknownStream == other.unknownStream && Objects.equals(this.body, other.body) && Objects.equals(this.configure, other.configure);
         }
 
         @Override
         public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.name);
-            hash = 31 * hash + java.util.Objects.hashCode(this.method);
+            int hash = Objects.hashCode(this.name);
+            hash = 31 * hash + Objects.hashCode(this.method);
             hash = 31 * hash + Boolean.hashCode(this.shouldOmitLength);
             hash = 31 * hash + Boolean.hashCode(this.unknownStream);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
-            hash = 31 * hash + java.util.Objects.hashCode(this.configure);
+            hash = 31 * hash + Objects.hashCode(this.body);
+            hash = 31 * hash + Objects.hashCode(this.configure);
             return hash;
         }
 
@@ -402,51 +354,11 @@ class NhttpRequestContentLengthInteropTest {
         }
     }
 
-    private static final class Wire {
-        private final String method;
-        private final String target;
-        private final Map<String, String> fields;
-        private final byte[] body;
-
-        private Wire(String method, String target, Map<String, String> fields, byte[] body) {
-            this.method = method;
-            this.target = target;
-            this.fields = fields;
-            this.body = body;
-        }
-
-        public String getMethod() {
-            return this.method;
-        }
-
-        public String getTarget() {
-            return this.target;
-        }
-
-        public Map<String, String> getFields() {
-            return this.fields;
-        }
-
-        public byte[] getBody() {
-            return this.body;
-        }
+    private record Wire(String method, String target, Map<String, String> fields, byte[] body) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof Wire other
-                && java.util.Objects.equals(this.method, other.method)
-                && java.util.Objects.equals(this.target, other.target)
-                && java.util.Objects.equals(this.fields, other.fields)
-                && java.util.Objects.equals(this.body, other.body);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.method);
-            hash = 31 * hash + java.util.Objects.hashCode(this.target);
-            hash = 31 * hash + java.util.Objects.hashCode(this.fields);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
-            return hash;
+            return obj instanceof Wire other && Objects.equals(this.method, other.method) && Objects.equals(this.target, other.target) && Objects.equals(this.fields, other.fields) && Objects.equals(this.body, other.body);
         }
 
         @Override

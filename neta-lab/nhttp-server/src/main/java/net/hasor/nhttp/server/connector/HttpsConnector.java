@@ -13,7 +13,7 @@ import java.util.Objects;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -54,7 +54,7 @@ public class HttpsConnector implements Connector {
     public HttpsConnector(WebSocketHandshakeAuthorizer wsAuthorizer, TcpSoConfig tcpConfig) {
         this.wsAuthorizer = wsAuthorizer;
         if (tcpConfig == null) {
-            tcpConfig = SoConfig.TCP();
+            tcpConfig = TcpProvider.newConfig();
             // Ciphertext can occupy a slot in the TCP entrance, TLS detector, and TLS decoder.
             tcpConfig.setSwapRcvBuf(32 * 1024);
         }

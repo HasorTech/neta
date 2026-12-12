@@ -10,7 +10,7 @@ import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
 import net.hasor.nhttp.server.ServerConfig;
@@ -49,7 +49,7 @@ public class HttpConnector implements Connector {
     /** Creates a connector using the supplied TCP transport configuration or the defaults. */
     public HttpConnector(WebSocketHandshakeAuthorizer wsAuthorizer, TcpSoConfig tcpConfig) {
         this.wsAuthorizer = wsAuthorizer;
-        this.tcpConfig = tcpConfig != null ? tcpConfig : SoConfig.TCP();
+        this.tcpConfig = tcpConfig != null ? tcpConfig : TcpProvider.newConfig();
     }
 
     @Override

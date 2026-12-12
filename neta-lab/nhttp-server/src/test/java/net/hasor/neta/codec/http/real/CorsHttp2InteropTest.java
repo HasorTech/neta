@@ -17,6 +17,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -140,7 +141,7 @@ public class CorsHttp2InteropTest extends AbstractHttpTest {
                         });
                     });
                 }).build().config(stack);
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             int port = ((InetSocketAddress) listener.getLocalAddr()).getPort();
             String url = (tls == null ? "http" : "https") + "://localhost:" + port + "/cors";
 

@@ -24,7 +24,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpRequestEncoder;
@@ -181,7 +181,7 @@ class NhttpRequestExpectationInteropTest {
     }
 
     private static NetChannel connectHttp10(NetManager manager, int port) throws Exception {
-        return manager.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), SoConfig.TCP());
+        return manager.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> ctx.addLastEncoder("http", new HttpRequestEncoder()), TcpProvider.newConfig());
     }
 
     private static void sendHttp10(NetChannel channel, Request request) throws Exception {

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -21,7 +22,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpRequestEncoder;
 import net.hasor.neta.codec.http.HttpVersion;
 import net.hasor.neta.http.client.HttpClientConfig;
@@ -60,7 +61,7 @@ public class NhttpConditionalDatesInteropTest {
             assertAll(DATES.stream().flatMap(date -> List.of(MODIFIED, UNMODIFIED).stream().map(field -> () -> {
                 Request request = request(peer.getLocalPort(), field, date);
                 var received = executor.submit(() -> readHttp10(peer));
-                var channel = manager.connectSync(address, context -> context.addLastEncoder("http-request", new HttpRequestEncoder()), SoConfig.TCP());
+                var channel = manager.connectSync(address, context -> context.addLastEncoder("http-request", new HttpRequestEncoder()), TcpProvider.newConfig());
                 channel.sendData(writer.write(request, HttpVersion.HTTP_1_0)).get(TIMEOUT, TimeUnit.MILLISECONDS);
                 verify(request, field, date, received.get(TIMEOUT, TimeUnit.MILLISECONDS), "HTTP/1.0 writer");
             })));
@@ -163,35 +164,11 @@ public class NhttpConditionalDatesInteropTest {
         int execute(Request request) throws Exception;
     }
 
-    private static final class DateValue {
-        private final String supplied;
-        private final String canonical;
-
-        private DateValue(String supplied, String canonical) {
-            this.supplied = supplied;
-            this.canonical = canonical;
-        }
-
-        public String getSupplied() {
-            return this.supplied;
-        }
-
-        public String getCanonical() {
-            return this.canonical;
-        }
+    private record DateValue(String supplied, String canonical) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof DateValue other
-                && java.util.Objects.equals(this.supplied, other.supplied)
-                && java.util.Objects.equals(this.canonical, other.canonical);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.supplied);
-            hash = 31 * hash + java.util.Objects.hashCode(this.canonical);
-            return hash;
+            return obj instanceof DateValue other && Objects.equals(this.supplied, other.supplied) && Objects.equals(this.canonical, other.canonical);
         }
 
         @Override
@@ -200,59 +177,11 @@ public class NhttpConditionalDatesInteropTest {
         }
     }
 
-    private static final class WireRequest {
-        private final String method;
-        private final String modified;
-        private final String unmodified;
-        private final String entityTag;
-        private final String body;
-
-        private WireRequest(String method, String modified, String unmodified, String entityTag, String body) {
-            this.method = method;
-            this.modified = modified;
-            this.unmodified = unmodified;
-            this.entityTag = entityTag;
-            this.body = body;
-        }
-
-        public String getMethod() {
-            return this.method;
-        }
-
-        public String getModified() {
-            return this.modified;
-        }
-
-        public String getUnmodified() {
-            return this.unmodified;
-        }
-
-        public String getEntityTag() {
-            return this.entityTag;
-        }
-
-        public String getBody() {
-            return this.body;
-        }
+    private record WireRequest(String method, String modified, String unmodified, String entityTag, String body) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof WireRequest other
-                && java.util.Objects.equals(this.method, other.method)
-                && java.util.Objects.equals(this.modified, other.modified)
-                && java.util.Objects.equals(this.unmodified, other.unmodified)
-                && java.util.Objects.equals(this.entityTag, other.entityTag)
-                && java.util.Objects.equals(this.body, other.body);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.method);
-            hash = 31 * hash + java.util.Objects.hashCode(this.modified);
-            hash = 31 * hash + java.util.Objects.hashCode(this.unmodified);
-            hash = 31 * hash + java.util.Objects.hashCode(this.entityTag);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
-            return hash;
+            return obj instanceof WireRequest other && Objects.equals(this.method, other.method) && Objects.equals(this.modified, other.modified) && Objects.equals(this.unmodified, other.unmodified) && Objects.equals(this.entityTag, other.entityTag) && Objects.equals(this.body, other.body);
         }
 
         @Override

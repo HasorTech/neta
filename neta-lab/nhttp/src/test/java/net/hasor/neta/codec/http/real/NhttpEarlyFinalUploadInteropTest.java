@@ -25,6 +25,7 @@ import net.hasor.neta.bytebuf.ByteBufProxy;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.ssl.*;
 import net.hasor.neta.http.client.HttpClientConfig;
 import net.hasor.neta.http.client.NetaHttpClient;
@@ -325,7 +326,7 @@ public class NhttpEarlyFinalUploadInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             String url = "https://127.0.0.1:" + listen.getListenPort() + "/read-timeout";
             Request request = new Request.Builder().url(url).post(ContentBody.text(payload)).build();
             if (StringUtils.equals("modern", entry)) {

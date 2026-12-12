@@ -16,6 +16,7 @@ import net.hasor.neta.channel.transport.tcp.TcpChannel;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2GoawayEvent;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
+import net.hasor.neta.codec.http.h3.Http3ResetEvent;
 import net.hasor.nhttp.server.ServerConfig;
 import net.hasor.nhttp.server.internal.InternalBodyChannel;
 
@@ -328,12 +329,12 @@ class HttpRequestHandler implements ProtoHandler<HttpObject, Object> {
     // =========================================================================
 
     /**
-     * HTTP/2 stream lifecycle events — close the body channel to unblock the worker.
+     * Stream cancellation closes the body channel to unblock the worker.
      */
     @Override
     public boolean onEvent(ProtoContext ctx, SoEvent event) throws Throwable {
         Object data = event.getData();
-        if (data instanceof Http2ResetEvent || data instanceof Http2GoawayEvent) {
+        if (data instanceof Http2ResetEvent || data instanceof Http2GoawayEvent || data instanceof Http3ResetEvent) {
             cancelRequest(ctx);
         }
         return true;

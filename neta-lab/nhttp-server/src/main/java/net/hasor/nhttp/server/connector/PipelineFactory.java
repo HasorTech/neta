@@ -18,7 +18,7 @@ import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.codec.http.HttpServerDuplex;
 import net.hasor.neta.codec.http.HttpStatus;
 import net.hasor.neta.codec.http.h2.*;
-import net.hasor.neta.codec.http.h3.Http3ServerInitializer;
+import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.routing.*;
 import net.hasor.neta.codec.http.websocket.*;
@@ -342,11 +342,14 @@ public final class PipelineFactory {
     /**
      * Creates the HTTP/3 over QUIC (UDP) pipeline.
      * <pre>
-     * [Http3FrameDuplex] → [Http3ObjectDuplex] → [HttpRequestHandler]
+     * Connection: Http3ConnectionHandler
+     * Request stream: Http3FrameDuplex → Http3ObjectDuplex → HttpRequestHandler
      * </pre>
      */
     static ProtoInitializer createHttp3Pipeline(ServerConfig config, RequestDispatchCallback callback) {
         Http3Settings settings = Http3Settings.defaultLocalSettings(true).maxFieldSectionSize(config.getMaxHeaderSize());
-        return new Http3ServerInitializer(settings, ctx -> ctx.addLastDecoder("h3-handler", bodyInputConfig(config), new HttpRequestHandler(true, config, callback)));
+        return Http3ConnectionHandler.withDefaults(settings, request -> {
+            request.addLastDecoder("h3-handler", bodyInputConfig(config), new HttpRequestHandler(true, config, callback));
+        });
     }
 }

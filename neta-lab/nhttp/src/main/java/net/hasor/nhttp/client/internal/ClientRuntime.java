@@ -34,12 +34,16 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoPartitionBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
 import net.hasor.neta.codec.http.websocket.*;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.codec.ssl.SslConfig;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 import net.hasor.nhttp.client.*;
 import net.hasor.nhttp.request.HttpObjectWriter;
 import net.hasor.nhttp.request.Request;
@@ -312,7 +316,7 @@ public class ClientRuntime implements Closeable {
                     return;
                 }
 
-                this.connecting = netManager.connectAsync(this.plan.remoteAddress, httpInitializer(this.plan, this), SoConfig.TCP());
+                this.connecting = netManager.connectAsync(this.plan.remoteAddress, httpInitializer(this.plan, this), TcpProvider.newConfig());
                 this.connecting.onCompleted(done -> {
                     if (!this.plan.secure) {
                         this.attach(done.getResult());
@@ -904,7 +908,7 @@ public class ClientRuntime implements Closeable {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
                         boolean propagate = super.onEvent(context, event, isRcv);
-                        if (isRcv && event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (isRcv && event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             exchange.onTlsReady();
                         }
                         return propagate;

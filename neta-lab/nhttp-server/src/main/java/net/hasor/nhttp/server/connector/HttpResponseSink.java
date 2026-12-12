@@ -15,6 +15,7 @@ import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
+import net.hasor.neta.codec.http.h3.Http3ResetEvent;
 import net.hasor.nhttp.server.ResponseOutputLimits;
 
 /** One response owner shared by the request producer and its servlet writer. */
@@ -86,7 +87,7 @@ final class HttpResponseSink implements ResponseSink {
                 this.continueSent = true;
                 DefaultFullHttpResponse response = new DefaultFullHttpResponse(this.version, HttpStatus.CONTINUE, ByteBuf.EMPTY);
                 response.streamId(this.streamId);
-                this.context.sendEncoded(response).onFinal(sent -> {
+                this.sendResponse(response).onFinal(sent -> {
                     if (sent.getCause() != null || sent.isCancelled()) {
                         failOutput();
                     }
@@ -171,7 +172,7 @@ final class HttpResponseSink implements ResponseSink {
                 throw failure;
             }
             // An informational message does not commit the request's final response.
-            return this.context.sendEncoded(information);
+            return this.sendResponse(information);
         }
 
         this.validateOriginStatus(statusCode, headers);
@@ -220,7 +221,15 @@ final class HttpResponseSink implements ResponseSink {
             throw failure;
         }
         this.headersSent = true;
-        return this.context.sendEncoded(new Object[] { response, block });
+        return this.sendResponse(response, block);
+    }
+
+    private Future<?> sendResponse(Object... messages) {
+        if (this.version == HttpVersion.HTTP_3_0) {
+            // The servlet writes asynchronously. Start at the QUIC stream's application pipeline.
+            return this.channel.sendData(messages);
+        }
+        return this.context.sendEncoded(messages);
     }
 
     private void validateOriginStatus(int statusCode, HttpHeaders headers) throws IOException {
@@ -348,7 +357,7 @@ final class HttpResponseSink implements ResponseSink {
                     }
 
                     object.streamId(this.streamId);
-                    Future<?> sent = this.context.sendEncoded(object);
+                    Future<?> sent = this.sendResponse(object);
                     if (sent.getCause() != null || sent.isCancelled()) {
                         throw new IOException("Response encoding failed", sent.getCause());
                     }
@@ -585,7 +594,7 @@ final class HttpResponseSink implements ResponseSink {
                     throw failure;
                 }
 
-                Future<?> sent = this.context.sendEncoded(response);
+                Future<?> sent = this.sendResponse(response);
                 if (this.version.majorVersion() < 2) {
                     sent.onFinal(f -> {
                         if (f.getCause() == null && !f.isCancelled()) {
@@ -606,9 +615,13 @@ final class HttpResponseSink implements ResponseSink {
             this.context.getChannel().close();
         } else {
             try {
-                this.context.fireEventSnd(Http2ResetEvent.class, new Http2ResetEvent(this.streamId, Http2ResetEvent.CANCEL));
+                if (this.version == HttpVersion.HTTP_3_0) {
+                    this.context.fireEventSnd(Http3ResetEvent.class, new Http3ResetEvent(this.streamId, Http3ResetEvent.CANCEL));
+                } else {
+                    this.context.fireEventSnd(Http2ResetEvent.class, new Http2ResetEvent(this.streamId, Http2ResetEvent.CANCEL));
+                }
             } catch (Throwable failure) {
-                logger.warn("Failed to abort HTTP/2 response", failure);
+                logger.warn("Failed to abort multiplexed HTTP response", failure);
                 this.context.getChannel().closeNow();
             }
         }

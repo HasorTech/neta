@@ -15,7 +15,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpServerDuplex;
 import net.hasor.neta.codec.http.websocket.WebSocketFrameDuplex;
@@ -75,7 +75,7 @@ public class WebSocketClientTest extends ClientTestSupport {
                 }));
                 ctx.addLast("ws-frames", new WebSocketFrameDuplex(WebSocketVersion.V13));
                 ctx.addLast("ws-messages", new WebSocketMessageDuplex());
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             String url = "ws://127.0.0.1:" + listener.getListenPort() + "/ws/referer";
             for (String referer : List.of("/before#private", "https://example.test/before#private", "https://marker@example.test/", "//marker@example.test/")) {

@@ -21,11 +21,15 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.codec.ssl.SslConfig;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 import net.hasor.nhttp.request.HttpObjectWriter;
 import net.hasor.nhttp.request.Request;
 
@@ -648,7 +652,7 @@ public final class Http2ClientTransport implements AutoCloseable {
 
         private void connect() {
             try {
-                this.connecting = Http2ClientTransport.this.netManager.connectAsync(this.route.address, this::configure, SoConfig.TCP());
+                this.connecting = Http2ClientTransport.this.netManager.connectAsync(this.route.address, this::configure, TcpProvider.newConfig());
                 this.connecting.onCompleted(connected -> {
                     NetChannel opened = connected.getResult();
                     if (!post(() -> Http2ClientTransport.this.connected(this, opened))) {
@@ -728,7 +732,7 @@ public final class Http2ClientTransport implements AutoCloseable {
                 @Override
                 public boolean onEvent(ProtoContext ctx, SoEvent event, boolean inbound) throws Throwable {
                     boolean forward = super.onEvent(ctx, event, inbound);
-                    if (inbound && event.getData() instanceof SslHandshakeEvent handshake && handshake.initial() && handshake.phase() == SslHandshakePhaseEnum.COMPLETE) {
+                    if (inbound && event.getData() instanceof SslHandshakeEvent handshake && handshake.isInitial() && handshake.isComplete()) {
                         String negotiated = handshake.context().getApplicationProtocol();
                         post(() -> {
                             Connection.this.alpn = negotiated;

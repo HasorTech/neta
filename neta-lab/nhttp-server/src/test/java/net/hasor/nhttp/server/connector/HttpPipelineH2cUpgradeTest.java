@@ -17,7 +17,6 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2Context;
-import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import net.hasor.neta.codec.http.websocket.WebSocketHandshakeAuthorizer;
@@ -89,7 +88,7 @@ public class HttpPipelineH2cUpgradeTest {
             String responseHead = new String(firstOutbound, 0, headerEnd, StandardCharsets.US_ASCII);
             assertTrue(responseHead.startsWith("HTTP/1.1 101"));
             assertTrue(StringUtils.lowerCase(responseHead, Locale.ROOT).contains("upgrade: h2c"));
-            ((Http2ContextImpl) clientDecoder.channel().findProtoContext(Http2Context.class)).openH2cUpgradeStream(1);
+            clientDecoder.channel().findProtoContext(Http2Context.class).openH2cUpgradeStream(1);
 
             clientDecoder.channel().receiveData(ByteBuf.wrap(Arrays.copyOfRange(firstOutbound, headerEnd, firstOutbound.length)));
             assertTrue(waitUntil(() -> !clientDecoder.channelInbound().isEmpty(), 1000L));

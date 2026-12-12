@@ -7,16 +7,27 @@
  */
 package net.hasor.nhttp.server;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.Locale;
 import java.util.Queue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.transport.quic.QuicChannel;
+import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.virtual.*;
+import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
+import net.hasor.neta.codec.http.h3.Http3Context;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,6 +61,57 @@ public class NetaHttpServerTest {
         ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
         assertEquals(this.activeAllocations, metric.totalActiveAllocations(), "test retained Neta allocations");
         assertEquals(this.activeBytes, metric.totalActiveBytes(), "test retained Neta bytes");
+    }
+
+    @Test
+    public void http3DispatchesServletOverQuic() throws Exception {
+        var serverTls = sslConfig();
+        serverTls.setProtocols(new String[] { SslProtocol.TLS_v1_3 });
+        serverTls.setAppProtocol(new String[] { "h3" });
+        var server = new NetaHttpServer().ssl(serverTls).addServlet("/h3", echoServlet("servlet over HTTP/3"));
+
+        var trust = KeyStore.getInstance(KeyStore.getDefaultType());
+        trust.load(null, null);
+        try (var cert = getClass().getClassLoader().getResourceAsStream("ssl/interop-localhost.crt")) {
+            trust.setCertificateEntry("localhost", SslUtils.toX509Certificates(cert)[0]);
+        }
+
+        var clientTls = new SslConfig();
+        clientTls.setKeyStore(trust);
+        clientTls.setAppProtocol(new String[] { "h3" });
+        var config = QuicProvider.newConfig();
+        config.setSslConfig(clientTls);
+
+        server.startHttp3(new InetSocketAddress("127.0.0.1", 0));
+        try (var manager = new NetManager()) {
+            var bodies = new LinkedBlockingQueue<String>();
+            var peer = (QuicChannel) manager.connectSync(server.getLocalAddress(), Http3ConnectionHandler.withDefaults(null, stream -> {
+                stream.addLast("aggregator", new HttpClientDuplexAggregator(4096));
+                stream.addLastDecoder("response", (ProtoHandler<FullHttpResponse, Object>) (handler, src, dst) -> {
+                    while (src.hasMore()) {
+                        var response = src.takeMessage();
+                        try {
+                            bodies.add(new String(response.content().asByteArray(), StandardCharsets.UTF_8));
+                        } finally {
+                            response.release();
+                        }
+                    }
+                    return ProtoStatus.Next;
+                });
+            }), config);
+            var stream = peer.newBidiStreamSync();
+
+            assertSame(peer.findProtoContext(Http3Context.class), stream.findProtoContext(Http3Context.class));
+            assertTrue(stream.findProtoContext(Http3Context.class).isClient());
+
+            var request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/h3");
+            request.scheme("https");
+            request.addHeader("Host", "localhost");
+            stream.sendData(request).get(5, TimeUnit.SECONDS);
+            assertEquals("servlet over HTTP/3", bodies.poll(5, TimeUnit.SECONDS));
+        } finally {
+            server.stop();
+        }
     }
 
     private static SslConfig sslConfig() {

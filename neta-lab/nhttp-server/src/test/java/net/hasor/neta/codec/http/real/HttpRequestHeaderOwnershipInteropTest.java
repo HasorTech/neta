@@ -14,7 +14,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpHeaders;
@@ -135,7 +135,7 @@ public class HttpRequestHeaderOwnershipInteropTest {
             }
             this.client = builder.build();
             try {
-                this.port = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, SoConfig.TCP()).getListenPort();
+                this.port = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 close();
                 throw failure;

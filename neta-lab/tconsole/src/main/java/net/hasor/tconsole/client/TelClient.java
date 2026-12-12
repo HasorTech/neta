@@ -27,7 +27,7 @@ import net.hasor.cobble.logging.Logger;
 import net.hasor.cobble.logging.LoggerFactory;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LineBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
 import net.hasor.tconsole.TelAttribute;
@@ -92,7 +92,7 @@ public class TelClient implements TelAttribute, AutoCloseable {
             ctx.addLastDecoder("max length", new LineBasedFrameHandler(4096, true));
             ctx.addLast("string", new StringDuplex());
             ctx.addLastDecoder("console-response", handler);
-        }, SoConfig.TCP());
+        }, TcpProvider.newConfig());
 
         try {
             this.channel = connected.get(timeout, TimeUnit.MILLISECONDS);

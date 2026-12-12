@@ -23,6 +23,7 @@ import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
 import net.hasor.raft.transport.model.*;
@@ -31,19 +32,18 @@ import static net.hasor.raft.transport.RaftProtocolCodec.require;
 
 /** Raft RPC endpoint over Neta TCP with at most one in-flight request per peer. */
 public final class RaftTransport implements AutoCloseable {
-    private static final Logger LOGGER = Logger.getLogger(RaftTransport.class);
-
-    private final    RaftTransportConfig                       config;
-    private final    Executor                                  delivery;
-    private final    Map<String, RaftTransportLink>            links   = new HashMap<>();
-    private final    Map<String, NetChannel>                   inbound = new HashMap<>();
-    private final    Semaphore                                 accepted;
-    private final    Semaphore                                 queued  = new Semaphore(128);
-    private          NetManager                                manager;
-    private          Function<RaftMessage, RaftRpcResponseDTO> incoming;
-    private          byte[]                                    encodedIdentity;
-    private          long                                      nextId;
-    private volatile boolean                                   closed;
+    private static final Logger                                    logger  = Logger.getLogger(RaftTransport.class);
+    private final        RaftTransportConfig                       config;
+    private final        Executor                                  delivery;
+    private final        Map<String, RaftTransportLink>            links   = new HashMap<>();
+    private final        Map<String, NetChannel>                   inbound = new HashMap<>();
+    private final        Semaphore                                 accepted;
+    private final        Semaphore                                 queued  = new Semaphore(128);
+    private              NetManager                                manager;
+    private              Function<RaftMessage, RaftRpcResponseDTO> incoming;
+    private              byte[]                                    encodedIdentity;
+    private              long                                      nextId;
+    private volatile     boolean                                   closed;
 
     /**
      * Creates an endpoint and uses delivery to enqueue Neta events. The caller
@@ -79,7 +79,7 @@ public final class RaftTransport implements AutoCloseable {
             manager = new NetManager(net);
             InetSocketAddress address = config.peers.get(config.nodeId);
             manager.bind(address, pipeline(null), tcp());
-            LOGGER.info("Raft TCP listening, cluster=" + config.clusterId + ", node=" + config.nodeId + ", address=" + address);
+            logger.info("Raft TCP listening, cluster=" + config.clusterId + ", node=" + config.nodeId + ", address=" + address);
         } catch (IOException | RuntimeException | Error failure) {
             try {
                 close();
@@ -143,7 +143,7 @@ public final class RaftTransport implements AutoCloseable {
     }
 
     private TcpSoConfig tcp() {
-        TcpSoConfig tcp = new TcpSoConfig();
+        TcpSoConfig tcp = TcpProvider.newConfig();
         tcp.setSoNoDelay(true);
         tcp.setConnectTimeoutMs(config.rpcTimeoutMillis);
         tcp.setSoWriteTimeoutMs(config.rpcTimeoutMillis);
@@ -180,8 +180,8 @@ public final class RaftTransport implements AutoCloseable {
                 writeReply(channel, frame);
             }
         } catch (IOException | RuntimeException failure) {
-            if (LOGGER.isDebugEnabled()) {
-                LOGGER.debug("Raft RPC receive failed, node=" + config.nodeId + ", peer=" + message.sender() + ", requestId=" + message.id() + ", cause=" + failure);
+            if (logger.isDebugEnabled()) {
+                logger.debug("Raft RPC receive failed, node=" + config.nodeId + ", peer=" + message.sender() + ", requestId=" + message.id() + ", cause=" + failure);
             }
             channel.closeNow();
         }
@@ -192,7 +192,7 @@ public final class RaftTransport implements AutoCloseable {
         boolean exchangesEntries = request instanceof RaftRequest4Append append && !append.entries.isEmpty();
         boolean startsSnapshot = request instanceof RaftRequest4Snapshot snapshot && snapshot.offset == 0;
         boolean important = request.kind == RaftRpcKind.VOTE || exchangesEntries || startsSnapshot;
-        if (important || LOGGER.isDebugEnabled()) {
+        if (important || logger.isDebugEnabled()) {
             String summary = "Raft RPC " + direction + " " + request.kind + ", node=" + config.nodeId + ", peer=" + peer + ", term=" + message.term() + ", requestId=" + message.id();
             if (request instanceof RaftRequest4Append append) {
                 summary += ", lastIndex=" + append.lastIndex() + ", entries=" + append.entries.size();
@@ -201,9 +201,9 @@ public final class RaftTransport implements AutoCloseable {
             }
 
             if (important) {
-                LOGGER.info(summary);
+                logger.info(summary);
             } else {
-                LOGGER.debug(summary);
+                logger.debug(summary);
             }
         }
     }

@@ -24,12 +24,16 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoPartitionBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
 import net.hasor.neta.codec.http.websocket.*;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.codec.ssl.SslConfig;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 import net.hasor.nhttp.client.internal.*;
 import net.hasor.nhttp.request.HttpObjectWriter;
 import net.hasor.nhttp.request.Request;
@@ -91,7 +95,7 @@ public class NetaHttpClient implements Closeable {
         boolean awaitingResponse = false;
 
         try {
-            connecting = this.netManager.connectAsync(plan.remoteAddress, this.http1Initializer(plan, http1Upload), SoConfig.TCP());
+            connecting = this.netManager.connectAsync(plan.remoteAddress, this.http1Initializer(plan, http1Upload), TcpProvider.newConfig());
             channel = connecting.get(timeoutMillis, TimeUnit.MILLISECONDS);
             this.awaitTlsReady(channel, plan, timeoutMillis);
             subscribeHolder = this.subscribeHttp1Response(channel, request, plan.maxContentLength, responseFuture);
@@ -229,7 +233,7 @@ public class NetaHttpClient implements Closeable {
         }
 
         Http1Upload http1Upload = new Http1Upload();
-        Future<NetChannel> connecting = this.netManager.connectAsync(plan.remoteAddress, this.http1Initializer(plan, http1Upload), SoConfig.TCP());
+        Future<NetChannel> connecting = this.netManager.connectAsync(plan.remoteAddress, this.http1Initializer(plan, http1Upload), TcpProvider.newConfig());
         result.onFinal(done -> {
             connecting.cancel();
             NetChannel channel = connecting.getResult();
@@ -340,7 +344,7 @@ public class NetaHttpClient implements Closeable {
         WebSocketClientHandler actualHandler = handler == null ? new WebSocketClientHandler() {
         } : handler;
 
-        this.netManager.connectAsync(plan.remoteAddress, this.websocketInitializer(plan), SoConfig.TCP()).onCompleted(connectFuture -> {
+        this.netManager.connectAsync(plan.remoteAddress, this.websocketInitializer(plan), TcpProvider.newConfig()).onCompleted(connectFuture -> {
             NetChannel channel = connectFuture.getResult();
             final SubscribeHolder[] subscription = new SubscribeHolder[1];
             final AtomicReference<ClientWebSocketSession> sessionRef = new AtomicReference<>();
@@ -838,7 +842,7 @@ public class NetaHttpClient implements Closeable {
 
         @Override
         public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                 this.handshake.complete(null);
             }
             return super.onEvent(context, event, isRcv);

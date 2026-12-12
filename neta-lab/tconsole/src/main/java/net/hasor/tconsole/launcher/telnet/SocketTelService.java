@@ -22,7 +22,11 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import net.hasor.cobble.concurrent.ThreadUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetConfig;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.tconsole.TelAuthenticator;
 import net.hasor.tconsole.TelConfig;
 import net.hasor.tconsole.launcher.AbstractTelService;
@@ -33,12 +37,11 @@ import net.hasor.tconsole.launcher.AbstractTelService;
  * @version : 2016年09月20日
  */
 public class SocketTelService extends AbstractTelService implements AutoCloseable {
-    private final NetConfig       netConfig;
-    private final TelConfig       telConfig;
-    private       NetManager      netManager;
-    private       NetListen       netListen;
-    private       ExecutorService workers;
-
+    private final NetConfig                       netConfig;
+    private final TelConfig                       telConfig;
+    private       NetManager                      netManager;
+    private       NetListen                       netListen;
+    private       ExecutorService                 workers;
     private final ConcurrentMap<NetChannel, Long> sessions     = new ConcurrentHashMap<>();
     private final AtomicInteger                   sessionCount = new AtomicInteger();
 
@@ -135,7 +138,7 @@ public class SocketTelService extends AbstractTelService implements AutoCloseabl
             logger.info("tConsole -> starting... at " + listen);
             this.netListen = this.netManager.bind(listen, ctx -> {
                 ctx.addLastDecoder(new SocketTelHandler(this, workerExecutor, inBoundMatcher));
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             logger.info("tConsole -> bindSocket at " + listen);
         } catch (Throwable e) {
             logger.error("tConsole -> start failed, " + e.getMessage(), e);
