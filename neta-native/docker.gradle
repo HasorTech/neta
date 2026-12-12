@@ -1,0 +1,29 @@
+ext.nativeDockerImage = 'neta-native-build:bookworm'
+
+ext.includeNativeLibraries = { Project consumer, String library ->
+    def properties = consumer.providers
+    properties.gradleProperty('buildNative').isPresent() ||
+            properties.gradleProperty('centralRelease').orNull == 'true' ||
+            properties.gradleProperty("${library}NativeLibraries").isPresent()
+}
+
+project(':neta-core').tasks.register('buildNative') {
+    group = 'build'
+    description = 'Cross-compile the OpenSSL and UDP libraries for neta-core.'
+    dependsOn ':openssl-native:buildNative', ':udp-native:buildNative'
+}
+
+tasks.register('buildNativeImage', Exec) {
+    group = 'build'
+    description = 'Build the Docker image for the Neta native libraries.'
+    def baseImage = providers.gradleProperty('udpNativeBaseImage')
+            .getOrElse('mcr.microsoft.com/devcontainers/java:17-bookworm')
+    def installOhos = !providers.gradleProperty('udpNativeToolchains').isPresent() && ['udp', 'openssl'].any { lib ->
+        def targets = providers.gradleProperty("${lib}NativeTargets").getOrElse('')
+        !targets || 'ohos-arm64' in targets.split(',')
+    }
+    def dockerfile = file('.devcontainer/native/Dockerfile')
+    commandLine 'docker', 'build', '--platform', 'linux/amd64', '-t', nativeDockerImage,
+            '-f', dockerfile.absolutePath, '--build-arg', "BASE_IMAGE=${baseImage}",
+            '--build-arg', "INSTALL_OHOS=${installOhos}", dockerfile.parent
+}

@@ -1,0 +1,8 @@
+plugins { id 'java-library' }
+
+dependencies {
+    implementation "net.hasor:cobble-all:${property('lib.cobble')}"
+}
+
+ext.nativeLibrary = 'openssl'
+apply from: '../native.gradle'

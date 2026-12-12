@@ -1,0 +1,59 @@
+def library = nativeLibrary
+def prebuilt = providers.gradleProperty("${library}NativeLibraries")
+def sdk = providers.gradleProperty("${library}NativeToolchains")
+        .orElse(providers.gradleProperty('udpNativeToolchains'))
+
+tasks.register('buildNative', Exec) {
+    group = 'build'
+    description = "Cross-compile the ${library} JNI library in Docker."
+    dependsOn rootProject.tasks.named('buildNativeImage')
+
+    def args = ['docker', 'run', '--rm', '--platform', 'linux/amd64',
+                '--mount', "type=bind,source=${rootProject.projectDir.absolutePath},target=/workspace"]
+    if (System.getProperty('os.name') == 'Linux') {
+        def user = new com.sun.security.auth.module.UnixSystem()
+        args += ['--user', "${user.uid}:${user.gid}", '--env', 'ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache']
+    }
+    def targets = providers.gradleProperty("${library}NativeTargets").getOrElse('')
+    if (sdk.isPresent() && (!targets || 'ohos-arm64' in targets.split(','))) {
+        def ndk = rootProject.file(sdk.get()).toPath().resolve('ohos/native')
+        args += ['--mount', "type=bind,source=${ndk},target=/opt/toolchains/ohos/native,readonly"]
+    }
+    commandLine args + ['--entrypoint', '/bin/sh', rootProject.nativeDockerImage,
+                        "/workspace/.devcontainer/native/build-${library}.sh", targets]
+}
+
+def nativeJar = tasks.register('nativeJar', Jar) {
+    group = 'build'
+    description = "Package the ${library} Java adapter and JNI libraries for neta-core."
+    archiveClassifier = 'native'
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    from(sourceSets.main.output)
+    if (!prebuilt.isPresent()) {
+        dependsOn tasks.named('buildNative')
+    }
+
+    def libraries = rootProject.file(prebuilt.getOrElse("build/${project.name}/libraries"))
+    def binaries = fileTree(libraries) {
+        include "**/libneta_${library}.so", "**/neta_${library}.dll", "**/libneta_${library}.dylib"
+    }
+    from(binaries) {
+        into "net/hasor/neta/internal/natives/${library}"
+    }
+    if (library == 'openssl') {
+        from(libraries) {
+            include 'LICENSE-OpenSSL.txt'
+            into 'META-INF'
+        }
+    }
+    doFirst {
+        if (binaries.isEmpty()) {
+            throw new GradleException("No ${library} native libraries found in ${libraries}")
+        }
+    }
+}
+
+if (rootProject.includeNativeLibraries(project, library)) {
+    configurations.runtimeElements.outgoing.artifacts.clear()
+    artifacts.add('runtimeElements', nativeJar)
+}

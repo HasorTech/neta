@@ -1,0 +1,9 @@
+{
+  "name": "Neta native cross-build",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "options": ["--platform=linux/amd64"]
+  },
+  "runArgs": ["--platform=linux/amd64"],
+  "overrideCommand": true
+}
