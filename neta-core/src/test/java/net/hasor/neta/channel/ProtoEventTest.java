@@ -8,13 +8,17 @@
 package net.hasor.neta.channel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
+import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -94,6 +98,119 @@ public class ProtoEventTest extends AbstractStackTest {
                 return ProtoStatus.Next;
             }
         };
+    }
+
+    @Test
+    public void subscriptionsObserveTheEventAfterThePipeline() throws Throwable {
+        List<String> calls = new ArrayList<>();
+        try (NetManager neta = new NetManager()) {
+            neta.subscribe(payload -> true, SubscribeMode.SYNC, payload -> calls.add("message"));
+            var typed = neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> calls.add((String) payload.getEvent().getData()));
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> {
+                SoEvent event = payload.getEvent();
+                assertTrue(payload.isEvent());
+                assertNull(payload.getData());
+                assertSame(payload.getSource(), event.getSource());
+                assertTrue(payload.isSuccess());
+                assertFalse(payload.isInbound());
+                assertFalse(payload.isOutbound());
+                assertSame(String.class, event.getEventType());
+                calls.add("all");
+            });
+            VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> ctx.addLastDecoder(theHandler("decoder", calls)), VrtSoConfig.asServer());
+            calls.clear();
+
+            channel.fireEvent(String.class, "typed");
+            typed.unSubscribe();
+            channel.fireEvent(String.class, "ignored by typed subscription");
+
+            assertEquals(List.of("decoder-OnEvent", "typed", "all", "decoder-OnEvent", "all"), calls);
+        }
+    }
+
+    @Test
+    public void eventClassificationUsesThePublicationKind() {
+        SoEvent event = SoEventObject.of(null, String.class, "signal");
+        PlayLoad eventNotification = PlayLoadObject.ofEvent(event);
+        PlayLoad message = PlayLoadObject.of(null, event, true, false);
+        PlayLoad failure = PlayLoadObject.ofError(null, new IllegalStateException(), true, false);
+
+        assertTrue(eventNotification.isEvent());
+        assertSame(event, eventNotification.getEvent());
+        assertNull(eventNotification.getData());
+        assertFalse(message.isEvent());
+        assertNull(message.getEvent());
+        assertSame(event, message.getData());
+        assertFalse(failure.isEvent());
+        assertNull(failure.getEvent());
+    }
+
+    @Test
+    public void defaultEventSubscriptionDeliversInOrder() throws Throwable {
+        var events = new LinkedBlockingQueue<Integer>();
+        try (NetManager neta = new NetManager()) {
+            var subscription = neta.subscribeEvent(payload -> payload.getEvent().getEventType() == Integer.class, payload -> events.add((Integer) payload.getEvent().getData()));
+            assertSame(SubscribeMode.ASYNC, subscription.getSubscribeMode());
+            VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asServer());
+
+            channel.fireEvent(Integer.class, 1);
+            channel.fireEvent(String.class, "other type");
+            channel.fireEvent(Integer.class, 2);
+            assertEquals(1, events.poll(3, TimeUnit.SECONDS));
+            assertEquals(2, events.poll(3, TimeUnit.SECONDS));
+            subscription.unSubscribe();
+            channel.fireEvent(Integer.class, 3);
+            assertTrue(events.isEmpty());
+        }
+    }
+
+    @Test
+    public void channelScopedSubscriptionsExcludeEventsFromOtherChannels() throws Throwable {
+        List<Object> all = new ArrayList<>();
+        List<String> typed = new ArrayList<>();
+        List<SoChannel<?>> selected = new ArrayList<>();
+        try (NetManager neta = new NetManager()) {
+            ProtoInitializer initializer = ctx -> {
+            };
+            var channel = neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
+            var other = neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
+
+            neta.subscribeEvent(channel.getChannelId(), SubscribeMode.SYNC, payload -> all.add(payload.getEvent().getData()));
+            neta.getContext().subscribeEvent(payload -> payload.getSource().getChannelId() == channel.getChannelId() && payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> typed.add((String) payload.getEvent().getData()));
+
+            channel.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> selected.add(payload.getSource()));
+
+            other.fireEvent(String.class, "other channel");
+            channel.fireEvent(Integer.class, 1);
+            channel.fireEvent(String.class, "selected channel");
+
+            assertEquals(List.of(1, "selected channel"), all);
+            assertEquals(List.of("selected channel"), typed);
+            assertEquals(List.of(channel), selected);
+        }
+    }
+
+    @Test
+    public void asyncEventRetainsThePayloadUntilDelivery() throws Throwable {
+        ByteBuf payload = ByteBuf.wrap(new byte[] { 7 });
+        var events = new LinkedBlockingQueue<Byte>();
+        try (NetManager neta = new NetManager()) {
+            neta.subscribeEvent(notification -> notification.getEvent().getEventType() == ByteBuf.class, message -> {
+                ByteBuf event = (ByteBuf) message.getEvent().getData();
+                events.add(event.getByte(event.readerIndex()));
+            });
+            VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asServer());
+
+            try {
+                channel.fireEvent(ByteBuf.class, payload);
+            } finally {
+                payload.release();
+            }
+            assertEquals((byte) 7, events.poll(3, TimeUnit.SECONDS));
+        }
+        assertEquals(0, payload.refCnt());
     }
 
     @Test

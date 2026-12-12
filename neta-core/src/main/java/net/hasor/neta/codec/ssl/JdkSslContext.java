@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.ssl;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.*;
@@ -14,7 +15,6 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.net.ssl.*;
 import net.hasor.cobble.ArrayUtils;
-import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
@@ -53,13 +53,16 @@ import net.hasor.neta.channel.SoChannel;
  * @see SslUtils
  */
 public class JdkSslContext extends SslContextBasic {
-    protected static final String      PROTOCOL = "TLS";
-    private static final   Logger      logger   = Logger.getLogger(JdkSslContext.class);
+    protected static final String      PROTOCOL             = "TLS";
+    /** DTLS datagram cap: eth-MTU(1500) minus IP(20) and UDP(8) headers. */
+    protected static final int         DTLS_MAX_PACKET_SIZE = 1472;
+    private static final   Logger      logger               = Logger.getLogger(JdkSslContext.class);
     private static final   String[]    DEFAULT_PROTOCOLS;
     private static final   Set<String> SUPPORTED_CIPHERS;
     private static final   String[]    DEFAULT_CIPHERS;
     private static final   String[]    DEFAULT_CIPHERS_NON_TLSV13;
     private static final   Set<String> SUPPORTED_CIPHERS_NON_TLSV13;
+    private final          SSLContext  sslContext;
 
     static {
         SSLContext context;
@@ -91,6 +94,25 @@ public class JdkSslContext extends SslContextBasic {
 
     public JdkSslContext(SoChannel<?> channel, String stackName, ProtoContext context, SslConfig config, boolean clientMode) throws Exception {
         super(channel, stackName, config, context, clientMode);
+        this.sslContext = this.createSSLContext(config.getProtocols());
+    }
+
+    @Override
+    protected SSLEngine newEngine() throws IOException {
+        if (!this.isClient()) {
+            return this.configSslEngine(this.sslContext, this.sslContext.createSSLEngine());
+        }
+
+        String remoteHost = null;
+        int port = -1;
+        if (this.getChannel().getRemoteAddr() instanceof InetSocketAddress remote) {
+            port = remote.getPort();
+            remoteHost = remote.getHostString();
+        }
+
+        String host = SslCertHelper.resolvePeerHost(this.sslConfig, remoteHost);
+        SSLEngine engine = host == null ? this.sslContext.createSSLEngine() : this.sslContext.createSSLEngine(host, port);
+        return this.configSslEngine(this.sslContext, engine);
     }
 
     private static String[] defaultProtocols(SSLContext context, SSLEngine engine) {
@@ -195,7 +217,6 @@ public class JdkSslContext extends SslContextBasic {
         return newCiphers.toArray(new String[0]);
     }
 
-    @Override
     protected SSLContext createSSLContext(String[] protocol) throws GeneralSecurityException, IOException {
         if (this.sslConfig.getSslContext() != null) {
             SSLContext context = this.sslConfig.getSslContext();
@@ -204,7 +225,7 @@ public class JdkSslContext extends SslContextBasic {
         }
 
         KeyStore ks = SslCertHelper.createKeyStore(this.sslConfig);
-        KeyManagerFactory kmf = SslCertHelper.createKeyManagerFactory(this.sslConfig, ks);
+        KeyManagerFactory kmf = SslCertHelper.createKeyManagerFactory(this.sslConfig, ks, this.isServer());
         TrustManagerFactory tmf = SslCertHelper.createTrustManagerFactory(this.sslConfig, ks);
 
         List<String> family = Arrays.stream(protocol == null ? DEFAULT_PROTOCOLS : protocol).map(s -> {
@@ -225,6 +246,10 @@ public class JdkSslContext extends SslContextBasic {
 
         // Always use the generic protocol family context (e.g. "TLS") so that the SSLEngine supports the full range of versions.
         String contextProtocol = family.isEmpty() ? "TLS" : family.get(0);
+        if (protocol != null && protocol.length == 1 && StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_3, protocol[0])) {
+            // Some providers register DTLS 1.3 under its versioned name only.
+            contextProtocol = SslProtocol.DTLS_v1_3;
+        }
         try {
             SSLContext context = SSLContext.getInstance(contextProtocol);
             context.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
@@ -237,7 +262,6 @@ public class JdkSslContext extends SslContextBasic {
         }
     }
 
-    @Override
     protected SSLEngine configSslEngine(SSLContext sslContext, SSLEngine sslEngine) {
         boolean printLog = this.protoCtx.getConfig().isPrintLog();
         if (printLog) {
@@ -254,7 +278,10 @@ public class JdkSslContext extends SslContextBasic {
 
         // Ciphers
         String[] ciphers = this.sslConfig.getCiphers();
-        if (isTlsV13Supported(protocols)) {
+        if (Arrays.stream(protocols).anyMatch(protocol -> StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_3, protocol))) {
+            // DTLS 1.3 uses the configured provider's TLS 1.3 cipher suites.
+            ciphers = ciphers == null ? sslEngine.getEnabledCipherSuites() : ciphers;
+        } else if (isTlsV13Supported(protocols)) {
             ciphers = (ciphers == null) ? DEFAULT_CIPHERS : ciphers;
             ciphers = filterCipherSuites(Arrays.asList(ciphers), DEFAULT_CIPHERS, SUPPORTED_CIPHERS);
         } else {
@@ -285,6 +312,18 @@ public class JdkSslContext extends SslContextBasic {
             }
         }
 
+        // DTLS maximum packet size: keep each datagram under the path MTU so that handshake
+        // messages (Certificate, NewSessionTicket) are fragmented into multiple records by the
+        // engine instead of relying on IP fragmentation, which is frequently unreliable.
+        if (ArrayUtils.isNotEmpty(protocols) && Arrays.stream(protocols).anyMatch(p -> p.startsWith("DTLS"))) {
+            SSLParameters params = sslEngine.getSSLParameters();
+            params.setMaximumPacketSize(DTLS_MAX_PACKET_SIZE);
+            sslEngine.setSSLParameters(params);
+            if (printLog) {
+                logger.info("ssl(" + this.channelId + ") DTLS maximumPacketSize = " + DTLS_MAX_PACKET_SIZE);
+            }
+        }
+
         // SNI (Server Name Indication)
         if (this.isClient()) {
             SSLParameters params = sslEngine.getSSLParameters();
@@ -292,15 +331,8 @@ public class JdkSslContext extends SslContextBasic {
                 params.setEndpointIdentificationAlgorithm(this.sslConfig.getEndpointAlgorithm());
             }
 
-            // Client mode: send server_name in ClientHello SNI extension
-            String sniHost = this.sslConfig.getSniHostName();
-            if (StringUtils.isEmpty(sniHost)) {
-                // Fallback: use SSLEngine's peer host (typically set at SSLEngine creation time)
-                sniHost = sslEngine.getPeerHost();
-            }
-
-            if (StringUtils.isNotEmpty(sniHost) && !JsseUtils.isIpHost(sniHost)) {
-                sniHost = StringUtils.removeEnd(NetworkUtils.toDNSAscii(sniHost), ".");
+            String sniHost = SslCertHelper.resolveClientSni(this.sslConfig, sslEngine.getPeerHost());
+            if (sniHost != null) {
                 params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
                 if (printLog) {
                     logger.info("ssl(" + this.channelId + ") SNI server_name = " + sniHost);

@@ -45,7 +45,7 @@ public class TcpNeta2JvmTest extends AbstractSoTest {
 
         // client send
         NetManager neta = new NetManager();
-        NetChannel clientSite = neta.connectAsync(address, ProtoHelper.standard().build(), TcpSoConfig.TCP()).get();
+        NetChannel clientSite = neta.connectAsync(address, ProtoHelper.standard().build(), TcpProvider.newConfig()).get();
         clientSite.sendData("Hello TCP".getBytes()).get();
 
         // wait finish
@@ -61,7 +61,7 @@ public class TcpNeta2JvmTest extends AbstractSoTest {
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
 
         NetManager neta = new NetManager();
-        Future<NetChannel> future = neta.connectAsync(address, ProtoHelper.standard().build(), TcpSoConfig.TCP());
+        Future<NetChannel> future = neta.connectAsync(address, ProtoHelper.standard().build(), TcpProvider.newConfig());
         future.await();
 
         assert future.isDone();

@@ -15,6 +15,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -64,7 +65,7 @@ public class SslCrossDirectionRecoveryTest {
                 stack.addLastDecoder("application", new ProtoHandler<ByteBuf, ByteBuf>() {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
-                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             ready.countDown();
                         }
                         return true;
@@ -83,7 +84,7 @@ public class SslCrossDirectionRecoveryTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             try (SSLSocket peer = (SSLSocket) listener.accept()) {
                 peer.setSoTimeout(5000);
                 peer.startHandshake();

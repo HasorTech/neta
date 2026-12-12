@@ -21,7 +21,8 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     private static final int                    WINDOW       = UdtReceiveWindow.CAPACITY;
     final                int                    id           = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
     private final        long                   start        = System.nanoTime();
-    private final        UdpTransport           client;
+    private final        UdpTransport           transport;
+    private final        boolean                client;
     private              UdtHandshake           handshake;
     private final        InetSocketAddress      rendezvousAddress;
     private final        int                    socketType;
@@ -45,11 +46,12 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     private              int                    packetsSinceAck;
     private              boolean                peerShutdown;
 
-    UdtAsyncChannel(long channelId, DatagramChannel socket, SoContext context, SocketAddress address, SoConfig config, boolean client) throws IOException {
+    UdtAsyncChannel(long channelId, DatagramChannel socket, SoContext context, SocketAddress address, SoConfig config, UdpTransport listener) throws IOException {
         super(channelId, socket, context, address, config);
         this.rendezvousAddress = ((UdtSoConfig) config).getRendezvousAddress();
         this.socketType = ((UdtSoConfig) config).isMessageMode() ? UdtHandshake.MESSAGE : UdtHandshake.STREAM;
-        this.client = client ? UdpTransport.wrap(channelId, socket, this.context, 65535, this) : null;
+        this.client = listener == null;
+        this.transport = this.client ? UdpTransport.wrap(channelId, socket, this.context, 65535, this) : listener;
         this.bound = this.localAddress;
     }
 
@@ -66,8 +68,8 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             UdpSoConfigUtils.configSocket(this.soConfig, this.channel);
             if (this.rendezvousAddress != null)
                 this.channel.bind(this.rendezvousAddress);
-            this.client.connect(this.remoteAddress);
-            this.bound = this.client.getLocalAddress();
+            this.transport.connect(this.remoteAddress);
+            this.bound = this.transport.getLocalAddress();
             int initialSequence = ThreadLocalRandom.current().nextInt(1, 1 << 30);
             if (this.rendezvousAddress == null) {
                 this.handshake = new UdtHandshake(this.socketType, 0, this.id, initialSequence, MSS, WINDOW, UdtHandshake.REQUEST, 0);
@@ -75,7 +77,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
                 this.rendezvous = new UdtRendezvousHandshake(this.socketType, this.id, initialSequence, MSS, WINDOW);
                 this.handshake = this.rendezvous.request();
             }
-            this.client.startReceiveLoop((address, packet) -> receive(packet), () -> !isOpen(), () -> this.context.notifyChannelClose(this.channelId, false), this::fail);
+            this.transport.startReceiveLoop((address, packet) -> receive(packet), () -> !isOpen(), () -> this.context.notifyChannelClose(this.channelId, false), this::fail);
             request();
         } catch (Exception failure) {
             fail(failure);
@@ -118,7 +120,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     synchronized void reply() throws IOException {
-        this.channel.send(this.handshake.encode(timestamp(), this.remoteAddress.getAddress()), this.remoteAddress);
+        this.transport.send(this.handshake.encode(timestamp(), this.remoteAddress.getAddress()), this.bound, this.remoteAddress);
     }
 
     private UdtHandshake response() {
@@ -140,7 +142,8 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         this.sendWindow.connected();
     }
 
-    synchronized void accept(UdtHandshake request, NetListen listen, Runnable cleanup) throws IOException {
+    synchronized void accept(UdtHandshake request, NetListen listen, SocketAddress local, Runnable cleanup) throws IOException {
+        this.bound = local;
         establish(request, request.initialSequence());
         this.handshake = request;
         this.handshake = response();
@@ -489,7 +492,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         packet.putInt(0x80000000 | type << 16).putInt(info).putInt(timestamp()).putInt(this.peer);
         for (int field : fields)
             packet.putInt(field);
-        this.channel.send(packet.flip(), this.remoteAddress);
+        this.transport.send(packet.flip(), this.bound, this.remoteAddress);
     }
 
     @Override
@@ -551,7 +554,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     private boolean sendPacket(int sequence, int flags, byte[] data, int offset, int length) throws IOException {
         var packet = ByteBuffer.allocate(16 + length);
         packet.putInt(sequence).putInt(flags).putInt(timestamp()).putInt(this.peer).put(data, offset, length);
-        return this.channel.send(packet.flip(), this.remoteAddress) > 0;
+        return this.transport.send(packet.flip(), this.bound, this.remoteAddress) > 0;
     }
 
     @Override
@@ -570,8 +573,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             if (this.receiveFeedback != null)
                 this.receiveFeedback.cancel(false);
             try {
-                if (this.client != null)
-                    this.client.close();
+                if (this.client) {
+                    this.transport.close();
+                }
             } finally {
                 UdtSendWindow window = this.sendWindow;
                 this.sendWindow = null;

@@ -8,6 +8,11 @@ import net.hasor.neta.channel.*;
 public final class UdtProvider implements AsyncChannelProvider {
     public static final String NAME = "UDT";
 
+    /** Create a UDT channel configuration with the transport defaults. */
+    public static UdtSoConfig newConfig() {
+        return new UdtSoConfig();
+    }
+
     @Override
     public AsyncServerChannel createServerChannel(long id, SoContext context, SocketAddress address, SoConfig config) throws IOException {
         UdtSoConfig udt = (UdtSoConfig) config;
@@ -27,7 +32,7 @@ public final class UdtProvider implements AsyncChannelProvider {
     public AsyncChannel createClientChannel(long id, SoContext context, SocketAddress address, SoConfig config) throws IOException {
         DatagramChannel socket = DatagramChannel.open();
         try {
-            return new UdtAsyncChannel(id, socket, context, address, config, true);
+            return new UdtAsyncChannel(id, socket, context, address, config, null);
         } catch (IOException | RuntimeException | Error failure) {
             socket.close();
             throw failure;

@@ -8,13 +8,14 @@
 package net.hasor.neta.channel.transport.udp;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
-import java.nio.channels.DatagramChannel;
-import java.nio.channels.SelectionKey;
-import java.nio.channels.Selector;
+import java.nio.channels.*;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -24,6 +25,8 @@ import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.DefaultSoTask;
 import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.SoDelayTask;
+import net.hasor.neta.internal.natives.NativeLibraryResources;
+import net.hasor.neta.internal.natives.udp.NativeUdpPacketInfo;
 
 /**
  * Shared datagram I/O engine for UDP and UDP-based protocols.
@@ -45,17 +48,20 @@ import net.hasor.neta.channel.SoDelayTask;
  * @version 2026-02-21
  */
 public class UdpTransport implements Closeable {
-    private static final int              RECEIVE_IDLE   = 0;
-    private static final int              RECEIVE_ACTIVE = 1;
-    private static final int              RECEIVE_CLOSED = 2;
-    private final        DatagramChannel  channel;
-    private final        Selector         selector;
-    private final        SoContextService context;
-    private final        ByteBuffer       receiveBuffer;
-    private final        Object           taskOwner;
-    private final        AtomicBoolean    closed         = new AtomicBoolean(false);
-    private final        AtomicInteger    receiveState   = new AtomicInteger(RECEIVE_IDLE);
-    private volatile     int              selectorPollMs = 100;
+    private static final ConcurrentMap<DatagramChannel, NativeUdpPacketInfo> packetInfoChannels = new ConcurrentHashMap<>();
+    private static final int                                                 RECEIVE_IDLE       = 0;
+    private static final int                                                 RECEIVE_ACTIVE     = 1;
+    private static final int                                                 RECEIVE_CLOSED     = 2;
+    private final        DatagramChannel                                     channel;
+    private final        Selector                                            selector;
+    private final        SoContextService                                    context;
+    private final        ByteBuffer                                          receiveBuffer;
+    private final        Object                                              taskOwner;
+    private final        AtomicBoolean                                       closed             = new AtomicBoolean(false);
+    private final        AtomicInteger                                       receiveState       = new AtomicInteger(RECEIVE_IDLE);
+    private volatile     SocketAddress                                       localAddress;
+    private volatile     NativeUdpPacketInfo                                 packetInfo;
+    private volatile     int                                                 selectorPollMs     = 100;
 
     /**
      * Create a UDP transport.
@@ -71,6 +77,7 @@ public class UdpTransport implements Closeable {
         }
 
         this.channel = channel;
+        this.localAddress = channel.getLocalAddress();
         this.context = context;
         this.receiveBuffer = ByteBuffer.allocateDirect(receiveBufferSize);
 
@@ -129,8 +136,63 @@ public class UdpTransport implements Closeable {
      */
     public void bind(SocketAddress addr) throws IOException {
         this.channel.bind(addr);
+        this.localAddress = this.channel.getLocalAddress();
         this.channel.configureBlocking(false);
         this.channel.register(this.selector, SelectionKey.OP_READ);
+    }
+
+    InetSocketAddress boundAddress() {
+        return (InetSocketAddress) this.localAddress;
+    }
+
+    /** Whether this socket records the destination of incoming datagrams. */
+    public boolean isPacketInfoEnabled() {
+        return this.packetInfo != null;
+    }
+
+    /** Enable per-packet addresses before starting the receive loop. */
+    public void enablePacketInfo() throws IOException {
+        synchronized (this.channel) {
+            if (!this.isOpen()) {
+                throw new ClosedChannelException();
+            }
+
+            if (this.localAddress == null) {
+                throw new NotYetBoundException();
+            }
+            if (this.packetInfo != null) {
+                return;
+            }
+            NativeUdpPacketInfo backend;
+            try {
+                backend = NativeLibraryResources.udpPacketInfo(this.channel);
+            } catch (IOException | LinkageError failure) {
+                throw new IOException("Bind an explicit local IP address or install the native UDP packet-info backend", failure);
+            }
+
+            packetInfoChannels.put(this.channel, backend);
+            this.packetInfo = backend;
+        }
+    }
+
+    /** Send a datagram, preserving the local source on sockets with packet metadata enabled. */
+    public static int send(DatagramChannel channel, ByteBuffer data, SocketAddress local, SocketAddress remote) throws IOException {
+        return send(channel, data, local, remote, packetInfoChannels.get(channel));
+    }
+
+    /** Send through this listener without looking up the backend by socket. */
+    public int send(ByteBuffer data, SocketAddress local, SocketAddress remote) throws IOException {
+        return send(this.channel, data, local, remote, this.packetInfo);
+    }
+
+    private static int send(DatagramChannel channel, ByteBuffer data, SocketAddress local, SocketAddress remote, NativeUdpPacketInfo backend) throws IOException {
+        if (backend == null) {
+            return remote == null ? channel.write(data) : channel.send(data, remote);
+        }
+        if (!(local instanceof InetSocketAddress source) || source.isUnresolved() || source.getAddress().isAnyLocalAddress() || !(remote instanceof InetSocketAddress target) || target.isUnresolved()) {
+            throw new IOException("Native UDP send requires concrete local and remote addresses");
+        }
+        return backend.send(channel, data, source, target);
     }
 
     // Setup
@@ -143,6 +205,7 @@ public class UdpTransport implements Closeable {
      */
     public void connect(SocketAddress addr) throws IOException {
         this.channel.connect(addr);
+        this.localAddress = this.channel.getLocalAddress();
         this.channel.configureBlocking(false);
         this.channel.register(this.selector, SelectionKey.OP_READ);
     }
@@ -168,10 +231,14 @@ public class UdpTransport implements Closeable {
      * @param onClose the callback invoked when the transport closes
      * @param onError the callback invoked when a receive error occurs
      */
-
     public void startReceiveLoop(DatagramReceiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
+        this.startAddressedReceiveLoop((local, remote, data) -> receiver.onDatagram(remote, data), exitSignal, onClose, onError);
+    }
+
+    /** Start the receive loop with both endpoints of every datagram. */
+    public void startAddressedReceiveLoop(AddressedDatagramReceiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
         this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-            this.doReceiveLoop(receiver, exitSignal, onClose, onError);
+            this.doReceiveLoop(receiver::onDatagram, exitSignal, onClose, onError);
         });
     }
 
@@ -182,7 +249,7 @@ public class UdpTransport implements Closeable {
      * @param onClose the close callback
      * @param onError the error callback
      */
-    private void doReceiveLoop(DatagramReceiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
+    private void doReceiveLoop(NativeUdpPacketInfo.Receiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
         if (this.closed.get() || !this.channel.isOpen() || exitSignal.getAsBoolean()) {
             onClose.run();
             return;
@@ -224,7 +291,7 @@ public class UdpTransport implements Closeable {
      * @param receiver the datagram receiver callback
      * @throws IOException if an I/O error occurs during processing
      */
-    private void processSelectedKeys(DatagramReceiver receiver) throws IOException {
+    private void processSelectedKeys(NativeUdpPacketInfo.Receiver receiver) throws IOException {
         Iterator<SelectionKey> it = this.selector.selectedKeys().iterator();
         while (it.hasNext()) {
             SelectionKey key = it.next();
@@ -232,10 +299,16 @@ public class UdpTransport implements Closeable {
 
             if (key.isReadable()) {
                 ((Buffer) this.receiveBuffer).clear();
-                SocketAddress remoteAddr = this.channel.receive(this.receiveBuffer);
-                if (remoteAddr != null) {
-                    ((Buffer) this.receiveBuffer).flip();
-                    receiver.onDatagram(remoteAddr, this.receiveBuffer);
+                NativeUdpPacketInfo backend = this.packetInfo;
+                if (backend != null) {
+                    // The backend releases the socket lock before invoking the protocol callback.
+                    backend.receive(this.channel, this.receiveBuffer, receiver);
+                } else {
+                    SocketAddress remoteAddr = this.channel.receive(this.receiveBuffer);
+                    if (remoteAddr != null) {
+                        ((Buffer) this.receiveBuffer).flip();
+                        receiver.onDatagram(this.localAddress, remoteAddr, this.receiveBuffer);
+                    }
                 }
             }
         }
@@ -278,9 +351,19 @@ public class UdpTransport implements Closeable {
                 this.selector.close();
             } catch (Exception ignored) {
             }
-            try {
-                this.channel.close();
-            } catch (Exception ignored) {
+            synchronized (this.channel) {
+                // Native sends lock the channel, receives lock the backend. Wait for both before closing.
+                NativeUdpPacketInfo backend = this.packetInfo;
+                synchronized (backend == null ? this.channel : backend) {
+                    try {
+                        this.channel.close();
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (backend != null) {
+                            packetInfoChannels.remove(this.channel, backend);
+                        }
+                    }
+                }
             }
             if (this.receiveState.getAndSet(RECEIVE_CLOSED) != RECEIVE_ACTIVE) {
                 this.releaseReceiveBuffer();
@@ -322,5 +405,11 @@ public class UdpTransport implements Closeable {
          * @throws IOException if an I/O error occurs during processing
          */
         void onDatagram(SocketAddress remoteAddr, ByteBuffer data) throws IOException;
+    }
+
+    /** Receive callback with the local destination and remote source. */
+    @FunctionalInterface
+    public interface AddressedDatagramReceiver {
+        void onDatagram(SocketAddress local, SocketAddress remote, ByteBuffer data) throws IOException;
     }
 }

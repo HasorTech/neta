@@ -9,19 +9,17 @@ package net.hasor.neta.codec.ssl;
 /**
  * SSL configuration for SSLEngine-based TLS/DTLS pipelines.
  * <p>
- * Extends {@link SslCertConfig} to inherit shared certificate and ALPN settings,
- * and adds SSLEngine-specific provider, client authentication, cipher, protocol and peer identity settings.
+ * Extends {@link SslCertConfig} to inherit shared certificate, protocol, ALPN and cipher settings,
+ * and adds provider, client authentication and JSSE endpoint algorithm settings.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
 public class SslConfig extends SslCertConfig {
-    private SslProvider   provider   = SslProvider.JSSE;       // default is JDK
+    private SslProvider   provider   = SslProvider.AUTO;
     private SslClientAuth clientAuth = SslClientAuth.NONE;
-    private String[]      ciphers    = null;                   // JSSE Cipher Suite Names
-    private String[]      protocols  = null;                   // TLS protocol versions to enable
-    private String        peerHost;
     private String        endpointAlgorithm;
 
+    /** Returns the configured engine selection policy. */
     public SslProvider getProvider() {
         return this.provider;
     }
@@ -36,35 +34,6 @@ public class SslConfig extends SslCertConfig {
 
     public void setClientAuth(SslClientAuth clientAuth) {
         this.clientAuth = clientAuth;
-    }
-
-    public String[] getCiphers() {
-        return this.ciphers;
-    }
-
-    public void setCiphers(String[] ciphers) {
-        this.ciphers = ciphers;
-    }
-
-    public String[] getProtocols() {
-        return this.protocols;
-    }
-
-    public void setProtocols(String[] protocols) {
-        this.protocols = protocols;
-    }
-
-    /** Reference host for TLS identity checks and session caching, independent of SNI. */
-    public String getPeerHost() {
-        return this.peerHost;
-    }
-
-    /**
-     * Sets the intended peer host; when absent, a client uses its remote socket address.
-     * Unicode DNS names are normalized and converted to ASCII/Punycode by Cobble.
-     */
-    public void setPeerHost(String peerHost) {
-        this.peerHost = peerHost;
     }
 
     /** Returns the JSSE endpoint identification algorithm, or null when not configured. */

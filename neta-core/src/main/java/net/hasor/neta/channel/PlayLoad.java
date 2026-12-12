@@ -7,7 +7,7 @@
  */
 package net.hasor.neta.channel;
 /**
- * Single message event published on the {@link SoChannel} event bus.
+ * Message, pipeline event, or error published by a {@link SoChannel}.
  * <p>Every piece of data flowing through the protocol pipeline, regardless of direction, is first
  * wrapped as a {@code PlayLoad} and then dispatched to registered {@link PlayLoadListener}
  * instances. Real network-backed {@link SoChannel} implementations usually expose only inbound
@@ -15,15 +15,17 @@ package net.hasor.neta.channel;
  * event.</p>
  * <p>For virtual pipelines or in-memory interconnect scenarios, data from both directions may be
  * wrapped and published as {@code PlayLoad} instances.</p>
- * <p>A payload represents either success, carrying decoded or encoded {@code data}, or failure,
- * carrying a pipeline {@code error}, but never both at the same time.</p>
+ * <p>A successful payload carries either message data accessible through {@link #getData()}
+ * or a pipeline event accessible through {@link #getEvent()}. A failed payload carries the
+ * error accessible through {@link #getError()}.</p>
  * <h3>Direction</h3>
  * <ul>
  *   <li>{@link #isInbound()} - data or errors coming from the remote peer (receive direction).</li>
  *   <li>{@link #isOutbound()} - data or errors produced by the local application (send direction).</li>
  * </ul>
  * <p>Instances are created through {@link PlayLoadObject#of} for success or
- * {@link PlayLoadObject#ofError} for failure.</p>
+ * {@link PlayLoadObject#ofError} for failure. Pipeline events are delivered by
+ * {@link PlayLoadObject#ofEvent}.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-10-20
  * @see PlayLoadListener
@@ -36,13 +38,23 @@ public interface PlayLoad {
      */
     SoChannel<?> getSource();
 
+    /** Return whether this payload was published as a pipeline event. */
+    default boolean isEvent() {
+        return this.getEvent() != null;
+    }
+
+    /** Return the pipeline event, or {@code null} for a message or error. */
+    default SoEvent getEvent() {
+        return null;
+    }
+
     /**
-     * Return the data carried by this payload.
+     * Return the message data carried by this payload. Use {@link #getEvent()} for pipeline events.
      * <p>Objects received through message notifications are still owned by the pipeline, which
      * usually means listeners do not need to release them.</p>
      * <p>If a listener needs to keep using a reference-counted object such as {@code ByteBuf} after
      * the callback returns, it should retain or copy the object inside the callback first.</p>
-     * @return data object carried by the payload, or {@code null} when an error occurred
+     * @return the message data, or {@code null} for an event or error
      */
     Object getData();
 

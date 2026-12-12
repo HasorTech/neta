@@ -22,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -77,13 +78,13 @@ public class TcpSslPlaintextTransitionTest {
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
-                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             ready.countDown();
                         }
                         return true;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             try (Socket raw = listener.accept(); SSLSocket peer = (SSLSocket) SoSslUtils.sslContext(this.protocol).getSocketFactory().createSocket(raw, "localhost", listener.getLocalPort(), false)) {
                 raw.setSoTimeout(5000);
                 peer.setUseClientMode(false);

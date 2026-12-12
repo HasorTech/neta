@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.ssl;
-import net.hasor.neta.channel.SoEventData;
 
 /**
  * Network event fired on the <em>RCV</em> pipeline when a TLS {@code close_notify}
@@ -23,16 +22,13 @@ import net.hasor.neta.channel.SoEventData;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-06
  */
-public record SslCloseNotifyEvent(SslContext context) implements SoEventData {
-
-    /** The {@link SslContext} whose session just received the {@code close_notify}. */
-    @Override
-    public SslContext context() {
-        return this.context;
+public final class SslCloseNotifyEvent extends SslEvent {
+    public SslCloseNotifyEvent(SslContext context) {
+        super(context);
     }
 
     @Override
     public String toString() {
-        return "SslCloseNotifyEvent[context=" + this.context + "]";
+        return "SslCloseNotifyEvent[context=" + this.context() + "]";
     }
 }

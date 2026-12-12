@@ -14,8 +14,9 @@ import java.net.SocketException;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.NetConfig;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 
 /**
@@ -52,7 +53,7 @@ public class AbstractSoTest {
     }
 
     public static TcpSoConfig tcpConfig(int sndSize, int rcvSize) {
-        TcpSoConfig tcpConf = SoConfig.TCP();
+        TcpSoConfig tcpConf = TcpProvider.newConfig();
         tcpConf.setSwapRcvBuf(rcvSize);
         tcpConf.setSwapSndBuf(sndSize);
 
@@ -66,7 +67,7 @@ public class AbstractSoTest {
     }
 
     public static UdpSoConfig udpConfig(int sndSize, int rcvSize) {
-        UdpSoConfig udpConf = SoConfig.UDP();
+        UdpSoConfig udpConf = UdpProvider.newConfig();
         udpConf.setSoRcvBuf(rcvSize);
         udpConf.setSoSndBuf(sndSize);
 

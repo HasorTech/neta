@@ -7,19 +7,15 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Queue;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class TcpReadIdleTest {
     @Test
@@ -104,14 +100,14 @@ public class TcpReadIdleTest {
     }
 
     private static final class Endpoint implements AutoCloseable {
-        private final Queue<Throwable> errors = new ConcurrentLinkedQueue<>();
-        private final BlockingQueue<Long> idle = new LinkedBlockingQueue<>();
-        private final BlockingQueue<Long> receivedAt = new LinkedBlockingQueue<>();
-        private final CompletableFuture<NetChannel> active = new CompletableFuture<>();
-        private final CompletableFuture<Void> inputClosed = new CompletableFuture<>();
-        private final NetManager manager;
-        private final TcpSoConfig config = SoConfig.TCP();
-        private final boolean closeOnIdle;
+        private final Queue<Throwable>              errors      = new ConcurrentLinkedQueue<>();
+        private final BlockingQueue<Long>           idle        = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Long>           receivedAt  = new LinkedBlockingQueue<>();
+        private final CompletableFuture<NetChannel> active      = new CompletableFuture<>();
+        private final CompletableFuture<Void>       inputClosed = new CompletableFuture<>();
+        private final NetManager                    manager;
+        private final TcpSoConfig                   config      = TcpProvider.newConfig();
+        private final boolean                       closeOnIdle;
 
         private Endpoint(Integer timeout, boolean closeOnIdle) {
             this.closeOnIdle = closeOnIdle;

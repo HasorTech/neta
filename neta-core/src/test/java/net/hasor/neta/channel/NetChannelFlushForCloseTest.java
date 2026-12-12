@@ -15,6 +15,7 @@ import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -133,7 +134,7 @@ public class NetChannelFlushForCloseTest {
 
         @Override
         public SoConfig getSoConfig() {
-            return SoConfig.TCP();
+            return TcpProvider.newConfig();
         }
 
         @Override

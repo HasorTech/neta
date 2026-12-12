@@ -167,17 +167,17 @@ public class TcpReadBackpressureTest {
     }
 
     private static final class Endpoint implements AutoCloseable {
-        private final NetManager manager;
-        private final ServerSocket server = new ServerSocket();
-        private final BlockingQueue<Long> reads = new LinkedBlockingQueue<>();
-        private final BlockingQueue<Throwable> errors = new LinkedBlockingQueue<>();
-        private final CountDownLatch eof = new CountDownLatch(1);
-        private final AtomicInteger receivePasses = new AtomicInteger();
-        private final TcpChannel channel;
-        private final Socket peer;
-        private ProtoRcvData<ByteBuf> input;
-        private ByteBuf pending;
-        private int finalByte = -1;
+        private final NetManager               manager;
+        private final ServerSocket             server        = new ServerSocket();
+        private final BlockingQueue<Long>      reads         = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Throwable> errors        = new LinkedBlockingQueue<>();
+        private final CountDownLatch           eof           = new CountDownLatch(1);
+        private final AtomicInteger            receivePasses = new AtomicInteger();
+        private final TcpChannel               channel;
+        private final Socket                   peer;
+        private       ProtoRcvData<ByteBuf>    input;
+        private       ByteBuf                  pending;
+        private       int                      finalByte     = -1;
 
         private Endpoint(int slots) throws Exception {
             this(slots, null, false);
@@ -202,7 +202,7 @@ public class TcpReadBackpressureTest {
             inputConfig.setRcvSlotSize(slots);
             class Receiver implements ProtoHandler<ByteBuf, Object> {
                 private boolean inputClosing;
-                private long reportedBytes;
+                private long    reportedBytes;
 
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event) {
@@ -272,7 +272,7 @@ public class TcpReadBackpressureTest {
                         (context, src, dst) -> src.hasMore() ? "receive" : null, //
                         branches -> branches.branchByInitializer("receive", receiver)).build();
             }
-            TcpSoConfig transport = SoConfig.TCP();
+            TcpSoConfig transport = TcpProvider.newConfig();
             transport.setSwapRcvBuf(1);
             this.channel = (TcpChannel) this.manager.connectAsync(this.server.getLocalSocketAddress(), pipeline, transport).get(3, TimeUnit.SECONDS);
             this.peer = this.server.accept();
@@ -328,9 +328,9 @@ public class TcpReadBackpressureTest {
     }
 
     private static final class GatedAllocator extends BasicByteBufAllocator {
-        final AtomicBoolean armed = new AtomicBoolean();
+        final AtomicBoolean  armed   = new AtomicBoolean();
         final CountDownLatch copying = new CountDownLatch(1);
-        final CountDownLatch resume = new CountDownLatch(1);
+        final CountDownLatch resume  = new CountDownLatch(1);
 
         private GatedAllocator() {
             super(false, 4096, 4096);

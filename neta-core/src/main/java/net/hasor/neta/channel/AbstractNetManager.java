@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -22,7 +23,7 @@ import net.hasor.cobble.logging.Logger;
  * @see NetManager
  * @see SoContextService
  */
-public abstract class AbstractNetManager {
+public abstract class AbstractNetManager implements Closeable {
     private static final Logger           logger = Logger.getLogger(AbstractNetManager.class);
     protected final      NetConfig        config;
     protected final      SoContextService context;
@@ -88,6 +89,31 @@ public abstract class AbstractNetManager {
      */
     public SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
         return this.context.subscribe(select, mode, listener);
+    }
+
+    /** Subscribe to application events emitted by the specified channel. */
+    public SubscribeHolder subscribeEvent(long channelId, PlayLoadListener listener) {
+        return this.context.subscribeEvent(channelId, listener);
+    }
+
+    /** Subscribe to application events emitted by the specified channel using the given delivery mode. */
+    public SubscribeHolder subscribeEvent(long channelId, SubscribeMode mode, PlayLoadListener listener) {
+        return this.context.subscribeEvent(channelId, mode, listener);
+    }
+
+    /** Subscribe to application events across channels that match the given predicate. */
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener) {
+        return this.context.subscribeEvent(select, listener);
+    }
+
+    /** Subscribe to matching application events using the given delivery mode. */
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
+        return this.context.subscribeEvent(select, mode, listener);
+    }
+
+    @Override
+    public void close() throws IOException {
+        this.shutdown();
     }
 
     /** Gracefully shut down the manager, closing all channels and releasing resources. */

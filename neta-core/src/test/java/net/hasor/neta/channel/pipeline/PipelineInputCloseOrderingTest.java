@@ -6,6 +6,7 @@ package net.hasor.neta.channel.pipeline;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,6 +24,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
     public void stopDuringFinalRoundStillAllowsOrderedDownstreamEof() throws Throwable {
         AtomicBoolean closing = new AtomicBoolean();
         AtomicInteger downstreamEnds = new AtomicInteger();
+        var subscribed = new LinkedBlockingQueue<SoInputCloseEvent>();
 
         try (Fixture fixture = new Fixture(ctx -> {
             ctx.addLastDecoder("stop", new ProtoHandler<Object, Object>() {
@@ -57,8 +59,18 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
                 }
             });
         })) {
+            fixture.channel.getContext().subscribeEvent(payload -> payload.getEvent().getEventType() == SoInputCloseEvent.class, SubscribeMode.SYNC, payload -> {
+                SoInputCloseEvent event = (SoInputCloseEvent) payload.getEvent().getData();
+                assertSame(fixture.channel, payload.getSource());
+                assertEquals(1, downstreamEnds.get());
+                subscribed.add(event);
+            });
             fixture.receive(7);
             fixture.channel.shutdownInput().get(3, TimeUnit.SECONDS);
+
+            assertTrue(subscribed.poll(3, TimeUnit.SECONDS).isLocal());
+            fixture.channel.notifyInputClosed();
+            assertTrue(subscribed.isEmpty());
             assertEquals(1, downstreamEnds.get());
         }
     }

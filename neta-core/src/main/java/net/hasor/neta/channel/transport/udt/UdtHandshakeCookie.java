@@ -22,16 +22,17 @@ final class UdtHandshakeCookie {
         }
     }
 
-    synchronized int issue(InetSocketAddress remote, UdtHandshake handshake) {
-        return compute(remote, handshake, TimeUnit.NANOSECONDS.toMinutes(System.nanoTime()));
+    synchronized int issue(InetSocketAddress local, InetSocketAddress remote, UdtHandshake handshake) {
+        return compute(local, remote, handshake, TimeUnit.NANOSECONDS.toMinutes(System.nanoTime()));
     }
 
-    synchronized boolean verify(InetSocketAddress remote, UdtHandshake handshake) {
+    synchronized boolean verify(InetSocketAddress local, InetSocketAddress remote, UdtHandshake handshake) {
         long minute = TimeUnit.NANOSECONDS.toMinutes(System.nanoTime());
-        return handshake.cookie() == compute(remote, handshake, minute) || handshake.cookie() == compute(remote, handshake, minute - 1);
+        return handshake.cookie() == compute(local, remote, handshake, minute) || handshake.cookie() == compute(local, remote, handshake, minute - 1);
     }
 
-    private int compute(InetSocketAddress remote, UdtHandshake handshake, long minute) {
+    private int compute(InetSocketAddress local, InetSocketAddress remote, UdtHandshake handshake, long minute) {
+        this.mac.update(local.getAddress().getAddress());
         this.mac.update(remote.getAddress().getAddress());
         byte[] fields = ByteBuffer.allocate(32).putInt(handshake.socketType()).putInt(remote.getPort()).putInt(handshake.socketId()).putInt(handshake.initialSequence()).putInt(handshake.packetSize()).putInt(handshake.window()).putLong(minute).array();
         return ByteBuffer.wrap(this.mac.doFinal(fields)).getInt();

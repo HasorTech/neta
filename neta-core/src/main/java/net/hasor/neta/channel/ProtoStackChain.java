@@ -545,7 +545,7 @@ class ProtoStackChain {
                 if (!this.terminated && ctx.getSndError() == null && (recoveryMask & ProtoRecoveryState.RECOVERY_SND) != 0) {
                     ChainResult held = wireOutput ? this.holdOutput(currentResult) : null;
                     try {
-                        ProtoStatus lastStatus = this.drainSend(ctx, null);
+                        ProtoStatus lastStatus = this.drainSend(ctx, null, null);
                         currentResult = this.mergeResult(currentResult, new ChainResult(this.drainHeadSndDown(), lastStatus, ctx.getSndError()));
                     } finally {
                         this.releaseHeldOutput(held);
@@ -693,6 +693,7 @@ class ProtoStackChain {
         boolean found = false;
         ProtoStatus lastStatus = ProtoStatus.Next;
         ProtoInvocation<?, ?, ?, ?> current = this.head;
+        Deque<ProtoInvocation<?, ?, ?, ?>> receiveOutput = null;
 
         while (current != null && !this.terminated) {
             try {
@@ -705,6 +706,8 @@ class ProtoStackChain {
                     }
                 }
 
+                ProtoInvocation<?, ?, ?, ?> receiver = current.previous;
+                int sendSlots = receiver == null ? 0 : receiver.sndUpSlotSize();
                 ProtoStatus status;
                 while (true) {
                     status = current.doLayer(ctx, true);
@@ -717,23 +720,24 @@ class ProtoStackChain {
                             this.printLog(true, "Stack " + current.getName() + " doRetry");
                         }
                         continue;
-                    } else if (status == ProtoStatus.Next) {
-                        // when last then snd life result.
-                        if (current.next == null) {
-                            this.drainSend(ctx, stackName);
-                        }
-                        break;
-                    } else if (status == ProtoStatus.Stop) {
-                        // Even a single-node branch can have output to drain.
-                        if (this.head != this.tail || !this.rootPipeline) {
-                            this.drainSend(ctx, current.getName());
-                        }
-                        break;
-                    } else if (status == ProtoStatus.Abort) {
+                    } else if (status == ProtoStatus.Next || status == ProtoStatus.Stop || status == ProtoStatus.Abort) {
                         break;
                     } else {
                         throw new UnsupportedOperationException("unsupported status = " + status);
                     }
+                }
+
+                if (receiver != null && receiver.sndUpSlotSize() < sendSlots) {
+                    if (receiveOutput == null) {
+                        receiveOutput = new ArrayDeque<>();
+                    }
+                    receiveOutput.addFirst(receiver);
+                }
+
+                if (status == ProtoStatus.Next && current.next == null) {
+                    this.drainSend(ctx, stackName, receiveOutput);
+                } else if (status == ProtoStatus.Stop && (this.head != this.tail || !this.rootPipeline)) {
+                    this.drainSend(ctx, current.getName(), receiveOutput);
                 }
 
                 lastStatus = status;
@@ -836,7 +840,7 @@ class ProtoStackChain {
                     }
                     result = new ChainResult(sndData, ProtoStatus.Next, sndError);
                 } else {
-                    ProtoStatus lastStatus = this.doSndLife(ctx, stackName, sndData);
+                    ProtoStatus lastStatus = this.doSndLife(ctx, stackName, sndData, null);
                     Throwable residualError = ctx.getSndError();
                     Object[] data = drainHeadSndDown();
                     result = new ChainResult(data, lastStatus, residualError);
@@ -857,22 +861,32 @@ class ProtoStackChain {
         }
     }
 
-    private ProtoStatus drainSend(ProtoContextService ctx, String stackName) throws Throwable {
+    private ProtoStatus drainSend(ProtoContextService ctx, String stackName, Deque<ProtoInvocation<?, ?, ?, ?>> receiveOutput) throws Throwable {
         boolean previous = ctx.setDrainingOutput(true);
         try {
-            return this.doSndLife(ctx, stackName, null);
+            ProtoStatus status = this.doSndLife(ctx, stackName, null, receiveOutput);
+            // A stopped send pass can leave independent output queued by receive callbacks.
+            while (status == ProtoStatus.Stop && receiveOutput != null && !receiveOutput.isEmpty() && !this.terminated) {
+                ProtoInvocation<?, ?, ?, ?> target = receiveOutput.removeFirst();
+                status = this.doSndLife(ctx, target.getName(), null, receiveOutput);
+            }
+            return status;
         } finally {
             ctx.setDrainingOutput(previous);
         }
     }
 
-    private ProtoStatus doSndLife(ProtoContextService ctx, String stackName, Object[] sndData) throws Throwable {
+    private ProtoStatus doSndLife(ProtoContextService ctx, String stackName, Object[] sndData, Deque<ProtoInvocation<?, ?, ?, ?>> receiveOutput) throws Throwable {
         boolean found = false;
         ProtoStatus lastStatus = ProtoStatus.Next;
         ProtoInvocation<?, ?, ?, ?> current = this.tail;
 
         while (current != null && !this.terminated) {
             try {
+                if (receiveOutput != null && receiveOutput.peekFirst() == current) {
+                    receiveOutput.removeFirst();
+                }
+
                 if (!found) {
                     if (stackName == null || StringUtils.equals(current.getName(), stackName)) {
                         found = true;

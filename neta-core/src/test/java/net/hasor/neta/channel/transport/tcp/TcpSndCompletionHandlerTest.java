@@ -71,7 +71,7 @@ public class TcpSndCompletionHandlerTest {
         private       int                     submissions;
 
         private ControlledWrites(AsynchronousSocketChannel socket, TcpProvider provider, SoContextService context, NetMonitor monitor) throws IOException {
-            super(11L, socket, context, null, TcpSoConfig.TCP(), new TcpResource(provider, socket));
+            super(11L, socket, context, null, TcpProvider.newConfig(), new TcpResource(provider, socket));
             this.writer = new TcpSndCompletionHandler(this, context, monitor);
         }
 

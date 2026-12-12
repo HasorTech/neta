@@ -22,7 +22,7 @@ import net.hasor.neta.channel.*;
  * UDP server-side demultiplexer built on a single {@link DatagramChannel}.
  * <p>UDP has no real accept phase, so this server does not accept independent sockets the way TCP
  * does. Instead, it binds one datagram socket, receives datagrams through {@link UdpTransport},
- * and lazily creates logical {@link UdpChannel} instances keyed by remote {@code host:port}.
+ * and lazily creates logical {@link UdpChannel} instances keyed by peer and, when enabled, local destination.
  * <p><b>Server flow:</b>
  * <pre>
  *   bind(initializer)
@@ -33,7 +33,7 @@ import net.hasor.neta.channel.*;
  *          ▼
  *   transport.bind(listenAddr)
  *          ▼
- *   transport.startReceiveLoop(...)
+ *   transport.startAddressedReceiveLoop(...)
  *          ▼
  *   onDatagram(listen, localAddr, channelMap, remoteAddr, data)
  *          ▼
@@ -53,7 +53,7 @@ import net.hasor.neta.channel.*;
  *       notifyRcvChannelData(channelId, byteBuf)
  * </pre>
  * <p><b>Datagram routing model:</b> all logical peer channels share the same underlying socket.
- * The only per-peer differences are the framework-level channel identity and remote-address view.
+ * Each logical channel retains its own local and remote addresses.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  * @see java.nio.channels.DatagramChannel
@@ -126,6 +126,15 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
         this.transport.close();
     }
 
+    /** Only wildcard sockets need ancillary data to identify the destination address. */
+    protected InetSocketAddress bindTransport(boolean requirePacketInfo) throws IOException {
+        this.transport.bind(this.listenAddr);
+        if ((requirePacketInfo || this.soConfig.isPacketInfoEnabled()) && this.listenAddr.getAddress().isAnyLocalAddress()) {
+            this.transport.enablePacketInfo();
+        }
+        return (InetSocketAddress) this.transport.getLocalAddress();
+    }
+
     /**
      * Bind the listen address and start the UDP receive loop.
      * @param initializer the protocol initializer used for newly created logical channels
@@ -147,22 +156,16 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
 
         // Initialize and start the receive flow.
         Map<String, UdpChannel> channelMap = new ConcurrentHashMap<>();
-        SocketAddress localAddr;
         try {
             this.context.initChannel(listen, false);
-
-            this.transport.bind(this.listenAddr);
-
-            // Start the receive loop.
-            localAddr = this.transport.getLocalAddress();
+            this.bindTransport(false);
         } catch (Throwable e) {
             SoBindException ee = e instanceof SoBindException ? (SoBindException) e : new SoBindException(e.getMessage(), e);
             this.context.notifyBindChannelException(this.channelId, ee);
             throw ee;
         }
 
-        final SocketAddress finalLocalAddr = localAddr;
-        this.transport.startReceiveLoop((remoteAddr, data) -> this.onDatagram(listen, finalLocalAddr, channelMap, remoteAddr, data), listen::isClose, () -> {
+        this.transport.startAddressedReceiveLoop((localAddr, remoteAddr, data) -> this.onDatagram(listen, localAddr, channelMap, remoteAddr, data), listen::isClose, () -> {
             logger.info("rcv(" + this.channelId + ") close form local.");
             this.context.notifyChannelClose(this.channelId, false);
         }, (e) -> {
@@ -213,7 +216,9 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
      * @throws SoConnectException if a connection-related exception occurs during channel creation
      */
     protected UdpChannel findOrCreateChannel(NetListen listen, SocketAddress localAddr, InetSocketAddress remoteAddr, DatagramChannel socket, Map<String, UdpChannel> channelMap) throws SoConnectException {
-        String remoteID = remoteAddr.getAddress().getHostAddress() + ":" + remoteAddr.getPort();
+        // A single peer may send to several local addresses on the same wildcard socket.
+        String peer = remoteAddr.getAddress().getHostAddress() + ":" + remoteAddr.getPort();
+        String remoteID = this.transport.isPacketInfoEnabled() ? ((InetSocketAddress) localAddr).getAddress().getHostAddress() + "/" + peer : peer;
         UdpChannel channel = channelMap.get(remoteID);
         if (channel != null) {
             return channel;
@@ -231,7 +236,7 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
         // Create and initialize the logical channel.
         long newChannelId = this.context.nextID();
         try {
-            channel = this.newChannel(remoteID, listen, new UdpAsyncChannel(newChannelId, socket, this.context, remoteAddr, this.soConfig));
+            channel = this.newChannel(remoteID, listen, new UdpAsyncChannel(newChannelId, socket, this.context, localAddr, remoteAddr, this.soConfig));
             this.context.initChannel(channel, true);
 
             channelMap.put(remoteID, channel);

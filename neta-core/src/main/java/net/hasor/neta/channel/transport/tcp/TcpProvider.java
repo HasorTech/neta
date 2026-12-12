@@ -39,6 +39,11 @@ public class TcpProvider implements AsyncChannelProvider {
     private final        Set<TcpResource>         resources = new HashSet<>();
     private              boolean                  closing;
 
+    /** Create a TCP channel configuration with the transport defaults. */
+    public static TcpSoConfig newConfig() {
+        return new TcpSoConfig();
+    }
+
     /**
      * Create the TCP provider.
      * @param neta the current NetManager

@@ -44,7 +44,7 @@ public class SendAndCloseTest extends AbstractSoTest {
                     return ProtoStatus.Next;
                 }
             });
-        }, TcpSoConfig.TCP());
+        }, TcpProvider.newConfig());
 
         // client
         Socket client = new Socket(address.getHostString(), address.getPort());
@@ -65,7 +65,7 @@ public class SendAndCloseTest extends AbstractSoTest {
         netConfig.setPrintLog(true);
         NetManager server = new NetManager(netConfig);
         NetListen listen = server.bind(address, ctx -> {
-        }, TcpSoConfig.TCP());
+        }, TcpProvider.newConfig());
 
         listen.onAccept(c -> {
             ((NetChannel) c).sendData("Hello Word".getBytes()).onCompleted(f -> {

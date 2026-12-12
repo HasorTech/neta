@@ -299,7 +299,7 @@ public class TcpConnectLifecycleTest {
     }
 
     private static TcpSoConfig swapConfig() {
-        TcpSoConfig config = SoConfig.TCP();
+        TcpSoConfig config = TcpProvider.newConfig();
         config.setSwapRcvBuf(TcpSwapAllocator.RECEIVE_CAPACITY);
         config.setSwapSndBuf(TcpSwapAllocator.SEND_CAPACITY);
         return config;

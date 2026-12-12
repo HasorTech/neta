@@ -257,10 +257,10 @@ public class SslTerminalCleanupTest {
 
         @Override
         public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                 this.ready.complete(null);
             }
-            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == this.closePhase) {
+            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).getPhase() == this.closePhase) {
                 try {
                     this.assertStagingAllocated();
                     context.getChannel().closeNow();

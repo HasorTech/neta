@@ -19,6 +19,11 @@ import net.hasor.neta.channel.*;
 public class UdpProvider implements AsyncChannelProvider {
     public static final String NAME = "UDP";
 
+    /** Create a UDP channel configuration with the transport defaults. */
+    public static UdpSoConfig newConfig() {
+        return new UdpSoConfig();
+    }
+
     /**
      * Create the UDP provider.
      * @param neta the current NetManager

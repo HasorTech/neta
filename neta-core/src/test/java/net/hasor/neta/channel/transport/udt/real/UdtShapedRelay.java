@@ -52,6 +52,10 @@ final class UdtShapedRelay implements AutoCloseable {
         return this.downstream.steadyBytesPerSecond();
     }
 
+    String progress() {
+        return "client to server [" + this.upstream.progress() + "], server to client [" + this.downstream.progress() + "], scheduled frames=" + this.deliveries.getQueue().size();
+    }
+
     private void forward(SocketAddress server) {
         SocketAddress client = null;
         byte[] bytes = new byte[65535];
@@ -124,27 +128,41 @@ final class UdtShapedRelay implements AutoCloseable {
     }
 
     private static final class Direction {
-        private          long         transmitDone = System.nanoTime();
-        private          int          dataPackets;
-        private          int          dropped      = -1;
+        private          long         transmitDone         = System.nanoTime();
+        private volatile int          dataPackets;
+        private          int          dropped              = -1;
         private volatile boolean      retransmitted;
         private volatile boolean      replayedAck;
         private          int          oldCumulative;
         private          byte[]       oldAck;
-        private final    Set<Integer> delivered    = new HashSet<>();
-        private          long         uniqueBytes;
+        private final    Set<Integer> delivered            = new HashSet<>();
+        private volatile long         uniqueBytes;
+        private volatile int          lastCumulativeAck    = -1;
+        private volatile int          lastAdvertisedCredit = -1;
         private volatile long         middleAt;
         private volatile long         lateAt;
 
         private void delivered(byte[] packet) {
-            int sequence = ByteBuffer.wrap(packet).getInt();
-            if (sequence < 0 || !this.delivered.add(sequence))
+            ByteBuffer header = ByteBuffer.wrap(packet);
+            int sequence = header.getInt();
+            if (sequence == 0x80020000 && packet.length >= 20) {
+                this.lastCumulativeAck = header.getInt(16);
+                if (packet.length >= 32) {
+                    this.lastAdvertisedCredit = header.getInt(28);
+                }
+            }
+            if (sequence < 0 || !this.delivered.add(sequence)) {
                 return;
+            }
             this.uniqueBytes += packet.length - 16;
             if (this.middleAt == 0 && this.uniqueBytes >= 512 * 1024)
                 this.middleAt = System.nanoTime();
             if (this.lateAt == 0 && this.uniqueBytes >= 1536 * 1024)
                 this.lateAt = System.nanoTime();
+        }
+
+        private String progress() {
+            return "received data packets=" + this.dataPackets + ", forwarded unique bytes=" + this.uniqueBytes + ", recovered drop=" + this.retransmitted + ", last forwarded ACK=" + this.lastCumulativeAck + ", advertised credit=" + this.lastAdvertisedCredit;
         }
 
         private long steadyBytesPerSecond() {

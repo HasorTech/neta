@@ -10,8 +10,9 @@ import net.hasor.neta.channel.SoConfig;
 
 /**
  * Configuration object for UDP and UDP-based transports.
- * <p>In the current implementation, these settings mainly control three aspects:
+ * <p>In the current implementation, these settings control:
  * <ul>
+ *   <li>local destination tracking for wildcard listeners via {@link #setPacketInfoEnabled(boolean)}</li>
  *   <li>the size of the receive packet buffer per transport instance via {@code rcvPacketSize}</li>
  *   <li>whether {@link UdpAsyncClientChannel} ignores datagrams that do not come from the
  *       configured remote peer via {@code rcvRemoteOnly}</li>
@@ -29,6 +30,7 @@ import net.hasor.neta.channel.SoConfig;
  */
 public class UdpSoConfig extends SoConfig {
     private Integer rcvPacketSize;
+    private boolean packetInfoEnabled;
     private boolean rcvRemoteOnly           = true;
     // Channel-level write-timeout retry configuration.
     private int     sndWriteRetryCount      = 0;   // 0 means disabled.
@@ -47,6 +49,20 @@ public class UdpSoConfig extends SoConfig {
      */
     protected UdpSoConfig(String providerName) {
         super(providerName);
+    }
+
+    /** Whether wildcard listeners preserve the local destination of each datagram. */
+    public boolean isPacketInfoEnabled() {
+        return this.packetInfoEnabled;
+    }
+
+    /**
+     * Enable per-destination channels and replies from the same local address on wildcard listeners.
+     * Disabled by default. Requires the native UDP bridge when binding a wildcard address.
+     * Encrypted QUIC wildcard listeners always require packet info.
+     */
+    public void setPacketInfoEnabled(boolean packetInfoEnabled) {
+        this.packetInfoEnabled = packetInfoEnabled;
     }
 
     /**

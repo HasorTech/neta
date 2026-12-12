@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufProxy;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,7 +30,7 @@ public class NetChannelLateSendTest {
             server.bind(new InetSocketAddress("127.0.0.1", 0));
             server.setSoTimeout(3000);
             NetChannel channel = manager.connectAsync(server.getLocalSocketAddress(), ctx -> {
-            }, SoConfig.TCP()).get(3, TimeUnit.SECONDS);
+            }, TcpProvider.newConfig()).get(3, TimeUnit.SECONDS);
             try (Socket peer = server.accept()) {
                 peer.setSoTimeout(3000);
                 AtomicBoolean closedDuringConversion = new AtomicBoolean();

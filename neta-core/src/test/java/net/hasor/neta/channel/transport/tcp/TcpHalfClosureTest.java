@@ -7,12 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.concurrent.future.Future;
@@ -21,8 +16,8 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class TcpHalfClosureTest {
     @Test
@@ -59,10 +54,11 @@ public class TcpHalfClosureTest {
                         }
 
                         @Override
-                        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp,
-                                ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
-                            while (rcvUp.hasMore() && rcvDown.hasSlot()) rcvDown.offerMessage(rcvUp.takeMessage());
-                            while (sndUp.hasMore() && sndDown.hasSlot()) sndDown.offerMessage(sndUp.takeMessage());
+                        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+                            while (rcvUp.hasMore() && rcvDown.hasSlot())
+                                rcvDown.offerMessage(rcvUp.takeMessage());
+                            while (sndUp.hasMore() && sndDown.hasSlot())
+                                sndDown.offerMessage(sndUp.takeMessage());
 
                             return ProtoStatus.Next;
                         }
@@ -74,15 +70,16 @@ public class TcpHalfClosureTest {
                         }
 
                         @Override
-                        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp,
-                                ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
-                            while (rcvUp.hasMore() && rcvDown.hasSlot()) rcvDown.offerMessage(rcvUp.takeMessage());
-                            while (sndUp.hasMore() && sndDown.hasSlot()) sndDown.offerMessage(sndUp.takeMessage());
+                        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+                            while (rcvUp.hasMore() && rcvDown.hasSlot())
+                                rcvDown.offerMessage(rcvUp.takeMessage());
+                            while (sndUp.hasMore() && sndDown.hasSlot())
+                                sndDown.offerMessage(sndUp.takeMessage());
 
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 try (Socket peer = listener.accept()) {
                     assertTrue(requested.await(3, TimeUnit.SECONDS));
                     assertFalse(closedDirection.await(100, TimeUnit.MILLISECONDS), "Shutdown overtook activation");
@@ -130,12 +127,13 @@ public class TcpHalfClosureTest {
     public void outputShutdownFlushesAcceptedBytesAndStillReceives() throws Exception {
         try (Fixture f = new Fixture(false)) {
             byte[] bytes = new byte[256 * 1024];
-            for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) i;
+            for (int i = 0; i < bytes.length; i++)
+                bytes[i] = (byte) i;
             Future<?> send = f.channel.sendData(ByteBuf.wrap(bytes));
             Future<NetChannel> shutdown = f.channel.shutdownOutput();
             assertSame(shutdown, f.channel.shutdownOutput());
             assertFalse(f.channel.isWritable());
-            assertTrue(f.channel.sendData(new byte[] { 99 }).getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, f.channel.sendData(new byte[] { 99 }).getCause());
             assertArrayEquals(bytes, f.peer.getInputStream().readAllBytes());
             send.get(3, TimeUnit.SECONDS);
             shutdown.get(3, TimeUnit.SECONDS);
@@ -162,7 +160,7 @@ public class TcpHalfClosureTest {
             f.closed.get(3, TimeUnit.SECONDS);
 
             assertTrue(shutdown.isDone());
-            assertTrue(shutdown.getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, shutdown.getCause());
             assertEquals(0, pending.refCnt());
             assertEquals(0, f.outputEvents.get());
         }
@@ -180,7 +178,8 @@ public class TcpHalfClosureTest {
             }
             CompletableFuture.allOf(callers).get(3, TimeUnit.SECONDS);
             Future<NetChannel> first = futures.get(0);
-            for (Future<NetChannel> future : futures) assertSame(first, future);
+            for (Future<NetChannel> future : futures)
+                assertSame(first, future);
             first.get(3, TimeUnit.SECONDS);
 
             assertEquals(1, f.inputEvents.get());
@@ -234,7 +233,8 @@ public class TcpHalfClosureTest {
             }
             CompletableFuture.allOf(callers).get(3, TimeUnit.SECONDS);
             Future<NetChannel> first = futures.get(0);
-            for (Future<NetChannel> future : futures) assertSame(first, future);
+            for (Future<NetChannel> future : futures)
+                assertSame(first, future);
             first.get(3, TimeUnit.SECONDS);
 
             assertEquals(1, f.farewells.get());
@@ -292,23 +292,23 @@ public class TcpHalfClosureTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final NetManager manager = new NetManager();
-        private final ServerSocket listener = new ServerSocket();
+        private final NetManager             manager  = new NetManager();
+        private final ServerSocket           listener = new ServerSocket();
         private final BlockingQueue<Integer> received = new LinkedBlockingQueue<>();
-        private final List<Throwable> errors = new CopyOnWriteArrayList<>();
+        private final List<Throwable>        errors   = new CopyOnWriteArrayList<>();
 
-        private final CountDownLatch inputEvent = new CountDownLatch(1);
-        private final AtomicInteger inputEvents = new AtomicInteger();
-        private final AtomicInteger outputEvents = new AtomicInteger();
-        private final AtomicInteger farewells = new AtomicInteger();
-        private final CompletableFuture<Void> closed = new CompletableFuture<>();
+        private final CountDownLatch          inputEvent   = new CountDownLatch(1);
+        private final AtomicInteger           inputEvents  = new AtomicInteger();
+        private final AtomicInteger           outputEvents = new AtomicInteger();
+        private final AtomicInteger           farewells    = new AtomicInteger();
+        private final CompletableFuture<Void> closed       = new CompletableFuture<>();
 
-        private volatile boolean closeOnOutputEvent;
-        private boolean gracefulEventClose;
+        private volatile boolean          closeOnOutputEvent;
+        private          boolean          gracefulEventClose;
         private volatile RuntimeException outputFailure;
 
         private final NetChannel channel;
-        private final Socket peer;
+        private final Socket     peer;
 
         private Fixture(boolean blockOutput) throws Exception {
             this.listener.bind(new InetSocketAddress("127.0.0.1", 0));
@@ -316,13 +316,13 @@ public class TcpHalfClosureTest {
             this.channel = this.manager.connectAsync(this.listener.getLocalSocketAddress(), ctx -> {
                 ctx.addLast("application", new ProtoDuplex<ByteBuf, Object, ByteBuf, ByteBuf>() {
                     @Override
-                    public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp,
-                            ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+                    public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
                         if (isRcv) {
                             while (rcvUp.hasMore()) {
                                 ByteBuf bytes = rcvUp.takeMessage();
                                 try {
-                                    for (byte value : bytes.asByteArray()) received.add(value & 255);
+                                    for (byte value : bytes.asByteArray())
+                                        received.add(value & 255);
                                 } finally {
                                     bytes.release();
                                 }
@@ -330,7 +330,8 @@ public class TcpHalfClosureTest {
                         } else if (outputFailure != null) {
                             throw outputFailure;
                         } else if (!blockOutput) {
-                            while (sndUp.hasMore() && sndDown.hasSlot()) sndDown.offerMessage(sndUp.takeMessage());
+                            while (sndUp.hasMore() && sndDown.hasSlot())
+                                sndDown.offerMessage(sndUp.takeMessage());
                         }
                         return ProtoStatus.Next;
                     }
@@ -361,7 +362,7 @@ public class TcpHalfClosureTest {
                 });
                 ctx.getChannel().onClose(ignored -> this.closed.complete(null));
                 ctx.getChannel().subscribe(data -> !data.isSuccess(), SubscribeMode.SYNC, data -> this.errors.add(data.getError()));
-            }, SoConfig.TCP()).get(3, TimeUnit.SECONDS);
+            }, TcpProvider.newConfig()).get(3, TimeUnit.SECONDS);
             this.peer = this.listener.accept();
             this.peer.setSoTimeout(3000);
         }

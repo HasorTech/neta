@@ -28,6 +28,7 @@ package net.hasor.neta.channel;
  * @see PlayLoad
  * @see SubscribeMode
  * @see SoChannel#subscribe
+ * @see SoContext#subscribeEvent
  */
 @FunctionalInterface
 public interface PlayLoadListener extends java.util.EventListener {

@@ -22,9 +22,12 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 
 /**
@@ -61,7 +64,7 @@ public class AbstractSoTest {
     }
 
     public static TcpSoConfig tcpConfig(int sndSize, int rcvSize) {
-        TcpSoConfig tcpConf = SoConfig.TCP();
+        TcpSoConfig tcpConf = TcpProvider.newConfig();
         tcpConf.setSwapRcvBuf(rcvSize);
         tcpConf.setSwapSndBuf(sndSize);
         tcpConf.setSoReadTimeoutMs(1000);
@@ -73,7 +76,7 @@ public class AbstractSoTest {
     }
 
     public static UdpSoConfig udpConfig(int sndSize, int rcvSize) {
-        UdpSoConfig udpConf = SoConfig.UDP();
+        UdpSoConfig udpConf = UdpProvider.newConfig();
         udpConf.setSoRcvBuf(rcvSize);
         udpConf.setSoSndBuf(sndSize);
         udpConf.setSoReadTimeoutMs(1000);
@@ -151,7 +154,7 @@ public class AbstractSoTest {
     }
 
     public static QuicSoConfig quicConfig() {
-        QuicSoConfig config = SoConfig.QUIC().setTicketPolicy(QuicTicketPolicy.REJECT);
+        QuicSoConfig config = QuicProvider.newConfig().setTicketPolicy(QuicTicketPolicy.REJECT);
         config.setRcvPacketSize(65535);
         config.setSoReadTimeoutMs(1000);  // align with UDP/TCP config
         config.setSoWriteTimeoutMs(1000); // align with UDP/TCP config

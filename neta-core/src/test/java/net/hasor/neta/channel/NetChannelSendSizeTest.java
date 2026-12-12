@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -28,13 +29,14 @@ public class NetChannelSendSizeTest {
     public static Collection<Object[]> modes() {
         List<Object[]> modes = new ArrayList<>();
         for (String kind : new String[] { "buffer", "array", "nio", "mixed" }) {
-            for (boolean encoded : new boolean[] { false, true }) modes.add(new Object[] { kind, encoded });
+            for (boolean encoded : new boolean[] { false, true })
+                modes.add(new Object[] { kind, encoded });
         }
 
         return modes;
     }
 
-    private final String kind;
+    private final String  kind;
     private final boolean encoded;
 
     public NetChannelSendSizeTest(String kind, boolean encoded) {
@@ -55,7 +57,8 @@ public class NetChannelSendSizeTest {
         try (ServerSocket server = new ServerSocket()) {
             server.bind(new InetSocketAddress("127.0.0.1", 0));
             server.setSoTimeout(3000);
-            NetChannel channel = manager.connectSync(server.getLocalSocketAddress(), ctx -> { }, SoConfig.TCP());
+            NetChannel channel = manager.connectSync(server.getLocalSocketAddress(), ctx -> {
+            }, TcpProvider.newConfig());
             try (Socket peer = server.accept()) {
                 peer.setSoTimeout(3000);
                 for (int count : new int[] { 2047, 2048, 2049, 4097 }) {
@@ -110,17 +113,19 @@ public class NetChannelSendSizeTest {
                                 assertTrue(writable.isDone());
                                 assertNull(writable.getCause());
                                 assertSame(channel, writable.getResult());
-                                for (ByteBuf source : observed) assertEquals(1, source.refCnt());
+                                for (ByteBuf source : observed)
+                                    assertEquals(1, source.refCnt());
                             } finally {
                                 channel.wContext.purge(cancelled);
                             }
                         }
                     } finally {
-                        for (ByteBuf source : observed) source.release();
+                        for (ByteBuf source : observed)
+                            source.release();
                     }
 
                     byte[] marker = { 1, 2, 3, 4 };
-                    channel.sendData((Object) marker).get(3, TimeUnit.SECONDS);
+                    channel.sendData(marker).get(3, TimeUnit.SECONDS);
                     assertArrayEquals(marker, peer.getInputStream().readNBytes(marker.length));
                     // The write Future can complete before the transport retires its byte count.
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);

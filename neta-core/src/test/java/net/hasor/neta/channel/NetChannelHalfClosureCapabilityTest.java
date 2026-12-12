@@ -16,9 +16,10 @@ import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelHalfClosureCapabilityTest {
     @Test
@@ -144,7 +145,7 @@ public class NetChannelHalfClosureCapabilityTest {
         try (Fixture f = new Fixture(true, false)) {
             Future<?> rejected = f.channel.shutdownOutput();
             assertTrue(rejected.isDone());
-            assertTrue(rejected.getCause() instanceof UnsupportedOperationException);
+            assertInstanceOf(UnsupportedOperationException.class, rejected.getCause());
             assertEquals(0, f.transport.outputShutdowns.get());
             f.assertOpen();
             f.assertNoCloseEvents();
@@ -171,7 +172,7 @@ public class NetChannelHalfClosureCapabilityTest {
         try (Fixture f = new Fixture(false, true)) {
             Future<?> rejected = f.channel.shutdownInput();
             assertTrue(rejected.isDone());
-            assertTrue(rejected.getCause() instanceof UnsupportedOperationException);
+            assertInstanceOf(UnsupportedOperationException.class, rejected.getCause());
             assertEquals(0, f.transport.inputShutdowns.get());
             f.assertOpen();
             f.assertNoCloseEvents();
@@ -267,35 +268,36 @@ public class NetChannelHalfClosureCapabilityTest {
             f.closed.get(3, TimeUnit.SECONDS);
 
             assertTrue(shutdown.isDone());
-            assertTrue(shutdown.getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, shutdown.getCause());
             assertEquals(0, buffered.refCnt());
             assertEquals(1, f.transport.closes.get());
         }
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final SoContextService context = WriteRetryTestHelper.createContextService();
-        private final AtomicInteger inputEvents = new AtomicInteger();
-        private final AtomicInteger outputEvents = new AtomicInteger();
-        private final AtomicInteger farewells = new AtomicInteger();
-        private final CompletableFuture<Void> closed = new CompletableFuture<>();
-        private final List<Integer> received = new CopyOnWriteArrayList<>();
-        private final List<Boolean> outputClosedAtEvent = new CopyOnWriteArrayList<>();
-        private final TestTransport transport;
-        private final NetChannel channel;
-        private volatile boolean holdInput;
-        private volatile boolean holdOutput;
+        private final    SoContextService        context             = WriteRetryTestHelper.createContextService();
+        private final    AtomicInteger           inputEvents         = new AtomicInteger();
+        private final    AtomicInteger           outputEvents        = new AtomicInteger();
+        private final    AtomicInteger           farewells           = new AtomicInteger();
+        private final    CompletableFuture<Void> closed              = new CompletableFuture<>();
+        private final    List<Integer>           received            = new CopyOnWriteArrayList<>();
+        private final    List<Boolean>           outputClosedAtEvent = new CopyOnWriteArrayList<>();
+        private final    TestTransport           transport;
+        private final    NetChannel              channel;
+        private volatile boolean                 holdInput;
+        private volatile boolean                 holdOutput;
 
         private Fixture(boolean inputSupported, boolean outputSupported) throws Throwable {
             this.transport = new TestTransport(inputSupported, outputSupported);
             this.channel = new NetChannel(1L, new NetMonitor(), null, ctx -> ctx.addLast("observer", new ProtoDuplex<Object, Object, ByteBuf, ByteBuf>() {
                 @Override
-                public ProtoStatus onMessage(ProtoContext ctx, boolean isRcv, ProtoRcvQueue<Object> rcvUp,
-                        ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+                public ProtoStatus onMessage(ProtoContext ctx, boolean isRcv, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
                     if (!holdInput) {
-                        while (rcvUp.hasMore()) received.add((Integer) rcvUp.takeMessage());
+                        while (rcvUp.hasMore())
+                            received.add((Integer) rcvUp.takeMessage());
                     }
-                    while (!holdOutput && sndUp.hasMore() && sndDown.hasSlot()) sndDown.offerMessage(sndUp.takeMessage());
+                    while (!holdOutput && sndUp.hasMore() && sndDown.hasSlot())
+                        sndDown.offerMessage(sndUp.takeMessage());
 
                     return ProtoStatus.Next;
                 }
@@ -362,32 +364,71 @@ public class NetChannelHalfClosureCapabilityTest {
     }
 
     private static final class TestTransport implements AsyncChannel {
-        private final boolean inputSupported;
-        private final boolean outputSupported;
-        private final SoConfig config = SoConfig.TCP();
-        private final AtomicInteger inputShutdowns = new AtomicInteger();
-        private final AtomicInteger outputShutdowns = new AtomicInteger();
-        private final AtomicInteger closes = new AtomicInteger();
-        private final List<byte[]> sent = new CopyOnWriteArrayList<>();
-        private volatile IOException inputFailure;
-        private volatile boolean inputShutdown;
-        private Future<Void> pendingInput;
+        private final    boolean       inputSupported;
+        private final    boolean       outputSupported;
+        private final    SoConfig      config          = TcpProvider.newConfig();
+        private final    AtomicInteger inputShutdowns  = new AtomicInteger();
+        private final    AtomicInteger outputShutdowns = new AtomicInteger();
+        private final    AtomicInteger closes          = new AtomicInteger();
+        private final    List<byte[]>  sent            = new CopyOnWriteArrayList<>();
+        private volatile IOException   inputFailure;
+        private volatile boolean       inputShutdown;
+        private          Future<Void>  pendingInput;
 
         private TestTransport(boolean inputSupported, boolean outputSupported) {
             this.inputSupported = inputSupported;
             this.outputSupported = outputSupported;
         }
 
-        @Override public long getChannelId() { return 1L; }
-        @Override public SoConfig getSoConfig() { return this.config; }
-        @Override public SocketAddress getLocalAddress() { return null; }
-        @Override public SocketAddress getRemoteAddress() { return null; }
-        @Override public boolean isOpen() { return this.closes.get() == 0; }
-        @Override public void close() { this.closes.incrementAndGet(); }
-        @Override public boolean isInputShutdown() { return this.inputShutdown; }
-        @Override public boolean isOutputShutdown() { return this.outputShutdowns.get() != 0; }
-        @Override public boolean supportsInputShutdown() { return this.inputSupported; }
-        @Override public boolean supportsOutputShutdown() { return this.outputSupported; }
+        @Override
+        public long getChannelId() {
+            return 1L;
+        }
+
+        @Override
+        public SoConfig getSoConfig() {
+            return this.config;
+        }
+
+        @Override
+        public SocketAddress getLocalAddress() {
+            return null;
+        }
+
+        @Override
+        public SocketAddress getRemoteAddress() {
+            return null;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return this.closes.get() == 0;
+        }
+
+        @Override
+        public void close() {
+            this.closes.incrementAndGet();
+        }
+
+        @Override
+        public boolean isInputShutdown() {
+            return this.inputShutdown;
+        }
+
+        @Override
+        public boolean isOutputShutdown() {
+            return this.outputShutdowns.get() != 0;
+        }
+
+        @Override
+        public boolean supportsInputShutdown() {
+            return this.inputSupported;
+        }
+
+        @Override
+        public boolean supportsOutputShutdown() {
+            return this.outputSupported;
+        }
 
         @Override
         public Future<Void> shutdownInput() throws IOException {
@@ -412,7 +453,8 @@ public class NetChannelHalfClosureCapabilityTest {
         public void write(NetChannel channel, SoSndContext queue) {
             SoSndData data;
             while ((data = queue.popData()) != null) {
-                while (data.hasReadable()) this.sent.add(data.transferPull());
+                while (data.hasReadable())
+                    this.sent.add(data.transferPull());
                 data.completed();
             }
         }

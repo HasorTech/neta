@@ -27,7 +27,7 @@ public class TcpListenerTest extends AbstractSoTest {
         NetManager server = new NetManager();
         try {
             for (int index = 0; index < 4; index++) {
-                NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpSoConfig.TCP());
+                NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpProvider.newConfig());
                 int port = listen.getListenPort();
                 org.junit.jupiter.api.Assertions.assertTrue(port > 0, "listener returned the requested zero port");
                 org.junit.jupiter.api.Assertions.assertEquals(new InetSocketAddress("127.0.0.1", port), listen.getLocalAddr());
@@ -87,7 +87,7 @@ public class TcpListenerTest extends AbstractSoTest {
     public void suspendTest_1() throws Throwable {
         NetManager server = new NetManager(globalConf());
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpSoConfig.TCP());
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpProvider.newConfig());
             BlockingQueue<SoChannel<?>> accepted = new LinkedBlockingQueue<>();
             listen.onAccept(accepted::add);
             try (Socket client1 = new Socket("127.0.0.1", listen.getListenPort()); Socket client2 = new Socket("127.0.0.1", listen.getListenPort())) {
@@ -120,8 +120,8 @@ public class TcpListenerTest extends AbstractSoTest {
     public void acceptListener_1() throws Throwable {
         NetManager server = new NetManager();
         try {
-            NetListen listen1 = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpSoConfig.TCP());
-            NetListen listen2 = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpSoConfig.TCP());
+            NetListen listen1 = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpProvider.newConfig());
+            NetListen listen2 = server.bind(new InetSocketAddress("127.0.0.1", safePort()), ProtoHelper.standard().build(), TcpProvider.newConfig());
             BlockingQueue<SoChannel<?>> accepted1 = new LinkedBlockingQueue<>();
             BlockingQueue<SoChannel<?>> accepted2 = new LinkedBlockingQueue<>();
             listen1.onAccept(accepted1::add);

@@ -18,6 +18,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -35,7 +36,7 @@ public class NetChannelCloseCompletionTest {
             listener.bind(new InetSocketAddress("127.0.0.1", 0));
             listener.setSoTimeout(3000);
             NetChannel channel = neta.connectSync(listener.getLocalSocketAddress(), context -> {
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(3000);

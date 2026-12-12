@@ -51,7 +51,7 @@ final class CloseTaskProbe implements AutoCloseable {
 
     NetChannel connectTcp(SocketAddress address, ProtoInitializer initializer) throws Throwable {
         this.tcp = new TcpProvider(this.manager);
-        return this.connect(this.tcp, address, initializer, SoConfig.TCP());
+        return this.connect(this.tcp, address, initializer, TcpProvider.newConfig());
     }
 
     private NetChannel connect(AsyncChannelProvider provider, SocketAddress address, ProtoInitializer initializer, SoConfig config) throws Throwable {

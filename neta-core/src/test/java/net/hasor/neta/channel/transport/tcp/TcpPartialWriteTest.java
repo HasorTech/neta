@@ -14,10 +14,9 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class TcpPartialWriteTest {
     @Test
@@ -31,11 +30,12 @@ public class TcpPartialWriteTest {
             server.setReceiveBufferSize(1024);
             server.bind(new InetSocketAddress("127.0.0.1", 0));
             server.setSoTimeout(3000);
-            TcpSoConfig config = SoConfig.TCP();
+            TcpSoConfig config = TcpProvider.newConfig();
             config.setSoSndBuf(1024);
             config.setSwapSndBuf(65536);
             config.setSoWriteTimeoutMs(-1);
-            NetChannel channel = manager.connectAsync(server.getLocalSocketAddress(), ctx -> { }, config).get(3, TimeUnit.SECONDS);
+            NetChannel channel = manager.connectAsync(server.getLocalSocketAddress(), ctx -> {
+            }, config).get(3, TimeUnit.SECONDS);
             try (Socket peer = server.accept()) {
                 peer.setSoTimeout(5000);
                 byte[] payload = new byte[65536];

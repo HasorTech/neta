@@ -80,8 +80,8 @@ public class SslNegotiatedProtocolTest {
         try (Pair pair = new Pair(true, true)) {
             assertEquals(protocol, pair.server.getProtocol());
             assertEquals(protocol, pair.client.getProtocol());
-            ((SslConfig) pair.server.getConfig()).setProtocols(new String[] { "TLSv1.3", "TLSv1.2" });
-            ((SslConfig) pair.client.getConfig()).setProtocols(new String[] { "TLSv1" });
+            pair.server.getConfig().setProtocols(new String[] { "TLSv1.3", "TLSv1.2" });
+            pair.client.getConfig().setProtocols(new String[] { "TLSv1" });
 
             assertEquals(protocol, pair.server.getProtocol());
             assertEquals(protocol, pair.client.getProtocol());
@@ -136,7 +136,7 @@ public class SslNegotiatedProtocolTest {
 
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-                    if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                    if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                         ready.complete(context.context(SslContext.class));
                     }
                     return super.onEvent(context, event, isRcv);

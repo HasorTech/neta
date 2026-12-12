@@ -54,6 +54,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     private final      Object[]            singleRcvBuf        = new Object[1]; // reusable 1-element array for single RCV
     protected volatile int                 readWaiters;
     private            long                readGeneration; // guarded by readTimeoutSyncObj
+    private            boolean             inputClosePublished;
     private            boolean             outputCloseNotified; // Protocol event delivery, not transport state.
     private volatile   Future<NetChannel>  outputShutdownFuture;
     private            Future<NetChannel>  inputShutdownFuture;
@@ -657,8 +658,14 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             }
             this.close();
         } else if (this.protoStack.isInputComplete()) {
+            boolean publish = !this.inputClosePublished;
+            this.inputClosePublished = true;
+            SoInputCloseEvent inputClosed = this.inputCloseEvent();
             if (this.inputShutdownFuture != null) {
                 this.inputShutdownFuture.completed(this);
+            }
+            if (publish) {
+                this.soContext.publishEvent(SoEventObject.of(this, SoInputCloseEvent.class, inputClosed));
             }
             if (this.isOutputClosed()) {
                 this.close();
@@ -713,10 +720,11 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         try {
             if (isRcv && event.getData() instanceof SoInputCloseEvent) {
                 this.notifyInputClosed();
-            } else if (isRcv) {
-                this.protoStack.onRcvEvent(this.protoCtx, stackName, event);
             } else {
-                this.protoStack.onSndEvent(this.protoCtx, stackName, event);
+                boolean reachedBoundary = isRcv ? this.protoStack.onRcvEvent(this.protoCtx, stackName, event) : this.protoStack.onSndEvent(this.protoCtx, stackName, event);
+                if (reachedBoundary) {
+                    this.soContext.publishEvent(event);
+                }
             }
         } catch (Throwable error) {
             SoException failure = error instanceof SoException ? (SoException) error : isRcv ? new SoRcvException(error.getMessage(), error) : new SoSndException(error.getMessage(), error);
@@ -1268,6 +1276,15 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             }
         }
         return false;
+    }
+
+    /** Schedules a flush through the channel pipeline after a protocol deadline. */
+    public Timeout scheduleFlush(String stackName, long delay, TimeUnit unit) {
+        return this.soContext.scheduleTimeout(timeout -> {
+            if (!this.isClose()) {
+                this.flush(stackName);
+            }
+        }, delay, unit);
     }
 
     /**

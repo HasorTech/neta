@@ -26,6 +26,7 @@ import net.hasor.neta.codec.ssl.SoSslUtils;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslProtocol;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import static net.hasor.neta.codec.AbstractSoTest.*;
 
 /**
@@ -40,18 +41,22 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
         ByteBuffer sslOutNetBuffer = ByteBuffer.allocate(sslSession.getPacketBufferSize());
         ByteBuffer sslInAppBuffer = ByteBuffer.allocate(sslSession.getApplicationBufferSize());
         ByteBuffer sslInNetBuffer = ByteBuffer.allocate(sslSession.getPacketBufferSize());
+        sslInNetBuffer.limit(0);
 
         sslEngine.beginHandshake();
         while (true) {
             SSLEngineResult.HandshakeStatus result = sslEngine.getHandshakeStatus();
-            if (StringUtils.equals(result.name(), "NEED_UNWRAP")) {
-                sslInNetBuffer.clear();
-                udpClient.read(sslInNetBuffer);
-                sslInNetBuffer.flip();
+            if (result == SSLEngineResult.HandshakeStatus.NEED_UNWRAP) {
+                // A single UDP datagram can contain multiple DTLS records.
+                if (!sslInNetBuffer.hasRemaining()) {
+                    sslInNetBuffer.clear();
+                    udpClient.read(sslInNetBuffer);
+                    sslInNetBuffer.flip();
+                }
                 result = sslEngine.unwrap(sslInNetBuffer, sslInAppBuffer).getHandshakeStatus();
-            } else if (StringUtils.equals(result.name(), "NEED_UNWRAP_AGAIN")) {
+            } else if (result == SSLEngineResult.HandshakeStatus.NEED_UNWRAP_AGAIN) {
                 result = sslEngine.unwrap(sslInNetBuffer, sslInAppBuffer).getHandshakeStatus();
-            } else if (StringUtils.equals(result.name(), "NEED_WRAP")) {
+            } else if (result == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
                 sslOutNetBuffer.clear();
                 SSLEngineResult wrap = sslEngine.wrap(sslOutAppBuffer, sslOutNetBuffer);
                 if (wrap.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
@@ -62,18 +67,19 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
                 result = wrap.getHandshakeStatus();
                 sslOutNetBuffer.flip();
                 udpClient.send(sslOutNetBuffer, address);
-            } else if (StringUtils.equals(result.name(), "NEED_TASK")) {
+            } else if (result == SSLEngineResult.HandshakeStatus.NEED_TASK) {
                 sslEngine.getDelegatedTask().run();
                 result = sslEngine.getHandshakeStatus();
             }
 
-            if (StringUtils.equals(result.name(), "FINISHED")) {
+            if (result == SSLEngineResult.HandshakeStatus.FINISHED) {
                 return;
             }
         }
     }
 
     @Test
+    @Timeout(15)
     public void jvm_2_neta() throws Exception {
         int safePort = safePort();
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
@@ -82,33 +88,26 @@ public class UdpJvm2NetaTest extends AbstractSslTest {
         // server
         List<String> rcvMessage = new ArrayList<>();
         ProtoInitializer serverProto = SoSslUtils.udpSslSocketProtoStack(sslConf, new MyRcvToListProtoHandler(rcvMessage));
-        NetManager neta = new NetManager(globalConf());
-        neta.bind(address, serverProto, udpConfig(4096, 4096));
+        try (NetManager neta = new NetManager(globalConf()); DatagramChannel udpClient = DatagramChannel.open()) {
+            neta.bind(address, serverProto, udpConfig(4096, 4096));
+            udpClient.connect(address);
 
-        // client
-        DatagramChannel udpClient = DatagramChannel.open();
-        udpClient.connect(address);
+            SSLContext sslContext = SoSslUtils.sslContext(SslProtocol.DTLS_v1_2);
+            SSLEngine sslEngine = sslContext.createSSLEngine("127.0.0.1", safePort);
+            sslEngine.setUseClientMode(true);
+            sslHandshake(sslEngine, udpClient, address);
 
-        // ssl
-        SSLContext sslContext = SoSslUtils.sslContext(SslProtocol.DTLS_v1_2);
-        SSLEngine sslEngine = sslContext.createSSLEngine("127.0.0.1", safePort);
-        sslEngine.setUseClientMode(true);
-        sslHandshake(sslEngine, udpClient, address);
+            SSLSession sslSession = sslEngine.getSession();
+            ByteBuffer sslOutAppBuffer = ByteBuffer.allocate(sslSession.getApplicationBufferSize());
+            ByteBuffer sslOutNetBuffer = ByteBuffer.allocate(sslSession.getPacketBufferSize());
+            sslOutAppBuffer.put("Hello Server, this message form client.\n".getBytes());
+            sslOutAppBuffer.flip();
+            sslEngine.wrap(sslOutAppBuffer, sslOutNetBuffer).getHandshakeStatus();
+            sslOutNetBuffer.flip();
+            udpClient.send(sslOutNetBuffer, address);
 
-        // snd data
-        SSLSession sslSession = sslEngine.getSession();
-        ByteBuffer sslOutAppBuffer = ByteBuffer.allocate(sslSession.getApplicationBufferSize());
-        ByteBuffer sslOutNetBuffer = ByteBuffer.allocate(sslSession.getPacketBufferSize());
-        sslOutAppBuffer.put("Hello Server, this message form client.\n".getBytes());
-        sslOutAppBuffer.flip();
-        sslEngine.wrap(sslOutAppBuffer, sslOutNetBuffer).getHandshakeStatus();
-        sslOutNetBuffer.flip();
-        udpClient.send(sslOutNetBuffer, address);
-
-        // wait finish
-        ThreadUtils.sleep(500);
-        assert StringUtils.equals(rcvMessage.get(0), "Hello Server, this message form client.");
-        neta.shutdown();
-        udpClient.close();
+            ThreadUtils.sleep(500);
+            assert StringUtils.equals(rcvMessage.get(0), "Hello Server, this message form client.");
+        }
     }
 }

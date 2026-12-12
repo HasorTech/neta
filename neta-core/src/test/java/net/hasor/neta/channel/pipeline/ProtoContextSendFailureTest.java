@@ -19,6 +19,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -143,7 +144,7 @@ public class ProtoContextSendFailureTest {
                     encoder.config(ctx);
                 }
                 configure(ctx, depth, leaf);
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             try (Socket peer = server.accept()) {
                 peer.setSoTimeout(5000);

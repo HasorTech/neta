@@ -80,7 +80,7 @@ public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
-                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             capturedEvent.set((SslHandshakeEvent) event.getData());
                             eventLatch.countDown();
                         }

@@ -9,12 +9,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -84,12 +80,13 @@ public class NetManagerProviderLifecycleTest {
     public void shutdownRejectsPreviouslyUnusedTransportWithoutCreatingAProvider() throws Exception {
         TestManager manager = new TestManager();
         manager.shutdown();
-        net.hasor.cobble.concurrent.future.Future<NetChannel> result = manager.connectAsync(new InetSocketAddress("127.0.0.1", 9), ctx -> fail("closed manager initialized a connection"), SoConfig.TCP());
+        net.hasor.cobble.concurrent.future.Future<NetChannel> result = manager.connectAsync(new InetSocketAddress("127.0.0.1", 9), ctx -> fail("closed manager initialized a connection"), TcpProvider.newConfig());
         assertTrue(result.isDone());
-        assertTrue(result.getCause() instanceof SoCloseException);
+        assertInstanceOf(SoCloseException.class, result.getCause());
 
         try {
-            manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> { }, SoConfig.TCP());
+            manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, TcpProvider.newConfig());
             fail("closed manager created a listener");
         } catch (SoCloseException expected) {
             assertEquals(0, manager.providerCount());

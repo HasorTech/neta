@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
+import java.io.Closeable;
 import java.net.SocketAddress;
 import java.util.*;
 import java.util.concurrent.*;
@@ -14,13 +15,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.timer.HashedWheelTimer;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.cobble.concurrent.timer.TimerTask;
+import net.hasor.cobble.function.Release;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
+import net.hasor.neta.bytebuf.ReferenceHolder;
 
 /**
  * Default implementation of {@link SoContext} and the shared runtime container for a single
@@ -44,7 +49,8 @@ public class SoContextService implements SoContext {
     private final        NetManager           manager;
     private final        ByteBufAllocator     allocator;
 
-    private final Queue<SubscriptionEntry> listeners = new ConcurrentLinkedQueue<>();
+    private final Queue<SubscriptionEntry> listeners      = new ConcurrentLinkedQueue<>();
+    private final Queue<SubscriptionEntry> eventListeners = new ConcurrentLinkedQueue<>();
 
     private final    HashedWheelTimer        globalTimer;
     private final    ExecutorService         ioExecutor;
@@ -242,9 +248,94 @@ public class SoContextService implements SoContext {
         }
 
         mode = (mode == null) ? SubscribeMode.ASYNC : mode;
-        SubscriptionEntry subscription = new SubscriptionEntry(select, mode, listener);
+        SubscriptionEntry subscription = new SubscriptionEntry(this.listeners, select, mode, listener, SoContextService::retainMessage, SoContextService::releaseMessage);
         this.listeners.add(subscription);
         return subscription;
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(long channelId, PlayLoadListener listener) {
+        return this.subscribeEvent(channelId, SubscribeMode.ASYNC, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(long channelId, SubscribeMode mode, PlayLoadListener listener) {
+        return this.subscribeEvent(payload -> payload.getSource().getChannelId() == channelId, mode, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener) {
+        return this.subscribeEvent(select, SubscribeMode.ASYNC, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
+        if (listener == null) {
+            return null;
+        }
+
+        SubscribeMode delivery = mode == null ? SubscribeMode.ASYNC : mode;
+        SubscriptionEntry subscription = new SubscriptionEntry(this.eventListeners, select, delivery, listener, SoContextService::retainEvent, SoContextService::releaseEvent);
+        this.eventListeners.add(subscription);
+        return subscription;
+    }
+
+    void publishEvent(SoEvent event) {
+        // The close task sends this signal before draining pending protocol output.
+        if (this.eventListeners.isEmpty() || event.getData() == SoCloseEvent.INSTANCE) {
+            return;
+        }
+
+        Object payload = event.getData();
+        boolean syncOnly = !(payload instanceof ReferenceHolder) && (payload instanceof Release || payload instanceof Closeable);
+        PlayLoad notification = PlayLoadObject.ofEvent(event);
+        for (SubscriptionEntry listener : this.eventListeners) {
+            try {
+                if ((!syncOnly || listener.getSubscribeMode() == SubscribeMode.SYNC) && listener.matches(notification)) {
+                    listener.dispatch(notification);
+                }
+            } catch (Exception e) {
+                logger.error("event(" + event.getSource().getChannelId() + ") dispatch failed", e);
+            }
+        }
+    }
+
+    private static PlayLoad retainEvent(PlayLoad payload) {
+        SoEvent event = payload.getEvent();
+        if (event.getData() instanceof ReferenceHolder holder) {
+            SoEvent retainedEvent = SoEventObject.of(event.getSource(), event.getEventType(), holder.retain());
+            return PlayLoadObject.ofEvent(retainedEvent);
+        }
+        return payload;
+    }
+
+    private static void releaseEvent(PlayLoad payload) {
+        SoEvent event = payload.getEvent();
+        if (event.getData() instanceof ReferenceHolder holder) {
+            holder.release();
+        }
+    }
+
+    private void deliverPayload(PlayLoadListener listener, PlayLoad payload) {
+        try {
+            listener.onEvent(payload);
+        } catch (Exception e) {
+            String direction = payload.isInbound() ? "rcv" : payload.isOutbound() ? "snd" : "event";
+            logger.error(direction + "(" + payload.getSource().getChannelId() + ") trigger " + listener.getClass().getName() + " has error " + e.getMessage(), e);
+        }
+    }
+
+    private static PlayLoad retainMessage(PlayLoad payload) {
+        if (payload.isSuccess() && payload.getData() instanceof ByteBuf byteBuf) {
+            return PlayLoadObject.of(payload.getSource(), byteBuf.retain(), payload.isInbound(), payload.isOutbound());
+        }
+        return payload;
+    }
+
+    private static void releaseMessage(PlayLoad payload) {
+        if (payload.isSuccess() && payload.getData() instanceof ByteBuf byteBuf) {
+            byteBuf.release();
+        }
     }
 
     /** Trigger an event. */
@@ -269,7 +360,7 @@ public class SoContextService implements SoContext {
                         listener.dispatch(data);
                     }
                 } catch (Exception e) {
-                    logger.error(prefix + "(" + data.getSource().getChannelId() + ") trigger " + listener.listener.getClass().getName() + " has error " + e.getMessage(), e);
+                    logger.error(prefix + "(" + data.getSource().getChannelId() + ") dispatch failed: " + e.getMessage(), e);
                 }
             }
 
@@ -406,7 +497,11 @@ public class SoContextService implements SoContext {
      * @param unit time unit of the delay
      */
     protected void newTimeout(TimerTask task, long delay, TimeUnit unit) {
-        this.globalTimer.newTimeout(task, delay, unit);
+        this.scheduleTimeout(task, delay, unit);
+    }
+
+    Timeout scheduleTimeout(TimerTask task, long delay, TimeUnit unit) {
+        return this.globalTimer.newTimeout(task, delay, unit);
     }
 
     /**
@@ -540,6 +635,16 @@ public class SoContextService implements SoContext {
     }
 
     /**
+     * Reports a receive error to a channel from a transport's connection-wide notification.
+     * The channel may have already unregistered while the transport was traversing its children.
+     */
+    public void notifyRcvChannelException(NetChannel channel, SoException e) {
+        if (this.channelMap.get(channel.getChannelId()) == channel) {
+            this.doNotifyError(true, false, e, channel);
+        }
+    }
+
+    /**
      * Handle an exception raised by the outbound pipeline.
      * @param channelId target channel ID
      * @param doClose when {@code true}, close the channel after delivering the error
@@ -616,37 +721,40 @@ public class SoContextService implements SoContext {
     }
 
     private final class SubscriptionEntry implements SubscribeHolder {
-        private final Predicate<PlayLoad> select;
-        private final SubscribeMode       mode;
-        private final PlayLoadListener    listener;
-        private final Queue<PlayLoad>     eventQueue;
-        private final AtomicBoolean       draining;
-        private final AtomicBoolean       active;
+        private final Queue<SubscriptionEntry> owner;
+        private final Predicate<PlayLoad>      select;
+        private final SubscribeMode            mode;
+        private final PlayLoadListener         listener;
+        private final UnaryOperator<PlayLoad>  retain;
+        private final Consumer<PlayLoad>       release;
+        private final Queue<PlayLoad>          eventQueue;
+        private final AtomicBoolean            draining;
+        private final AtomicBoolean            active;
 
-        private SubscriptionEntry(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
+        private SubscriptionEntry(Queue<SubscriptionEntry> owner, Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener, UnaryOperator<PlayLoad> retain, Consumer<PlayLoad> release) {
+            this.owner = owner;
             this.select = select;
             this.mode = mode;
             this.listener = listener;
-
+            this.retain = retain;
+            this.release = release;
             this.eventQueue = mode == SubscribeMode.ASYNC ? new ConcurrentLinkedQueue<>() : null;
             this.draining = mode == SubscribeMode.ASYNC ? new AtomicBoolean(false) : null;
             this.active = new AtomicBoolean(true);
         }
 
-        /** {@inheritDoc} */
         @Override
         public SubscribeMode getSubscribeMode() {
             return this.mode;
         }
 
-        /** {@inheritDoc} */
         @Override
         public void unSubscribe() {
             this.active.set(false);
             if (this.eventQueue != null) {
                 this.discardQueuedEvents();
             }
-            SoContextService.this.listeners.remove(this);
+            this.owner.remove(this);
         }
 
         private boolean matches(PlayLoad data) {
@@ -655,37 +763,22 @@ public class SoContextService implements SoContext {
 
         private void dispatch(PlayLoad data) {
             if (this.mode == SubscribeMode.SYNC) {
-                this.listener.onEvent(data);
-            } else {
-                this.eventQueue.offer(this.retainForAsync(data));
-                this.scheduleDrain();
-            }
-        }
-
-        private PlayLoad retainForAsync(PlayLoad data) {
-            Object eventData = data.getData();
-            if (!(eventData instanceof ByteBuf byteBuf) || !data.isSuccess()) {
-                return data;
-            }
-
-            return PlayLoadObject.of(data.getSource(), byteBuf.retain(), data.isInbound(), data.isOutbound());
-        }
-
-        private void releaseAsyncPayload(PlayLoad data) {
-            if (data == null || !data.isSuccess()) {
+                SoContextService.this.deliverPayload(this.listener, data);
                 return;
             }
 
-            Object eventData = data.getData();
-            if (eventData instanceof ByteBuf) {
-                ((ByteBuf) eventData).release();
+            this.eventQueue.offer(this.retain.apply(data));
+            if (this.active.get()) {
+                this.scheduleDrain();
+            } else {
+                this.discardQueuedEvents();
             }
         }
 
         private void discardQueuedEvents() {
             PlayLoad next;
             while ((next = this.eventQueue.poll()) != null) {
-                this.releaseAsyncPayload(next);
+                this.release.accept(next);
             }
         }
 
@@ -699,7 +792,7 @@ public class SoContextService implements SoContext {
                     drainQueue();
                     finishTask();
                 }
-            }, this);
+            }, this).onFailed(f -> this.unSubscribe());
         }
 
         private void drainQueue() {
@@ -715,19 +808,9 @@ public class SoContextService implements SoContext {
                 }
 
                 try {
-                    this.listener.onEvent(next);
-                } catch (Exception e) {
-                    String prefix;
-                    if (next.isInbound()) {
-                        prefix = "rcv";
-                    } else if (next.isOutbound()) {
-                        prefix = "snd";
-                    } else {
-                        prefix = "event";
-                    }
-                    logger.error(prefix + "(" + next.getSource().getChannelId() + ") trigger " + this.listener.getClass().getName() + " has error " + e.getMessage(), e);
+                    SoContextService.this.deliverPayload(this.listener, next);
                 } finally {
-                    this.releaseAsyncPayload(next);
+                    this.release.accept(next);
                 }
             }
             this.discardQueuedEvents();

@@ -10,16 +10,64 @@ import java.util.ArrayList;
 import java.util.List;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  */
 public class ProtoSndTest extends AbstractStackTest {
+    @ParameterizedTest
+    @EnumSource(value = ProtoStatus.class, names = { "Next", "Stop" })
+    public void receiveOutputStartsAtItsQueuedEncoder(ProtoStatus receiveStatus) throws Throwable {
+        List<String> sendCalls = new ArrayList<>();
+        NetManager manager = new NetManager();
+        try {
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), stack -> {
+                stack.addLastEncoder("wire", (ProtoHandler<String, String>) (ctx, src, dst) -> {
+                    sendCalls.add("wire");
+                    dst.offerMessage("encoded " + src.takeMessage());
+                    return ProtoStatus.Next;
+                });
+                stack.addLast("reply", new ProtoDuplex<String, String, String, String>() {
+                    @Override
+                    public ProtoStatus onMessage(ProtoContext ctx, boolean isRcv, ProtoRcvQueue<String> rcvUp, ProtoSndQueue<String> rcvDown, ProtoRcvQueue<String> sndUp, ProtoSndQueue<String> sndDown) {
+                        if (isRcv) {
+                            sndDown.offerMessage("reply to " + rcvUp.takeMessage());
+                        } else {
+                            sendCalls.add("reply");
+                        }
+                        return ProtoStatus.Next;
+                    }
+                });
+                stack.addLast("application", new ProtoDuplex<String, String, String, String>() {
+                    @Override
+                    public ProtoStatus onMessage(ProtoContext ctx, boolean isRcv, ProtoRcvQueue<String> rcvUp, ProtoSndQueue<String> rcvDown, ProtoRcvQueue<String> sndUp, ProtoSndQueue<String> sndDown) {
+                        if (isRcv) {
+                            return receiveStatus;
+                        }
+                        sendCalls.add("application");
+                        return ProtoStatus.Stop;
+                    }
+                });
+            }, VrtSoConfig.asDefault());
+
+            assertArrayEquals(new Object[] { "encoded reply to request" }, channel.receiveDataAndReturning("request"));
+            assertEquals(List.of("application", "wire"), sendCalls);
+        } finally {
+            manager.shutdown();
+        }
+    }
+
     @Test
     public void nextTest_1() throws Throwable {
         List<String> decoderFinishCnt = new ArrayList<>();

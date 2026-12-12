@@ -317,6 +317,14 @@ public interface ProtoContext {
      */
     Future<?> flush();
 
+    /** Flush the SND pipeline starting at the named handler in this pipeline or routing branch. */
+    default Future<?> flush(String stackName) {
+        if (this.getChannel() instanceof NetChannel channel) {
+            return channel.flush(stackName);
+        }
+        throw new UnsupportedOperationException("only NetChannel support flush.");
+    }
+
     /** Return the ByteBufAllocator provided by SoContext. */
     ByteBufAllocator byteBufAllocator();
 

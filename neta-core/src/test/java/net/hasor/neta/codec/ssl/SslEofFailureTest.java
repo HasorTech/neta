@@ -96,7 +96,7 @@ public class SslEofFailureTest {
                     return false;
                 }
 
-                if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                     ready.complete(null);
                 }
                 return true;

@@ -6,12 +6,11 @@ import net.hasor.neta.bytebuf.ByteBuf;
 
 /** A complete message with the order flag carried by UDT4. Owns its payload buffer. */
 public final class UdtMessage implements Release {
-    static final int FIRST             = 0x80000000;
-    static final int LAST              = 0x40000000;
-    static final int ORDERED           = 0x20000000;
-    static final int MESSAGE_MASK      = 0x1fffffff;
-    static final int MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
-
+    static final  int     FIRST             = 0x80000000;
+    static final  int     LAST              = 0x40000000;
+    static final  int     ORDERED           = 0x20000000;
+    static final  int     MESSAGE_MASK      = 0x1fffffff;
+    static final  int     MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
     private final ByteBuf byteBuf;
     private final boolean ordered;
     private final int     timeToLiveMs;

@@ -109,10 +109,16 @@ public class ProtoBranchEventTest {
                 init.addLast("root-after", observer("root", true, consumer, events));
             }, VrtSoConfig.asServer());
             channel.subscribe(p -> p.getError() != null, SubscribeMode.SYNC, p -> failures.add(p.getError()));
+            List<Signal> subscribed = new ArrayList<>();
+            manager.subscribeEvent(payload -> payload.getEvent().getEventType() == Signal.class, SubscribeMode.SYNC, payload -> {
+                assertEquals(channel, payload.getSource());
+                subscribed.add((Signal) payload.getEvent().getData());
+            });
             channel.receiveData(1);
 
             assertTrue(failures.isEmpty(), failures.toString());
             assertEquals(expected, events);
+            assertEquals(consumer == null ? 1 : 0, subscribed.size());
         } finally {
             manager.shutdown();
         }

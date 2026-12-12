@@ -6,15 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
-import net.hasor.neta.channel.transport.quic.QuicSoConfig;
-import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
-import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 
 /**
  * Per-channel socket option configuration, including protocol type, buffer sizes, slot counts,
  * suspend flag, and timeout settings.
- * Instances can be created through the static factory methods {@link #TCP()}, {@link #UDP()},
- * and {@link #QUIC()}.
+ * Built-in transport providers expose factories for their protocol-specific configuration.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
@@ -22,16 +18,15 @@ public class SoConfig {
     // Listener settings.
     private final String  protocol;
     // Queue slot settings.
-    private       int     rcvSlotSize = -1;
-    private       int     sndSlotSize = -1;
-    private       boolean suspend     = false;
-
+    private       int     rcvSlotSize      = -1;
+    private       int     sndSlotSize      = -1;
+    private       boolean suspend          = false;
     // Socket settings.
-    private Integer soRcvBuf         = null; // SO_RCVBUF in bytes.
-    private Integer soSndBuf         = null; // SO_SNDBUF in bytes.
-    private Integer soReadTimeoutMs  = -1;   // Read-idle timeout in milliseconds.
-    private Integer soWriteTimeoutMs = -1;   // Write-idle timeout in milliseconds.
-    private int     connectTimeoutMs = 10 * 1000; // Connect timeout in milliseconds.
+    private       Integer soRcvBuf         = null; // SO_RCVBUF in bytes.
+    private       Integer soSndBuf         = null; // SO_SNDBUF in bytes.
+    private       Integer soReadTimeoutMs  = -1;   // Read-idle timeout in milliseconds.
+    private       Integer soWriteTimeoutMs = -1;   // Write-idle timeout in milliseconds.
+    private       int     connectTimeoutMs = 10 * 1000; // Connect timeout in milliseconds.
 
     /**
      * Create the base socket configuration for the specified protocol.
@@ -39,21 +34,6 @@ public class SoConfig {
      */
     protected SoConfig(String protocol) {
         this.protocol = protocol;
-    }
-
-    /** Create a TCP-specific configuration. */
-    public static TcpSoConfig TCP() {
-        return new TcpSoConfig();
-    }
-
-    /** Create a UDP-specific configuration. */
-    public static UdpSoConfig UDP() {
-        return new UdpSoConfig();
-    }
-
-    /** Create a QUIC-specific configuration. */
-    public static QuicSoConfig QUIC() {
-        return new QuicSoConfig();
     }
 
     /** Return the inbound slot count, where -1 means use the default value. */

@@ -53,7 +53,7 @@ public class UdpNeta2JvmTest {
         });
 
         //
-        UdpSoConfig udpConfig = UdpSoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(4096);
         NetManager neta = new NetManager(new NetConfig());
         ProtoInitializer initializer = ProtoHelper.standard().nextEncoder((ProtoHandler<String, ByteBuf>) (context, src, dst) -> {

@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.udp;
+import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import net.hasor.neta.channel.*;
 
@@ -31,5 +32,21 @@ public class UdpNetListen extends NetListen {
     protected UdpNetListen(long channelId, SocketAddress listenAddr, int listenPort, AsyncServerChannel channel,//
             ProtoInitializer initializer, SoContextService context, SoConfig soConfig) {
         super(channelId, listenAddr, listenPort, channel, initializer, context, soConfig);
+    }
+
+    UdpTransport transport() {
+        return this.channel instanceof UdpAsyncServerChannel server ? server.transport : null;
+    }
+
+    @Override
+    public SocketAddress getLocalAddr() {
+        UdpTransport transport = this.transport();
+        InetSocketAddress bound = transport == null ? null : transport.boundAddress();
+        return bound == null ? super.getLocalAddr() : bound;
+    }
+
+    @Override
+    public int getListenPort() {
+        return this.getLocalAddr() instanceof InetSocketAddress bound ? bound.getPort() : super.getListenPort();
     }
 }

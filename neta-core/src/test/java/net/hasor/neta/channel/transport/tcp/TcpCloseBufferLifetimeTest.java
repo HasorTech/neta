@@ -346,7 +346,7 @@ public class TcpCloseBufferLifetimeTest {
         }
 
         private TcpChannel connect(ServerSocket server, ProtoInitializer initializer) throws Exception {
-            TcpSoConfig config = SoConfig.TCP();
+            TcpSoConfig config = TcpProvider.newConfig();
             config.setSoWriteTimeoutMs(-1);
             config.setSoSndBuf(1024);
             config.setSwapRcvBuf(TcpSwapAllocator.RECEIVE_CAPACITY);

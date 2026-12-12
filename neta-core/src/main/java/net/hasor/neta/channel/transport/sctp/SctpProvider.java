@@ -22,6 +22,11 @@ import net.hasor.neta.channel.*;
 public class SctpProvider implements AsyncChannelProvider {
     public static final String NAME = "SCTP";
 
+    /** Create a SCTP channel configuration with the transport defaults. */
+    public static SctpSoConfig newConfig() {
+        return new SctpSoConfig();
+    }
+
     /**
      * Create the SCTP provider.
      * @param neta the current NetManager

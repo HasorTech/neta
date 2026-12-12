@@ -9,6 +9,7 @@ package net.hasor.neta.codec.ssl;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
@@ -17,6 +18,7 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.StringUtils;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
@@ -46,12 +48,14 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  * @see SslContextBasic
  */
 class SslHandle {
+    private              Timeout            datagramTimer;
     private static final Logger             logger = Logger.getLogger(SslHandle.class);
     private static final ByteBuffer         EMPTY  = ByteBuffer.allocate(0);
     //
     private final        long               channelID;
     private final        ProtoContext       protoCtx;
-    private final        SslContext         sslContext;
+    private final        String             stackName;
+    private final        SslContextBasic    sslContext;
     private final        SslEngineWrap      engine;
     private final        ByteBufAllocator   bufAllocator;
     //
@@ -70,9 +74,15 @@ class SslHandle {
     private volatile     boolean            inputClosed;
     private              SoInputCloseEvent  inputEndEvent;
 
-    public SslHandle(long channelID, ProtoContext protoCtx, SslContext sslContext, SslEngineWrap engine) {
+    private boolean isVersion13() {
+        String protocol = this.sslContext.getProtocol();
+        return StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol) || StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_3, protocol);
+    }
+
+    public SslHandle(long channelID, ProtoContext protoCtx, String stackName, SslContextBasic sslContext, SslEngineWrap engine) {
         this.channelID = channelID;
         this.protoCtx = protoCtx;
+        this.stackName = stackName;
         this.sslContext = sslContext;
         this.engine = engine;
         this.bufAllocator = protoCtx.getSoContext().getByteBufAllocator();
@@ -94,11 +104,29 @@ class SslHandle {
 
         this.operationDepth++;
         try {
+            if (!isRcv) {
+                this.engine.retransmitDatagramIfDue();
+            }
             return isRcv ? (this.inputEndEvent != null ? this.drainInput(rcvUp, rcvDown, sndUp, sndDown) : this.handRcv(rcvUp, rcvDown, sndUp, sndDown)) : this.handSnd(rcvUp, rcvDown, sndUp, sndDown);
         } catch (SSLException failure) {
             return this.failAndClose(isRcv, failure, sndUp, sndDown);
         } finally {
+            this.updateDatagramTimer();
             this.endOperation();
+        }
+    }
+
+    private void updateDatagramTimer() {
+        if (this.datagramTimer != null) {
+            this.datagramTimer.cancel();
+            this.datagramTimer = null;
+        }
+        if (this.state != SslStateEnum.TLS || this.handshake == SslHandshakeStatus.Closed || this.closeNotifyPending) {
+            return;
+        }
+        long delay = this.engine.retransmissionDelayNanos();
+        if (delay >= 0) {
+            this.datagramTimer = ((NetChannel) this.protoCtx.getChannel()).scheduleFlush(this.stackName, delay, TimeUnit.NANOSECONDS);
         }
     }
 
@@ -235,22 +263,6 @@ class SslHandle {
         }
     }
 
-    private int queueToBuffer(ProtoRcvQueue<ByteBuf> src, ByteBuffer dst) {
-        int total = 0;
-        while (src.hasMore()) {
-            ByteBuf data = src.peekMessage();
-            total += data.readBuffer(dst);
-            data.markReader();
-            if (data.readableBytes() > 0) {
-                break;
-            } else {
-                src.skipMessage(1);
-            }
-        }
-
-        return total;
-    }
-
     private int fillPlaintextBuffer(ProtoRcvQueue<ByteBuf> src) {
         this.consumePlaintext(src, 0);
         int start = this.outAppData.position();
@@ -352,7 +364,7 @@ class SslHandle {
                 return true;
             }
 
-            if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+            if (this.isVersion13()) {
                 this.doHandshake(rcvUp, rcvDown, sndUp, sndDown, false);
                 return this.handshake == SslHandshakeStatus.Finish;
             }
@@ -372,7 +384,9 @@ class SslHandle {
         this.consumePlaintext(sndUp, 0);
 
         if (this.handshake == SslHandshakeStatus.NotHandshaking) {
-            logger.info("sslHandshake(" + this.channelID + ") begin.");
+            String provider = this.sslContext instanceof OpenSslContext ? "OpenSSL" : "JSSE";
+            logger.info("sslHandshake(" + this.channelID + ") begin, provider=" + provider + ".");
+            this.sslContext.clearSessionMetadata();
             this.engine.beginHandshake();
             this.inAppData = this.resizingBuffer(null, this.engine.getApplicationBufferSize());
             this.inNetData = this.resizingBuffer(null, this.engine.getPacketBufferSize());
@@ -418,12 +432,13 @@ class SslHandle {
         }
 
         // TLS 1.3 post-handshake work does not emit another START/COMPLETE event pair.
-        boolean tls13 = StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol());
+        boolean tls13 = this.isVersion13();
         if (tls13) {
             return false;
         }
 
         this.handshake = SslHandshakeStatus.Handshaking;
+        logger.info("sslHandshake(" + this.channelID + ") renegotiation begin.");
         this.publishHandshakeStart(false, sndUp);
         return true;
     }
@@ -451,6 +466,7 @@ class SslHandle {
                 return;
             }
 
+            HandshakeStatus previous = hs;
             SSLEngineResult result;
             switch (hs.name()) {
                 case "NEED_UNWRAP":
@@ -486,8 +502,10 @@ class SslHandle {
 
                         // Custom trust managers may omit endpoint checks; verify before publishing readiness.
                         JsseUtils.verifyHttpsEndpointIdentity(this.engine.unwrap());
+                        this.sslContext.rememberSessionMetadata();
                         this.handshake = SslHandshakeStatus.Finish;
-                        logger.info("sslHandshake(" + this.channelID + ") finish.");
+                        String operation = this.initialHandshake ? "finish" : "renegotiation finish";
+                        logger.info("sslHandshake(" + this.channelID + ") " + operation + ".");
                         ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.COMPLETE, this.initialHandshake));
 
                         if (this.handshake == SslHandshakeStatus.Closed) {
@@ -501,9 +519,12 @@ class SslHandle {
                             this.handshakeUnwrap(rcvUp, rcvDown);
                         }
                         return;
-                    } else {
-                        break;
                     }
+                    if (hs == HandshakeStatus.NEED_UNWRAP && hs == previous && result.bytesConsumed() == 0 && result.bytesProduced() == 0) {
+                        // NEED_UNWRAP with no progress waits for another network read.
+                        return;
+                    }
+                    break;
                 }
                 case CLOSED: {
                     this.handleClose(sndUp, sndDown);
@@ -573,7 +594,7 @@ class SslHandle {
     }
 
     private SSLEngineResult handshakeUnwrap(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) throws IOException {
-        int rcvTotal = this.queueToBuffer(rcvUp, this.inNetData);
+        int rcvTotal = this.engine.readCiphertext(rcvUp, this.inNetData);
         this.inNetData.flip();
 
         SSLEngineResult result;
@@ -595,7 +616,7 @@ class SslHandle {
 
             // Continue through handshake records; return once application bytes need forwarding
             // or the engine reports a status that the caller must handle.
-        } while (result.getStatus() == Status.OK && hsStatus == HandshakeStatus.NEED_UNWRAP && producedBytes == 0);
+        } while (result.getStatus() == Status.OK && hsStatus == HandshakeStatus.NEED_UNWRAP && result.bytesConsumed() > 0 && producedBytes == 0);
 
         if (this.protoCtx.getConfig().isPrintLog()) {
             logger.info("sslHandshake(" + this.channelID + ") Unwrap, " + rcvTotal + "/" + consumedBytes + "/" + producedBytes + " (rcv > decode > data)");
@@ -708,6 +729,10 @@ class SslHandle {
     }
 
     private void releaseResources() {
+        if (this.datagramTimer != null) {
+            this.datagramTimer.cancel();
+            this.datagramTimer = null;
+        }
         ByteBuffer inputNetwork = this.inNetData;
         ByteBuffer inputApplication = this.inAppData;
         ByteBuffer outputNetwork = this.outNetData;
@@ -725,13 +750,7 @@ class SslHandle {
         this.releaseBuffer(outputNetwork);
         this.releaseBuffer(outputApplication);
 
-        if (this.engine.unwrap() != null) {
-            try {
-                this.engine.closeOutbound();
-            } finally {
-                this.engine.closeInbound();
-            }
-        }
+        this.engine.releaseEngine();
     }
 
     private void releaseBuffer(ByteBuffer buffer) {
@@ -769,7 +788,7 @@ class SslHandle {
         boolean keepReading = true;
 
         while (keepReading) {
-            int rcvBatch = this.queueToBuffer(rcvUp, this.inNetData);
+            int rcvBatch = this.engine.readCiphertext(rcvUp, this.inNetData);
             totalReceived += rcvBatch;
 
             if (rcvBatch == 0 && this.inNetData.position() == 0) {
@@ -817,7 +836,7 @@ class SslHandle {
                     }
 
                     ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslCloseNotifyEvent.class, new SslCloseNotifyEvent(this.sslContext));
-                    if (this.state == SslStateEnum.TLS && !StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                    if (this.state == SslStateEnum.TLS && !this.isVersion13()) {
                         // TLS 1.2 requires an immediate close_notify reply (RFC 5246, 7.2.1).
                         // TLS 1.3 permits the application to keep the write direction open.
                         sndUp.skipMessage(sndUp.queueSize());
@@ -828,7 +847,7 @@ class SslHandle {
                     return;
                 }
 
-                if ((result.getHandshakeStatus() == HandshakeStatus.NEED_TASK || result.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) && StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                if ((result.getHandshakeStatus() == HandshakeStatus.NEED_TASK || result.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) && this.isVersion13()) {
                     // Run TLS 1.3 tasks or generate their response without waiting for an application write.
                     this.tryHandshake(true, rcvUp, rcvDown, sndUp, sndDown);
                     if (this.handshake != SslHandshakeStatus.Finish || this.engine.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING) {
@@ -982,6 +1001,57 @@ class SslHandle {
                 this.state = SslStateEnum.TLS;
             }
         }
+    }
+
+    public void renegotiate() throws SSLException {
+        NetChannel channel = (NetChannel) this.protoCtx.getChannel();
+        if (NetChannel.isCurrentThreadInPipeline(channel)) {
+            throw new IllegalStateException("Request TLS renegotiation outside the channel pipeline");
+        }
+
+        synchronized (channel) {
+            boolean closing = this.closeNotifyPending || channel.isClose() || channel.isInputClosed() || channel.isOutputClosed();
+            if (!this.isReady() || closing) {
+                throw new IllegalStateException("TLS renegotiation requires an open connection with a completed handshake");
+            }
+            String protocol = this.sslContext.getProtocol();
+            boolean tls12 = StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, protocol);
+            boolean dtls12 = StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_2, protocol) && this.engine.supportsDatagramRenegotiation();
+            if (!tls12 && !dtls12) {
+                throw new UnsupportedOperationException("Renegotiation requires TLS 1.2 or a DTLS 1.2 engine that supports it");
+            }
+            if (this.engine.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING) {
+                throw new IllegalStateException("TLS renegotiation is already in progress");
+            }
+
+            this.engine.unwrap().beginHandshake();
+        }
+
+        // Reuse the normal send path to publish START and write the handshake records.
+        this.protoCtx.flush(this.stackName);
+    }
+
+    void updateKeys() throws SSLException {
+        NetChannel channel = (NetChannel) this.protoCtx.getChannel();
+        if (NetChannel.isCurrentThreadInPipeline(channel)) {
+            throw new IllegalStateException("Request a TLS key update outside the channel pipeline");
+        }
+
+        synchronized (channel) {
+            boolean closing = this.closeNotifyPending || channel.isClose() || channel.isInputClosed() || channel.isOutputClosed();
+            if (!this.isReady() || closing) {
+                throw new IllegalStateException("A TLS key update requires an open connection with a completed handshake");
+            }
+            if (!StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, this.sslContext.getProtocol())) {
+                throw new UnsupportedOperationException("Key updates require TLS 1.3");
+            }
+            if (this.engine.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING) {
+                throw new IllegalStateException("The TLS engine is already processing handshake work");
+            }
+            this.engine.updateKeys();
+        }
+
+        this.protoCtx.flush(this.stackName);
     }
 
     private boolean hasPendingInput() {

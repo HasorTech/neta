@@ -182,4 +182,16 @@ public interface SoChannel<T> {
      * @param listener listener that handles filtered events
      */
     SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
+
+    /** Observe events published by the current channel using the default delivery mode. */
+    SubscribeHolder subscribeEvent(PlayLoadListener listener);
+
+    /** Observe events published by the current channel using the given delivery mode. */
+    SubscribeHolder subscribeEvent(SubscribeMode mode, PlayLoadListener listener);
+
+    /** Observe events published by the current channel that match the predicate. */
+    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener);
+
+    /** Observe matching events published by the current channel using the given delivery mode. */
+    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
 }

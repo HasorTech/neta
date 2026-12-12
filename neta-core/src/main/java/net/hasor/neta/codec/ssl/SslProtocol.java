@@ -54,4 +54,7 @@ public interface SslProtocol {
      * DTLS v1.2
      */
     String DTLS_v1_2 = "DTLSv1.2";
+
+    /** DTLS v1.3 (RFC 9147), available with a provider implementing this protocol. */
+    String DTLS_v1_3 = "DTLSv1.3";
 }

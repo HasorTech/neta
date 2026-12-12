@@ -18,8 +18,7 @@ import net.hasor.neta.channel.SoSndContext;
  * Concrete datagram send task used by plain UDP channels.
  * <p>The transport strategy is straightforward:
  * <ul>
- *   <li>Server-side logical channels share one unconnected socket, so sending uses
- *       {@link DatagramChannel#send(ByteBuffer, SocketAddress)} with the logical channel's remote address.</li>
+ *   <li>Server-side channels share a socket and reply from the local IP of the logical channel.</li>
  *   <li>Client-side channels use a socket already connected to a single peer, so sending uses
  *       {@link DatagramChannel#write(ByteBuffer)}.</li>
  * </ul>
@@ -32,6 +31,7 @@ import net.hasor.neta.channel.SoSndContext;
  */
 public class UdpWriteTask extends AbstractUdpWriteTask {
     private final DatagramChannel udpChannel;
+    private final UdpTransport    listener;
 
     /**
      * Create a plain UDP write task.
@@ -43,6 +43,7 @@ public class UdpWriteTask extends AbstractUdpWriteTask {
     public UdpWriteTask(NetChannel netChannel, DatagramChannel channel, SoSndContext wContext, SoContextService context) {
         super(netChannel, wContext, context);
         this.udpChannel = channel;
+        this.listener = netChannel.getListen() instanceof UdpNetListen udp ? udp.transport() : null;
     }
 
     /**
@@ -63,6 +64,9 @@ public class UdpWriteTask extends AbstractUdpWriteTask {
     @Override
     protected int doSend(byte[] data) throws IOException {
         SocketAddress target = this.getNetChannel().isServer() ? this.getNetChannel().getRemoteAddr() : null;
+        if (target != null && this.listener != null) {
+            return this.listener.send(ByteBuffer.wrap(data), this.getNetChannel().getLocalAddr(), target);
+        }
         if (target != null) {
             return this.udpChannel.send(ByteBuffer.wrap(data), target);
         } else {

@@ -98,7 +98,7 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build(), SoConfig.TCP());
+        }).build(), TcpProvider.newConfig());
 
         // client start
         Socket client = new Socket("127.0.0.1", safePort);

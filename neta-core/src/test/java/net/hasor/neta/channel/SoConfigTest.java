@@ -7,40 +7,42 @@
  */
 package net.hasor.neta.channel;
 import net.hasor.cobble.StringUtils;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import org.junit.jupiter.api.Test;
 
 /**
- * Tests for {@link SoConfig} factory methods, getters and setters.
+ * Tests for transport configuration factories and common {@link SoConfig} settings.
  * @author test
  */
 public class SoConfigTest {
 
     @Test
     public void tcpFactory() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert cfg != null;
         assert StringUtils.equals("TCP", cfg.getProtocol());
     }
 
     @Test
     public void udpFactory() {
-        UdpSoConfig cfg = SoConfig.UDP();
+        UdpSoConfig cfg = UdpProvider.newConfig();
         assert cfg != null;
         assert StringUtils.equals("UDP", cfg.getProtocol());
     }
 
     @Test
     public void slotSizeDefaults() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert cfg.getRcvSlotSize() == -1;
         assert cfg.getSndSlotSize() == -1;
     }
 
     @Test
     public void slotSizeSetters() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         cfg.setRcvSlotSize(100);
         cfg.setSndSlotSize(200);
         assert cfg.getRcvSlotSize() == 100;
@@ -49,7 +51,7 @@ public class SoConfigTest {
 
     @Test
     public void suspendDefaultFalse() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert !cfg.isSuspend();
         cfg.setSuspend(true);
         assert cfg.isSuspend();
@@ -57,7 +59,7 @@ public class SoConfigTest {
 
     @Test
     public void socketBufferSizes() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert cfg.getSoRcvBuf() == null;
         assert cfg.getSoSndBuf() == null;
 
@@ -73,7 +75,7 @@ public class SoConfigTest {
 
     @Test
     public void timeoutSettings() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert cfg.getSoReadTimeoutMs() == -1;
         assert cfg.getSoWriteTimeoutMs() == -1;
 
@@ -85,7 +87,7 @@ public class SoConfigTest {
 
     @Test
     public void connectTimeout() {
-        TcpSoConfig cfg = SoConfig.TCP();
+        TcpSoConfig cfg = TcpProvider.newConfig();
         assert cfg.getConnectTimeoutMs() == 10000;
 
         cfg.setConnectTimeoutMs(5000);

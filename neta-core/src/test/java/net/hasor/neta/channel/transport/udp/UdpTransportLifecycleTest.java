@@ -19,6 +19,7 @@ import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.WriteRetryTestHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -51,7 +52,7 @@ class UdpTransportLifecycleTest {
     void closingConnectedClientReleasesOwnedTransport() throws Exception {
         SoContextService context = WriteRetryTestHelper.createContextService();
         try (DatagramChannel socket = DatagramChannel.open(); DatagramSocket peer = new DatagramSocket(new InetSocketAddress("::1", 0))) {
-            UdpSoConfig config = UdpSoConfig.UDP();
+            UdpSoConfig config = UdpProvider.newConfig();
             config.setRcvPacketSize(1024);
             UdpAsyncClientChannel owner = new UdpAsyncClientChannel(1, socket, context, peer.getLocalSocketAddress(), config);
             try {
@@ -78,7 +79,7 @@ class UdpTransportLifecycleTest {
     void failedClientInitializationReleasesOwnedTransport() throws Exception {
         SoContextService context = WriteRetryTestHelper.createContextService();
         try (DatagramChannel socket = DatagramChannel.open(); DatagramSocket peer = new DatagramSocket(new InetSocketAddress("::1", 0))) {
-            UdpSoConfig config = UdpSoConfig.UDP();
+            UdpSoConfig config = UdpProvider.newConfig();
             config.setRcvPacketSize(1024);
             UdpAsyncClientChannel owner = new UdpAsyncClientChannel(1, socket, context, peer.getLocalSocketAddress(), config);
             try {
@@ -101,6 +102,17 @@ class UdpTransportLifecycleTest {
     @Test
     @Timeout(15)
     void closeDefersBufferReleaseUntilReceiveCallbackReturns() throws Exception {
+        verifyCloseDuringReceive(false);
+    }
+
+    @Test
+    @Timeout(15)
+    @EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    void nativeCloseDefersBufferReleaseUntilReceiveCallbackReturns() throws Exception {
+        verifyCloseDuringReceive(true);
+    }
+
+    private void verifyCloseDuringReceive(boolean packetInfo) throws Exception {
         SoContextService context = WriteRetryTestHelper.createContextService();
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -112,6 +124,9 @@ class UdpTransportLifecycleTest {
         try (UdpTransport transport = UdpTransport.open(context, 1024, this); //
              DatagramSocket sender = new DatagramSocket(new InetSocketAddress("::1", 0))) {
             transport.bind(new InetSocketAddress("::1", 0));
+            if (packetInfo) {
+                transport.enablePacketInfo();
+            }
             transport.startReceiveLoop((remote, buffer) -> {
                 entered.countDown();
                 try {

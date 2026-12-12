@@ -37,7 +37,7 @@ public class UdpNeta2NetaTest {
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(serverRcvData));
         NetManager neta = new NetManager(globalConf());
 
-        UdpSoConfig udpConfig = UdpSoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(4096);
 
         // server

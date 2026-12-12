@@ -19,7 +19,11 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
+import net.hasor.neta.codec.ssl.SoSslUtils;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
+import net.hasor.neta.codec.ssl.SslProtocol;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -61,13 +65,13 @@ public class TcpSslLargeWriteTest {
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
-                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             ready.countDown();
                         }
                         return true;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(data -> !data.isSuccess(), SubscribeMode.SYNC, data -> errors.add(data.getError()));
             try (SSLSocket peer = (SSLSocket) listener.accept()) {
                 peer.setSoTimeout(5000);

@@ -4,6 +4,7 @@ import java.net.InetSocketAddress;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.udt.UdtSoConfig;
@@ -71,7 +72,11 @@ class UdtShapedPathInteropTest {
 
             byte[] sent = new byte[size];
             new Random(73).nextBytes(sent);
-            channel.sendData(ByteBuf.wrap(sent)).get(25, TimeUnit.SECONDS);
+            try {
+                channel.sendData(ByteBuf.wrap(sent)).get(25, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                throw new AssertionError("Neta send did not complete: " + relay.progress(), timeout);
+            }
             byte[] expected = new byte[size];
             new Random(84).nextBytes(expected);
             assertArrayEquals(expected, response.get(25, TimeUnit.SECONDS));

@@ -23,7 +23,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.SoChannel;
 
 /**
- * Shared certificate and ALPN configuration base class for all SSL/TLS providers
+ * Shared certificate, protocol version, cipher suite and ALPN configuration for SSL/TLS providers
  * (JDK SSLEngine-based TLS/DTLS and QUIC custom TLS).
  * <p>
  * This class holds all certificate-related configuration, ALPN settings, and the
@@ -54,12 +54,15 @@ public class SslCertConfig {
     // ── Pre-built SSL objects ──────────────────────────────────────────
     private SSLContext             sslContext          = null;
     private KeyStore               keyStore            = null;
+    private String[]               ciphers;
+    private String[]               protocols;
     private KeyManagerFactory      keyManagerFactory   = null;
     private TrustManager[]         trustManagers;
     private TrustManagerFactory    trustManagerFactory = null;
     //    // ── SNI configuration ───────────────────────────────────────────
     /** SNI server_name to send (client-side) or expected (server-side virtual hosting). */
     private String                 sniHostName         = null;
+    private String                 peerHost;
     //    // ── ALPN configuration ─────────────────────────────────────────────
     /** Supported application-layer protocols for NPN/ALPN negotiation. */
     private String[]               appProtocol         = null;
@@ -67,6 +70,28 @@ public class SslCertConfig {
     private String                 defaultAppProtocol  = null;
     /** Custom ALPN selector callback (highest priority). */
     private SslAppProtocolSelector appProtocolSelector = null;
+
+    /** Enabled cipher suites in preference order, or null to use backend defaults. */
+    public String[] getCiphers() {
+        return this.ciphers;
+    }
+
+    public void setCiphers(String[] ciphers) {
+        this.ciphers = ciphers;
+    }
+
+    /** Enabled TLS or DTLS versions, or null to use backend defaults. */
+    public String[] getProtocols() {
+        return this.protocols;
+    }
+
+    /**
+     * Sets the enabled TLS or DTLS versions. The current QUIC backend requires TLSv1.3
+     * in an explicit list and only negotiates that version.
+     */
+    public void setProtocols(String[] protocols) {
+        this.protocols = protocols;
+    }
 
     // ── Certificate material accessors ─────────────────────────────────
 
@@ -184,7 +209,7 @@ public class SslCertConfig {
     /**
      * Sets the SNI server_name.
      * <p>Client-side: will be sent in the TLS ClientHello SNI extension.
-     * If not set, the SSLEngine's peer host will be used as fallback.
+     * If unset, the client's reference host is used when it is a DNS name.
      * <p>Server-side: a configured name is matched literally and case-insensitively
      * against the client's SNI host name.
      * Unicode names are normalized and converted to ASCII/Punycode by Cobble.
@@ -193,6 +218,21 @@ public class SslCertConfig {
     public void setSniHostName(String sniHostName) {
         this.sniHostName = sniHostName;
     }
+
+    /** Reference host for TLS identity checks and session caching, independent of SNI. */
+    public String getPeerHost() {
+        return this.peerHost;
+    }
+
+    /**
+     * Sets the name or IP address to verify against the peer certificate. When absent, a client
+     * uses the remote socket host independently of the configured SNI name.
+     * Unicode DNS names are normalized and converted to ASCII/Punycode by Cobble.
+     */
+    public void setPeerHost(String peerHost) {
+        this.peerHost = peerHost;
+    }
+
     // ── ALPN configuration accessors ───────────────────────────────────
 
     public String[] getAppProtocol() {

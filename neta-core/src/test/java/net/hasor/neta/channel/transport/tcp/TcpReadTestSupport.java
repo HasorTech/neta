@@ -42,7 +42,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
             }
         }).build();
 
-        TcpSoConfig config = SoConfig.TCP();
+        TcpSoConfig config = TcpProvider.newConfig();
         if (configured) {
             config.setSoReadTimeoutMs(timeoutMs);
         }
@@ -95,7 +95,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
             }
         }).build();
 
-        TcpSoConfig config = SoConfig.TCP();
+        TcpSoConfig config = TcpProvider.newConfig();
         if (configured) {
             config.setSoReadTimeoutMs(timeoutMs);
         }

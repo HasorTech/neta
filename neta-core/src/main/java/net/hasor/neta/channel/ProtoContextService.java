@@ -15,7 +15,6 @@ import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
-import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 
 /**
  * Default {@link ProtoContext} implementation for one logical channel pipeline.
@@ -471,7 +470,7 @@ class ProtoContextService implements ProtoBuildContext {
         }
         if (this.parentCtx != null) {
             // in sub pipline, need pop to up parent pipline.
-            return this.sendWithinBranch(new Object[] { writeData });
+            return this.sendWithinBranch(null, new Object[] { writeData });
         } else {
             // in main pipline, need pop to up parent pipline.
             String current = this.statusCurrent.safeStackName();
@@ -547,29 +546,34 @@ class ProtoContextService implements ProtoBuildContext {
     /** {@inheritDoc} */
     @Override
     public Future<?> flush() {
+        return this.flush(null);
+    }
+
+    @Override
+    public Future<?> flush(String stackName) {
         if (!(this.channel instanceof NetChannel netChannel)) {
             throw new UnsupportedOperationException("only NetChannel support flush.");
         }
 
         try {
             synchronized (netChannel) {
-                return this.flushLocked(netChannel);
+                return this.flushLocked(netChannel, stackName);
             }
         } finally {
             netChannel.flushPendingIo();
         }
     }
 
-    private Future<?> flushLocked(NetChannel netChannel) {
+    private Future<?> flushLocked(NetChannel netChannel, String stackName) {
         if (netChannel.rejectsPipelineOutput(false)) {
             return Futures.buildFailed(new SoCloseException("the channel is closed."));
         }
         if (this.parentCtx != null) {
             // in sub pipline, need pop to up parent pipline.
-            return this.sendWithinBranch(null);
+            return this.sendWithinBranch(stackName, null);
         } else {
             // in main pipline, need pop to up parent pipline.
-            String current = this.statusCurrent.safeStackName();
+            String current = stackName != null ? stackName : this.statusCurrent.safeStackName();
             if (this.isRcv() || this.isSnd()) {
                 return this.continueCurrentFrame(netChannel, current, null);
             } else {
@@ -612,9 +616,9 @@ class ProtoContextService implements ProtoBuildContext {
         }
     }
 
-    private Future<?> sendWithinBranch(Object[] writeData) {
+    private Future<?> sendWithinBranch(String stackName, Object[] writeData) {
         try {
-            ChainResult cr = this.chainRoot.onSnd(this, null, writeData, null);
+            ChainResult cr = this.chainRoot.onSnd(this, stackName, writeData, null);
             return cr.completeSend(this.sendOrFlushUpward(cr.takeData()));
         } catch (Throwable e) {
             return Futures.buildFailed(e);
@@ -717,7 +721,7 @@ class ProtoContextService implements ProtoBuildContext {
     }
 
     static boolean receiveProgress(SoEvent event) {
-        return event.getData() instanceof SslHandshakeEvent handshake && handshake.phase() == SslHandshakePhaseEnum.COMPLETE;
+        return event.getData() instanceof SslHandshakeEvent handshake && handshake.isComplete();
     }
 
     private void fireEventUpward(boolean isRcv, SoEvent soEvent) throws Throwable {
@@ -735,8 +739,12 @@ class ProtoContextService implements ProtoBuildContext {
         }
 
         // If the parent is itself a nested branch, continue crossing upward.
-        if (propagate && this.parentCtx.parentCtx != null) {
-            this.parentCtx.fireEventUpward(isRcv, soEvent);
+        if (propagate) {
+            if (this.parentCtx.parentCtx != null) {
+                this.parentCtx.fireEventUpward(isRcv, soEvent);
+            } else if (!this.parentCtx.chainRoot.isTerminated()) {
+                ((SoContextService) this.soContext).publishEvent(soEvent);
+            }
         }
     }
 

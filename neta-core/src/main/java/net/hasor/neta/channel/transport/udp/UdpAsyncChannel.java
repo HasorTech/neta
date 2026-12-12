@@ -63,9 +63,13 @@ public class UdpAsyncChannel implements AsyncChannel {
      * @throws IOException if an I/O error occurs while initializing the local address
      */
     protected UdpAsyncChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig) throws IOException {
+        this(channelId, channel, context, channel.getLocalAddress(), remoteAddress, soConfig);
+    }
+
+    protected UdpAsyncChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress localAddress, SocketAddress remoteAddress, SoConfig soConfig) {
         this.channelId = channelId;
         this.channel = channel;
-        this.localAddress = (InetSocketAddress) channel.getLocalAddress();
+        this.localAddress = (InetSocketAddress) localAddress;
         this.remoteAddress = (InetSocketAddress) remoteAddress;
         this.context = (SoContextService) context;
         this.soConfig = (UdpSoConfig) soConfig;

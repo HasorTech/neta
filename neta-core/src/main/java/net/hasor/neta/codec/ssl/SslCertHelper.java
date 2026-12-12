@@ -16,9 +16,7 @@ import java.util.Objects;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
-import net.hasor.cobble.ArrayUtils;
-import net.hasor.cobble.JsseUtils;
-import net.hasor.cobble.ResourcesUtils;
+import net.hasor.cobble.*;
 import net.hasor.cobble.logging.Logger;
 
 /**
@@ -35,6 +33,31 @@ public final class SslCertHelper {
     private static final Logger logger = Logger.getLogger(SslCertHelper.class);
 
     private SslCertHelper() {
+    }
+
+    /** Resolves the reference identity independently of the SNI configuration. */
+    public static String resolvePeerHost(SslCertConfig config, String remoteHost) {
+        String host = StringUtils.defaultIfEmpty(config.getPeerHost(), remoteHost);
+        if (StringUtils.isEmpty(host)) {
+            return null;
+        }
+        if (!JsseUtils.isIpHost(host)) {
+            host = NetworkUtils.toDNSAscii(host);
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            return host.substring(1, host.length() - 1);
+        }
+        return StringUtils.removeEnd(host, ".");
+    }
+
+    /** Resolves the DNS name sent in ClientHello. IP literals do not produce SNI. */
+    public static String resolveClientSni(SslCertConfig config, String peerHost) {
+        String name = StringUtils.defaultIfEmpty(config.getSniHostName(), peerHost);
+        if (StringUtils.isEmpty(name) || JsseUtils.isIpHost(name)) {
+            return null;
+        }
+        String ascii = StringUtils.removeEnd(NetworkUtils.toDNSAscii(name), ".");
+        return JsseUtils.isIpHost(ascii) ? null : ascii;
     }
 
     /**
@@ -63,6 +86,14 @@ public final class SslCertHelper {
      * </ul>
      */
     public static KeyManagerFactory createKeyManagerFactory(SslCertConfig config, KeyStore keyStore) throws GeneralSecurityException, IOException {
+        return createKeyManagerFactory(config, keyStore, false);
+    }
+
+    /**
+     * Builds a key manager factory, using SNI-aware JSSE selection for a server key store with
+     * multiple private-key entries when no custom factory is configured.
+     */
+    static KeyManagerFactory createKeyManagerFactory(SslCertConfig config, KeyStore keyStore, boolean serverMode) throws GeneralSecurityException, IOException {
         String password = config.getKeyPassword();
         char[] passwordChars = (password == null) ? ArrayUtils.EMPTY_CHAR_ARRAY : password.toCharArray();
 
@@ -95,7 +126,25 @@ public final class SslCertHelper {
         }
 
         KeyManagerFactory kmf = config.getKeyManagerFactory();
+        if (kmf == null && serverMode && hasMultiplePrivateKeyEntries(keyStore)) {
+            kmf = KeyManagerFactory.getInstance("PKIX");
+        }
         return JsseUtils.buildKeyManagerFactory(keyStore, passwordChars, kmf);
+    }
+
+    /** Returns whether an initialized key store can supply more than one signing identity. */
+    public static boolean hasMultiplePrivateKeyEntries(KeyStore keyStore) throws GeneralSecurityException {
+        boolean found = false;
+        var aliases = keyStore.aliases();
+        while (aliases.hasMoreElements()) {
+            if (keyStore.entryInstanceOf(aliases.nextElement(), KeyStore.PrivateKeyEntry.class)) {
+                if (found) {
+                    return true;
+                }
+                found = true;
+            }
+        }
+        return false;
     }
 
     /**

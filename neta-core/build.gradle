@@ -6,8 +6,12 @@ plugins {
 ext.pomName = 'Neta Core'
 description = 'High performance asynchronous network application framework.'
 
+configurations { shaded }
+
 dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
+    shaded project(':openssl-native')
+    shaded project(':udp-native')
     compileOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     compileOnly "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
 

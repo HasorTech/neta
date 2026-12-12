@@ -33,10 +33,10 @@ public class TcpNeta2NetaTest extends AbstractSoTest {
         NetManager neta = new NetManager(globalConf());
 
         // server
-        NetListen listen = neta.bind(address, serverProto, TcpSoConfig.TCP());
+        NetListen listen = neta.bind(address, serverProto, TcpProvider.newConfig());
 
         // client
-        Future<NetChannel> connect = neta.connectAsync(address, clientProto, TcpSoConfig.TCP());
+        Future<NetChannel> connect = neta.connectAsync(address, clientProto, TcpProvider.newConfig());
         NetChannel clientSite = connect.get();
         Future<?> send1 = clientSite.sendData("Hello Server, this message form client.\n");
 

@@ -17,15 +17,17 @@ public class PlayLoadObject implements PlayLoad {
     private final Object       data;
     private final Throwable    error;
     private final SoChannel<?> source;
+    private final boolean      event;
     private final boolean      inbound;
     private final boolean      outbound;
 
-    private PlayLoadObject(Object data, Throwable error, SoChannel<?> source, boolean inbound, boolean outbound) {
+    private PlayLoadObject(Object data, Throwable error, SoChannel<?> source, boolean event, boolean inbound, boolean outbound) {
         this.success = error == null;
         this.data = data;
         this.error = error;
 
         this.source = source;
+        this.event = event;
         this.inbound = inbound;
         this.outbound = outbound;
     }
@@ -37,7 +39,7 @@ public class PlayLoadObject implements PlayLoad {
      * @return a new PlayLoad instance containing the data
      */
     public static PlayLoad of(SoChannel<?> source, Object data, boolean inbound, boolean outbound) {
-        return new PlayLoadObject(data, null, source, inbound, outbound);
+        return new PlayLoadObject(data, null, source, false, inbound, outbound);
     }
 
     /**
@@ -47,7 +49,12 @@ public class PlayLoadObject implements PlayLoad {
      * @return a new PlayLoad instance containing the error
      */
     public static PlayLoad ofError(SoChannel<?> source, Throwable data, boolean inbound, boolean outbound) {
-        return new PlayLoadObject(null, data, source, inbound, outbound);
+        return new PlayLoadObject(null, data, source, false, inbound, outbound);
+    }
+
+    /** Create a successful payload for a pipeline event. */
+    public static PlayLoad ofEvent(SoEvent event) {
+        return new PlayLoadObject(event, null, event.getSource(), true, false, false);
     }
 
     @Override
@@ -57,7 +64,12 @@ public class PlayLoadObject implements PlayLoad {
 
     @Override
     public Object getData() {
-        return this.data;
+        return this.event ? null : this.data;
+    }
+
+    @Override
+    public SoEvent getEvent() {
+        return this.event ? (SoEvent) this.data : null;
     }
 
     @Override

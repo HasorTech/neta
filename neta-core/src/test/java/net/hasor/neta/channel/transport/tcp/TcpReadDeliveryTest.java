@@ -165,7 +165,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
             }
         }).build();
 
-        TcpSoConfig config = SoConfig.TCP();
+        TcpSoConfig config = TcpProvider.newConfig();
         config.setSwapRcvBuf(1);
 
         NetManager server = new NetManager();

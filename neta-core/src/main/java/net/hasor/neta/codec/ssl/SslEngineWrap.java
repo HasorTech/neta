@@ -14,6 +14,9 @@ import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLException;
 import net.hasor.cobble.function.ESupplier;
 import net.hasor.cobble.logging.Logger;
+import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.internal.natives.openssl.OpenSslEngine;
 
 /**
  * Lightweight wrapper around {@link SSLEngine} used by {@link SslHandle}.
@@ -35,7 +38,7 @@ class SslEngineWrap {
     private static final Logger                            logger = Logger.getLogger(SslHandle.class);
     private final        long                              channelID;
     private final        ESupplier<SSLEngine, IOException> sslEngineFactory;
-    private              SSLEngine                         sslEngine;
+    private volatile     SSLEngine                         sslEngine;
 
     public SslEngineWrap(long channelID, ESupplier<SSLEngine, IOException> factory) {
         this.channelID = channelID;
@@ -54,16 +57,37 @@ class SslEngineWrap {
         return this.sslEngine.getSession().getApplicationBufferSize();
     }
 
-    public String getPeerHost() {
-        return this.sslEngine.getSession().getPeerHost();
-    }
-
-    public int getPeerPort() {
-        return this.sslEngine.getSession().getPeerPort();
-    }
-
     public SSLEngine unwrap() {
         return this.sslEngine;
+    }
+
+    boolean supportsDatagramRenegotiation() {
+        return this.datagramEngine() != null;
+    }
+
+    void updateKeys() throws SSLException {
+        if (this.sslEngine instanceof OpenSslEngine engine) {
+            engine.updateKeys();
+        } else {
+            // JSSE does not expose the peer's KeyUpdate response to applications.
+            throw new UnsupportedOperationException("Explicit TLS key updates require OpenSSL");
+        }
+    }
+
+    long retransmissionDelayNanos() {
+        OpenSslEngine datagram = this.datagramEngine();
+        return datagram == null ? -1 : datagram.retransmissionDelayNanos();
+    }
+
+    void retransmitDatagramIfDue() throws SSLException {
+        OpenSslEngine datagram = this.datagramEngine();
+        if (datagram != null && datagram.retransmissionDelayNanos() == 0) {
+            datagram.retransmit();
+        }
+    }
+
+    private OpenSslEngine datagramEngine() {
+        return this.sslEngine instanceof OpenSslEngine engine && engine.isDatagram() ? engine : null;
     }
 
     public boolean isOutboundDone() {
@@ -89,6 +113,36 @@ class SslEngineWrap {
         }
     }
 
+    int readCiphertext(ProtoRcvQueue<ByteBuf> src, ByteBuffer dst) throws SSLException {
+        // OpenSSL receives one complete UDP datagram for each unwrap.
+        if (this.datagramEngine() != null) {
+            if (dst.position() != 0 || !src.hasMore()) {
+                return 0;
+            }
+            ByteBuf packet = src.peekMessage();
+            if (packet.readableBytes() > dst.remaining()) {
+                throw new SSLException("DTLS datagram exceeds the engine's packet buffer");
+            }
+            int count = packet.readBuffer(dst);
+            src.skipMessage(1);
+            return count;
+        }
+
+        int total = 0;
+        while (src.hasMore()) {
+            ByteBuf data = src.peekMessage();
+            total += data.readBuffer(dst);
+            data.markReader();
+            if (data.readableBytes() > 0) {
+                break;
+            } else {
+                src.skipMessage(1);
+            }
+        }
+
+        return total;
+    }
+
     public SSLEngineResult unwrap(ByteBuffer inNetData, ByteBuffer inAppData) throws SSLException {
         return this.sslEngine.unwrap(inNetData, inAppData);
     }
@@ -98,10 +152,7 @@ class SslEngineWrap {
     }
 
     public void beginHandshake() throws IOException {
-        if (this.sslEngine != null) {
-            this.closeOutbound();
-            this.closeInbound();
-        }
+        this.releaseEngine();
 
         try {
             this.sslEngine = this.sslEngineFactory.eGet();
@@ -111,6 +162,30 @@ class SslEngineWrap {
         } catch (IOException | RuntimeException e) {
             // Configuration failures must enter the same terminal cleanup as handshake failures.
             throw new SSLException("Unable to initialize TLS engine", e);
+        }
+    }
+
+    void releaseEngine() {
+        SSLEngine engine = this.sslEngine;
+        if (engine == null) {
+            return;
+        }
+
+        try {
+            this.closeOutbound();
+        } finally {
+            try {
+                this.closeInbound();
+            } finally {
+                this.sslEngine = null;
+                if (engine instanceof AutoCloseable closeable) {
+                    try {
+                        closeable.close();
+                    } catch (Exception failure) {
+                        logger.error("SSL engine cleanup failed for channel " + this.channelID, failure);
+                    }
+                }
+            }
         }
     }
 

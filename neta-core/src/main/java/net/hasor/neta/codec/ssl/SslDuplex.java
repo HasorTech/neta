@@ -65,12 +65,10 @@ public class SslDuplex implements ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
         SoChannel<?> channel = context.getChannel();
 
-        if (this.config.getProvider() == SslProvider.JSSE) {
-            JdkSslContext ctx = new JdkSslContext(channel, name, context, this.config, channel.isClient());
-            context.context(SslContext.class, ctx);
-        } else {
-            throw new UnsupportedOperationException(this.config.getProvider() + " Unsupported.");
-        }
+        boolean clientMode = channel.isClient();
+        boolean useOpenSsl = SslProvider.resolve(this.config, clientMode) == SslProvider.OPEN_SSL;
+        SslContext sslContext = useOpenSsl ? new OpenSslContext(channel, name, context, this.config, clientMode) : new JdkSslContext(channel, name, context, this.config, clientMode);
+        context.context(SslContext.class, sslContext);
     }
 
     @Override

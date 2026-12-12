@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.ssl;
 import java.security.cert.Certificate;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import net.hasor.neta.channel.SoChannel;
 
@@ -14,8 +15,8 @@ import net.hasor.neta.channel.SoChannel;
  * Per-channel TLS state exposed to pipeline handlers.
  * <p>An instance is created by {@link SslDuplex#onInit(String, int, int, net.hasor.neta.channel.ProtoContext)}
  * and stored in the active {@link net.hasor.neta.channel.ProtoContext}. Upper handlers can inspect it
- * to determine whether the TLS handshake has finished, which TLS version and ALPN protocol were
- * negotiated, and what SNI host was requested.
+ * to determine whether the TLS handshake has finished, which TLS version, cipher suite, and ALPN
+ * protocol were negotiated, and what SNI host was requested.
  * <p><b>Typical usage:</b>
  * <pre>
  *   SslContext ssl = protoContext.context(SslContext.class);
@@ -27,6 +28,7 @@ import net.hasor.neta.channel.SoChannel;
  *   <li>{@link #isReady()} reports whether TLS is currently enabled and the handshake reached
  *       {@link SslHandshakeStatus#Finish}.</li>
  *   <li>{@link #getProtocol()} exposes the negotiated TLS version independently of configuration.</li>
+ *   <li>{@link #getCipherSuite()} exposes the negotiated cipher suite.</li>
  *   <li>{@link #getApplicationProtocol()} exposes only the negotiated ALPN result, never a configured default.</li>
  *   <li>{@link #getSniHostName()} exposes requested SNI information when available.</li>
  *   <li>{@link #closeSSL()} and {@link #openSSL()} are local control switches on the current SSL wrapper.
@@ -62,6 +64,12 @@ public interface SslContext {
     String getProtocol();
 
     /**
+     * Returns the negotiated SSL/TLS cipher suite, for example {@code TLS_AES_128_GCM_SHA256}.
+     * @return the negotiated cipher suite, or {@code null} if unavailable
+     */
+    String getCipherSuite();
+
+    /**
      * Returns the peer certificates of the established TLS session, leaf first.
      * The returned array is a defensive copy. This query neither changes the session nor
      * performs additional trust or application-origin authorization checks; authentication
@@ -88,13 +96,13 @@ public interface SslContext {
      */
     String getApplicationProtocol();
 
-    /** Returns the host name of the peer of this session. The host name is not authenticated. */
+    /** Returns the client's reference host for peer verification or, on the server, the remote socket host. */
     String getPeerHost();
 
     /** Returns the host name of the peer of this session. The host port is not authenticated. */
     int getPeerPort();
 
-    /** Returns the SNI (Server Name Indication) host name. */
+    /** Returns the SNI host configured for ClientHello or received by the server, if available. */
     String getSniHostName();
 
     /**
@@ -107,6 +115,27 @@ public interface SslContext {
     /** switch to encryption, there is keep connect, close SSL. */
     void openSSL();
 
-    //    /** switch to no encryption, there is keep connect, close SSL. */
-    //    void renegotiate();
+    /**
+     * Starts a new handshake on an established TLS 1.2 or OpenSSL DTLS 1.2 connection. Use
+     * {@link SslHandshakeEvent} with {@code isInitial() == false} to observe completion.
+     * Call outside the channel's pipeline, for example from an asynchronous event subscriber.
+     * @throws UnsupportedOperationException if the engine or negotiated protocol cannot renegotiate
+     * @throws IllegalStateException if the channel is closing, a handshake is in progress,
+     *         the initial handshake has not completed, or the call is made within the pipeline
+     * @throws SSLException if the SSL engine rejects the request to start a new handshake
+     */
+    void renegotiate() throws SSLException;
+
+    /**
+     * Requests a sending key update on an established OpenSSL TLS 1.3 connection.
+     * Call outside the channel pipeline. Returning means the update was requested locally.
+     * QUIC exposes its own operation on the connection channel.
+     * @throws UnsupportedOperationException if this context does not support TLS 1.3 key updates
+     * @throws IllegalStateException if the channel is closing, the handshake is incomplete,
+     *         the engine is busy, or the call is made within the pipeline
+     * @throws SSLException if the SSL engine rejects the update
+     */
+    default void updateKeys() throws SSLException {
+        throw new UnsupportedOperationException("This SSL context does not support TLS key updates");
+    }
 }

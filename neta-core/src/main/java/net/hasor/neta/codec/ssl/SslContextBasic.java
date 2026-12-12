@@ -8,12 +8,9 @@
 package net.hasor.neta.codec.ssl;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.security.GeneralSecurityException;
 import java.security.cert.Certificate;
 import java.util.List;
 import javax.net.ssl.*;
-import net.hasor.cobble.JsseUtils;
-import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.SoChannel;
@@ -24,14 +21,7 @@ import net.hasor.neta.channel.SoChannel;
  * backpressure recovery, failure handling and resource disposal. {@link SslDuplex} sends
  * pipeline callbacks directly to that handle. This context exposes session queries and
  * application-requested TLS mode changes.
- * <p><b>Subclass responsibility:</b> concrete subclasses (for example {@link JdkSslContext})
- * must implement:
- * <ul>
- *   <li>{@link #createSSLContext(String[])} — create the
- *       {@link javax.net.ssl.SSLContext} with the appropriate key/trust material.</li>
- *   <li>{@link #configSslEngine(javax.net.ssl.SSLContext, javax.net.ssl.SSLEngine)} —
- *       configure cipher suites, protocols, and SNI on the freshly created engine.</li>
- * </ul>
+ * Provider implementations supply a configured engine for each handshake lifecycle.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-10-20
  * @see JdkSslContext
@@ -39,15 +29,15 @@ import net.hasor.neta.channel.SoChannel;
  * @see SslConfig
  */
 public abstract class SslContextBasic implements SslContext {
-    private final   SoChannel<?>  channel;
-    protected final long          channelId;
-    protected final ProtoContext  protoCtx;
+    private final    SoChannel<?>    channel;
+    protected final  long            channelId;
+    protected final  ProtoContext    protoCtx;
     //
-    protected final SslConfig     sslConfig;
-    private final   boolean       clientMode;
-    private final   SSLContext    sslContext;
-    private final   SslEngineWrap sslEngine;
-    private final   SslHandle     sslHandler;
+    protected final  SslConfig       sslConfig;
+    private final    boolean         clientMode;
+    private final    SslEngineWrap   sslEngine;
+    private final    SslHandle       sslHandler;
+    private volatile SessionMetadata sessionMetadata;
 
     protected SslContextBasic(SoChannel<?> channel, String stackName, SslConfig config, ProtoContext protoCtx, boolean clientMode) throws Exception {
         this.channel = channel;
@@ -56,9 +46,8 @@ public abstract class SslContextBasic implements SslContext {
         this.clientMode = clientMode;
 
         this.sslConfig = config;
-        this.sslContext = this.createSSLContext(this.sslConfig.getProtocols());
-        this.sslEngine = new SslEngineWrap(this.channelId, () -> this.configSslEngine(this.sslContext, this.createEngine()));
-        this.sslHandler = new SslHandle(this.channelId, protoCtx, this, this.sslEngine);
+        this.sslEngine = new SslEngineWrap(this.channelId, this::newEngine);
+        this.sslHandler = new SslHandle(this.channelId, protoCtx, stackName, this, this.sslEngine);
     }
 
     /** The per-channel runtime used by {@link SslDuplex} for pipeline callbacks. */
@@ -66,34 +55,13 @@ public abstract class SslContextBasic implements SslContext {
         return this.sslHandler;
     }
 
-    private SSLEngine createEngine() {
-        if (!this.clientMode) {
-            return this.sslContext.createSSLEngine();
-        }
+    void clearSessionMetadata() {
+        this.sessionMetadata = null;
+    }
 
-        String host = this.sslConfig.getPeerHost();
-        int port = -1;
-        if (this.channel.getRemoteAddr() instanceof InetSocketAddress remote) {
-            port = remote.getPort();
-            if (StringUtils.isEmpty(host)) {
-                host = remote.getHostString();
-            }
-        }
-
-        if (StringUtils.isEmpty(host)) {
-            return this.sslContext.createSSLEngine();
-        }
-
-        if (!JsseUtils.isIpHost(host)) {
-            host = NetworkUtils.toDNSAscii(host);
-        }
-        if (host.startsWith("[") && host.endsWith("]")) {
-            host = host.substring(1, host.length() - 1);
-        } else {
-            host = StringUtils.removeEnd(host, ".");
-        }
-
-        return this.sslContext.createSSLEngine(host, port);
+    /** Preserve negotiated values for callers that retain this context after the engine is released. */
+    void rememberSessionMetadata() {
+        this.sessionMetadata = new SessionMetadata(this);
     }
 
     @Override
@@ -120,17 +88,15 @@ public abstract class SslContextBasic implements SslContext {
     public String getProtocol() {
         SSLEngine engine = this.sslEngine.unwrap();
         if (engine == null) {
-            return null;
+            SessionMetadata session = this.sessionMetadata;
+            return session == null ? null : session.protocol;
         }
 
         String protocol = engine.getSession().getProtocol();
         return StringUtils.equalsIgnoreCase("NONE", protocol) ? null : protocol;
     }
 
-    /**
-     * Returns the cipher suite of an established TLS session.
-     * @return the negotiated JSSE cipher suite, or {@code null} before TLS is ready
-     */
+    @Override
     public String getCipherSuite() {
         SSLEngine engine = this.sslEngine.unwrap();
         return engine != null && this.isReady() ? engine.getSession().getCipherSuite() : null;
@@ -138,27 +104,31 @@ public abstract class SslContextBasic implements SslContext {
 
     @Override
     public Certificate[] getPeerCertificates() throws SSLPeerUnverifiedException {
-        if (!this.isReady()) {
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine == null || !this.isReady()) {
             throw new SSLPeerUnverifiedException("TLS session is not ready");
-        } else {
-            return this.sslEngine.unwrap().getSession().getPeerCertificates().clone();
         }
+        return engine.getSession().getPeerCertificates().clone();
     }
 
     @Override
     public Certificate[] getLocalCertificates() {
-        if (!this.isReady()) {
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine == null || !this.isReady()) {
             return new Certificate[0];
-        } else {
-            Certificate[] certificates = this.sslEngine.unwrap().getSession().getLocalCertificates();
-            return certificates == null ? new Certificate[0] : certificates.clone();
         }
+        Certificate[] certificates = engine.getSession().getLocalCertificates();
+        return certificates == null ? new Certificate[0] : certificates.clone();
     }
 
     @Override
     public String getApplicationProtocol() {
         SSLEngine engine = this.sslEngine.unwrap();
-        if (engine != null && JdkAlpnSslUtils.supportsAlpn()) {
+        if (engine == null) {
+            SessionMetadata session = this.sessionMetadata;
+            return session == null ? null : session.applicationProtocol;
+        }
+        if (JdkAlpnSslUtils.supportsAlpn()) {
             String appProtocol = JdkAlpnSslUtils.getApplicationProtocol(engine);
             if (StringUtils.isNotEmpty(appProtocol)) {
                 return appProtocol;
@@ -169,41 +139,58 @@ public abstract class SslContextBasic implements SslContext {
 
     @Override
     public String getPeerHost() {
-        return this.sslEngine.getPeerHost();
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine == null) {
+            SessionMetadata session = this.sessionMetadata;
+            if (session != null) {
+                return session.peerHost;
+            }
+        } else if (this.clientMode) {
+            return engine.getPeerHost();
+        }
+        var remote = this.channel.getRemoteAddr();
+        String host = remote instanceof InetSocketAddress address ? address.getHostString() : remote == null ? null : remote.toString();
+        return this.clientMode ? SslCertHelper.resolvePeerHost(this.sslConfig, host) : host;
     }
 
     @Override
     public int getPeerPort() {
-        return this.sslEngine.getPeerPort();
+        SSLEngine engine = this.sslEngine.unwrap();
+        if (engine != null) {
+            return engine.getPeerPort();
+        }
+        SessionMetadata session = this.sessionMetadata;
+        if (session != null) {
+            return session.peerPort;
+        }
+        return this.channel.getRemoteAddr() instanceof InetSocketAddress address ? address.getPort() : -1;
     }
 
     @Override
     public String getSniHostName() {
-        // On server side: read the SNI from the client's TLS handshake via ExtendedSSLSession
         SSLEngine engine = this.sslEngine.unwrap();
-        if (engine != null) {
+        if (engine == null) {
+            SessionMetadata session = this.sessionMetadata;
+            return session == null ? null : session.sniHostName;
+        }
+
+        List<SNIServerName> serverNames;
+        if (this.clientMode) {
+            serverNames = engine.getSSLParameters().getServerNames();
+        } else {
             SSLSession session = engine.getHandshakeSession();
             if (session == null) {
                 session = engine.getSession();
             }
-
-            if (session instanceof ExtendedSSLSession) {
-                List<SNIServerName> serverNames = ((ExtendedSSLSession) session).getRequestedServerNames();
-                if (serverNames != null) {
-                    for (SNIServerName sn : serverNames) {
-                        if (sn.getType() == StandardConstants.SNI_HOST_NAME && sn instanceof SNIHostName) {
-                            return ((SNIHostName) sn).getAsciiName();
-                        }
-                    }
+            serverNames = session instanceof ExtendedSSLSession extended ? extended.getRequestedServerNames() : engine.getSSLParameters().getServerNames();
+        }
+        if (serverNames != null) {
+            for (SNIServerName name : serverNames) {
+                if (name instanceof SNIHostName hostName) {
+                    return hostName.getAsciiName();
                 }
             }
         }
-        // Fallback: return configured SNI host name
-        String configured = this.sslConfig.getSniHostName();
-        if (StringUtils.isNotBlank(configured)) {
-            return configured;
-        }
-
         return null;
     }
 
@@ -212,11 +199,8 @@ public abstract class SslContextBasic implements SslContext {
         return this.sslConfig;
     }
 
-    /** create SSLContext */
-    protected abstract SSLContext createSSLContext(String[] protocol) throws GeneralSecurityException, IOException;
-
-    /** create SSLEngine */
-    protected abstract SSLEngine configSslEngine(SSLContext sslContext, SSLEngine engine) throws IOException;
+    /** Creates a configured per-connection engine. */
+    protected abstract SSLEngine newEngine() throws IOException;
 
     @Override
     public void closeSSL() {
@@ -226,5 +210,31 @@ public abstract class SslContextBasic implements SslContext {
     @Override
     public void openSSL() {
         this.sslHandler.openSSL();
+    }
+
+    @Override
+    public void renegotiate() throws SSLException {
+        this.sslHandler.renegotiate();
+    }
+
+    @Override
+    public void updateKeys() throws SSLException {
+        this.sslHandler.updateKeys();
+    }
+
+    private static final class SessionMetadata {
+        private final String protocol;
+        private final String applicationProtocol;
+        private final String sniHostName;
+        private final String peerHost;
+        private final int    peerPort;
+
+        private SessionMetadata(SslContextBasic context) {
+            this.protocol = context.getProtocol();
+            this.applicationProtocol = context.getApplicationProtocol();
+            this.sniHostName = context.getSniHostName();
+            this.peerHost = context.getPeerHost();
+            this.peerPort = context.getPeerPort();
+        }
     }
 }

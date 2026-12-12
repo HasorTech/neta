@@ -124,4 +124,22 @@ public interface SoContext {
      * @return subscription handle that can later be used to unsubscribe
      */
     SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
+
+    /** Observe application events from the specified channel. Delivery defaults to ASYNC. */
+    SubscribeHolder subscribeEvent(long channelId, PlayLoadListener listener);
+
+    /** Observe application events from the specified channel using the given delivery mode. */
+    SubscribeHolder subscribeEvent(long channelId, SubscribeMode mode, PlayLoadListener listener);
+
+    /** Observe application events that match the predicate. Delivery defaults to ASYNC. */
+    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener);
+
+    /**
+     * Observe events after pipeline propagation. The callback receives a successful
+     * {@link PlayLoad} carrying the {@link SoEvent}. Its inbound and outbound flags are false.
+     * A null predicate observes all events. SYNC callbacks run on the publishing thread and
+     * must return promptly. Events carrying release-only resources require SYNC observation.
+     * Reference-counted payloads are borrowed for the callback and must be retained for later use.
+     */
+    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
 }

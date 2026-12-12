@@ -19,7 +19,7 @@ package net.hasor.neta.channel;
  *     ctx.addLastDecoder("frame",  new LineBasedFrameHandler(4096, false));
  *     ctx.addLastDecoder("string", new StringDecoder(StandardCharsets.UTF_8));
  *     ctx.addLast("app",   new MyAppHandler());
- * }, SoConfig.TCP());
+ * }, TcpProvider.newConfig());
  * </pre>
  * <p><b>Design principle:</b> this callback is the boundary where pipeline structure is declared.
  * Handlers, routing, and partitions should all be defined here so the connection structure is fixed

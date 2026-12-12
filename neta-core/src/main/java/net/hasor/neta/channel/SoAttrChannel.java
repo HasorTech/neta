@@ -94,4 +94,25 @@ public abstract class SoAttrChannel<T> implements SoChannel<T> {
         Predicate<PlayLoad> predicate = p -> p.getSource().getChannelId() == channelId && (baseSelect == null || baseSelect.test(p));
         return this.getContext().subscribe(predicate, mode, listener);
     }
+
+    @Override
+    public SubscribeHolder subscribeEvent(PlayLoadListener listener) {
+        return this.subscribeEvent(SubscribeMode.ASYNC, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(SubscribeMode mode, PlayLoadListener listener) {
+        return this.getContext().subscribeEvent(this.getChannelId(), mode, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener) {
+        return this.subscribeEvent(select, SubscribeMode.ASYNC, listener);
+    }
+
+    @Override
+    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
+        long channelId = this.getChannelId();
+        return this.getContext().subscribeEvent(payload -> payload.getSource().getChannelId() == channelId && (select == null || select.test(payload)), mode, listener);
+    }
 }
