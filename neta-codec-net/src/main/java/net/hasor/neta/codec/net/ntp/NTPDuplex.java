@@ -12,6 +12,7 @@ import net.hasor.neta.channel.ProtoDuplex;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * Composite NTP codec that combines {@link NTPDecoder} and {@link NTPEncoder}
  * into a single bidirectional handler.
@@ -24,7 +25,7 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
  *   manager.bind(address, ctx -&gt; {
  *       ctx.addLast("ntp", new NTPDuplex());
  *       ctx.addLast("handler", myNtpHandler);
- *   }, SoConfig.UDP());
+ *   }, UdpProvider.newConfig());
  * </pre>
  * <b>Applicable transports:</b> UDP (standard NTP uses UDP port 123; RFC 5905).
  * @author 赵永春 (zyc@hasor.net)

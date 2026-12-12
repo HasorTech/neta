@@ -17,6 +17,7 @@ import net.hasor.cobble.CollectionUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import org.junit.jupiter.api.Test;
 
@@ -31,7 +32,7 @@ public class NTPRealServerTest {
 
         // 3. Connect to NTP Server (UDP)
         InetSocketAddress serverAddress = new InetSocketAddress("ntp.aliyun.com", 123);
-        UdpSoConfig udpConfig = UdpSoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(1024);
         NetChannel channel = neta.connectSync(serverAddress, initializer, udpConfig);
 
@@ -92,7 +93,7 @@ public class NTPRealServerTest {
 
         CompletableFuture<NTPPacket> resultFuture = new CompletableFuture<>();
 
-        UdpSoConfig udpConfig = UdpSoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(1024);
 
         NetChannel channel = neta.connectSync(serverAddress, initializer, udpConfig);
@@ -153,7 +154,7 @@ public class NTPRealServerTest {
 
         CompletableFuture<NTPPacket> resultFuture = new CompletableFuture<>();
 
-        UdpSoConfig udpConfig = UdpSoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(1024);
 
         NetChannel channel = neta.connectSync(serverAddress, initializer, udpConfig);
