@@ -10,6 +10,7 @@ import java.util.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.codec.http.HttpHeaders;
 import net.hasor.neta.codec.http.HttpObject;
+import net.hasor.neta.codec.http.HttpProtocolConnectionException;
 
 /** Connection-wide HPACK/order state; application cursors and queue ownership are per stream. */
 class Http2EncoderContent {
@@ -132,7 +133,12 @@ class Http2EncoderContent {
 
     long allocateNextStreamId() {
         long id = this.nextStreamId;
-        Http2Frame.requireWireStreamId(id);
+        if (id > Http2Frame.MAX_STREAM_ID) {
+            // RFC 9113 Section 5.1.1: the local stream identifier space is exhausted; the
+            // connection error path emits GOAWAY with the final stream identifier.
+            throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: local stream identifiers exhausted");
+        }
+
         this.nextStreamId += 2;
         this.currentStreamId = id;
         return id;
@@ -277,20 +283,20 @@ class Http2EncoderContent {
     record PendingRequestRejection(long streamId) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof PendingRequestRejection other && this.streamId == other.streamId;
-            }
-
-            @Override
-            public int hashCode() {
-                return Long.hashCode(this.streamId);
-            }
-
-            @Override
-            public String toString() {
-                return "PendingRequestRejection[streamId=" + this.streamId + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof PendingRequestRejection other && this.streamId == other.streamId;
         }
+
+        @Override
+        public int hashCode() {
+            return Long.hashCode(this.streamId);
+        }
+
+        @Override
+        public String toString() {
+            return "PendingRequestRejection[streamId=" + this.streamId + "]";
+        }
+    }
 
     static final class PendingPush {
         final   long        streamId;

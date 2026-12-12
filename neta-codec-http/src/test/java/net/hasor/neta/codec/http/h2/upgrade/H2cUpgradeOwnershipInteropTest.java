@@ -16,8 +16,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoHelper;
+import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.AbstractHttpTest;
 import net.hasor.neta.codec.http.HttpServerDuplex;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -71,7 +75,7 @@ public class H2cUpgradeOwnershipInteropTest extends AbstractHttpTest {
                     ProtoRoutingControl control = routing.control();
                     routing.branch(HttpRouteKey.BRANCH_H2C, branch -> branch.nextDuplex("http", new HttpServerDuplex()).nextDuplex("upgrade", new H2CUpgradeServerDuplex(control))).branch(HttpRouteKey.BRANCH_H2, branch -> branch.nextDuplex("frames", new Http2FrameDuplex(true)).nextDuplex("messages", new Http2ObjectDuplex(true, control)));
                 }).config(ctx);
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
             peer.start();
 
             ContentResponse response = peer.POST("http://127.0.0.1:" + port + "/upgrade").header("Connection", "Upgrade, HTTP2-Settings").header("Upgrade", "h2c").header("HTTP2-Settings", this.settings).content(new BytesContentProvider("upgrade-body".getBytes(StandardCharsets.US_ASCII))).timeout(5, TimeUnit.SECONDS).send();

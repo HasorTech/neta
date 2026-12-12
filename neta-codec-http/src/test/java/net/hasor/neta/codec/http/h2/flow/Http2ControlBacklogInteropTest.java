@@ -16,6 +16,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -303,7 +304,7 @@ public class Http2ControlBacklogInteropTest extends AbstractHttpTest {
             try {
                 tls = StringUtils.equals(transport, "TCP") ? null : new InteropTls();
                 if (netaServer) {
-                    NetListen listen = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initializeNeta, SoConfig.TCP());
+                    NetListen listen = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initializeNeta, TcpProvider.newConfig());
                     client = new HTTP2Client();
                     if (reservations) {
                         client.setMaxConcurrentPushedStreams(2048);
@@ -345,7 +346,7 @@ public class Http2ControlBacklogInteropTest extends AbstractHttpTest {
                     server.addConnector(connector);
                     server.start();
 
-                    channel = manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), this::initializeNeta, SoConfig.TCP());
+                    channel = manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), this::initializeNeta, TcpProvider.newConfig());
                     channel.flush().get(5, TimeUnit.SECONDS);
                     session = jettyAccepted.get(5, TimeUnit.SECONDS);
                 }

@@ -19,6 +19,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -80,7 +81,7 @@ class Http2ResetParentPushInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(5000);

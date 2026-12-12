@@ -22,6 +22,7 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -298,7 +299,7 @@ abstract class Http2DuplexFlowTestSupport extends AbstractHttpTest {
 
             try {
                 if (netaServer) {
-                    NetListen listen = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initializeNeta, SoConfig.TCP());
+                    NetListen listen = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initializeNeta, TcpProvider.newConfig());
                     this.port = ((InetSocketAddress) listen.getLocalAddr()).getPort();
                     this.client = new HTTP2Client();
                     this.client.setInitialSessionRecvWindow(65535);
@@ -345,7 +346,7 @@ abstract class Http2DuplexFlowTestSupport extends AbstractHttpTest {
                     this.server.start();
                     this.port = connector.getLocalPort();
 
-                    this.channel = this.manager.connectSync(new InetSocketAddress("localhost", this.port), this::initializeNeta, SoConfig.TCP());
+                    this.channel = this.manager.connectSync(new InetSocketAddress("localhost", this.port), this::initializeNeta, TcpProvider.newConfig());
                     this.channel.flush().get(5, TimeUnit.SECONDS);
                     this.session = this.jettyConnected.get(5, TimeUnit.SECONDS);
                 }
@@ -397,7 +398,7 @@ abstract class Http2DuplexFlowTestSupport extends AbstractHttpTest {
                         if (isRcv && event.getData() instanceof SslCloseNotifyEvent) {
                             tlsCloseNotifies.incrementAndGet();
                         }
-                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.START && !((SslHandshakeEvent) event.getData()).initial()) {
+                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isStart() && !((SslHandshakeEvent) event.getData()).isInitial()) {
                             tlsRestarts.incrementAndGet();
                         }
                         return super.onEvent(context, event, isRcv);

@@ -24,6 +24,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
@@ -336,7 +337,7 @@ public class Http2Tls13ControlInteropTest {
                     key = SslUtils.toPrivateKey(pem, null);
                 }
                 if (netaServer) {
-                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, SoConfig.TCP());
+                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, TcpProvider.newConfig());
                     socket = new Socket("127.0.0.1", bound.getListenPort());
                     PeerClient client = new PeerClient(trace);
                     protocol = client;
@@ -379,7 +380,7 @@ public class Http2Tls13ControlInteropTest {
                 } else {
                     listener = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
                     listener.setSoTimeout(5000);
-                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), this::initialize, SoConfig.TCP());
+                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), this::initialize, TcpProvider.newConfig());
                     socket = listener.accept();
                     PeerServer server = new PeerServer(trace);
                     protocol = server;
@@ -484,8 +485,8 @@ public class Http2Tls13ControlInteropTest {
 
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event, boolean receive) throws Throwable {
-                    if (event.getData() instanceof SslHandshakeEvent start && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.START) {
-                        (start.initial() ? initial : restarts).incrementAndGet();
+                    if (event.getData() instanceof SslHandshakeEvent start && ((SslHandshakeEvent) event.getData()).isStart()) {
+                        (start.isInitial() ? initial : restarts).incrementAndGet();
                     }
                     return super.onEvent(context, event, receive);
                 }

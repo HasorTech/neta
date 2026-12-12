@@ -215,22 +215,28 @@ class HpackEncoder {
             return;
         }
 
-        // Try matching in the dynamic table.
-        if (nameIdx <= 0) {
-            for (int i = 0; i < dynamicTable.length(); i++) {
-                HpackHeaderField entry = dynamicTable.get(i);
-                if (StringUtils.equals(entry.name(), name)) {
-                    if (StringUtils.equals(entry.value(), value)) {
-                        // Found an exact match in the dynamic table.
-                        int idx = HpackStaticTable.LENGTH + i + 1;
-                        encodeInteger(idx, 7, 0x80);
-                        return;
-                    }
-                    if (nameIdx <= 0) {
-                        nameIdx = HpackStaticTable.LENGTH + i + 1;
-                    }
+        // Try matching in the dynamic table. An exact name+value match beats a static name
+        // reference, and it must be found even when the name itself exists in the static table.
+        int dynamicExact = -1;
+        int dynamicName = -1;
+        for (int i = 0; i < dynamicTable.length(); i++) {
+            HpackHeaderField entry = dynamicTable.get(i);
+            if (StringUtils.equals(entry.name(), name)) {
+                int idx = HpackStaticTable.LENGTH + i + 1;
+                if (dynamicExact < 0 && StringUtils.equals(entry.value(), value)) {
+                    // Found an exact match in the dynamic table.
+                    encodeInteger(idx, 7, 0x80);
+                    return;
+                }
+
+                if (dynamicName < 0) {
+                    dynamicName = idx;
                 }
             }
+        }
+
+        if (dynamicName > 0) {
+            nameIdx = dynamicName;
         }
 
         if (useIndexing) {
@@ -241,6 +247,7 @@ class HpackEncoder {
                 writeByte(0x40); // Name index is 0.
                 encodeString(name);
             }
+
             encodeString(value);
             dynamicTable.add(new HpackHeaderField(name, value));
         } else {
@@ -286,7 +293,17 @@ class HpackEncoder {
      */
     private void encodeString(String s) {
         int len = s.length();
-        // Raw string encoding with no Huffman coding, so H=0.
+        // RFC 7541 Section 6.2.3: Huffman-code the string when the encoded form is smaller.
+        byte[] huffman = HpackHuffman.encode(s);
+        if (huffman.length < len) {
+            encodeInteger(huffman.length, 7, 0x80);
+            ensureCapacity(huffman.length);
+            System.arraycopy(huffman, 0, buf, pos, huffman.length);
+            pos += huffman.length;
+            return;
+        }
+
+        // Raw string encoding with H=0.
         encodeInteger(len, 7, 0x00);
         ensureCapacity(len);
         // Write ISO-8859-1 bytes directly to avoid the extra allocation from s.getBytes().

@@ -14,7 +14,6 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpProtocolConnectionException;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
-import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 
 /**
  * Decodes inbound socket bytes into HTTP/2 binary frames.
@@ -115,7 +114,7 @@ public class Http2FrameDecoder implements ProtoHandler<ByteBuf, Http2Frame> {
         }
 
         if (event.getData() instanceof SslHandshakeEvent handshake) {
-            if (handshake.phase() == SslHandshakePhaseEnum.START) {
+            if (handshake.isStart()) {
                 context.rootContext(Http2TlsSupport.class).handshakeStarted(context, handshake);
             }
         }

@@ -18,28 +18,26 @@ import net.hasor.neta.codec.http.HttpProtocolStreamException;
  * @version : 2026-02-20
  */
 class Http2Stream {
-    private final long                streamId;
-    private       Http2StreamState    state;
-    private       boolean             initialHeadersEmitted;
-    private       int                 sendWindow    = 65535;
-    private       Http2OutboundStream outbound;
-    private       int                 receiveWindow = 65535;
-    private       int                 consumedBytes;
-
+    private final    long                streamId;
+    private          Http2StreamState    state;
+    private          boolean             initialHeadersEmitted;
+    private          int                 sendWindow            = 65535;
+    private          Http2OutboundStream outbound;
+    private          int                 receiveWindow         = 65535;
+    private          int                 consumedBytes;
     // Guarded by the connection's pending-credit queue.
-    private int     pendingConsumedBytes;
-    private boolean creditPending;
-
-    private          boolean initialObjectPublished;
-    private volatile boolean initialObjectReleased;
-    private          boolean terminalObjectPublished;
-    private          String  requestMethod;
-    private          long    receivedContentLength;
-    private          long    expectedContentLength = -1;
-    private          boolean receivedBodyForbidden;
-    private          boolean receivedTrailersForbidden;
-    private          boolean tunnelEstablished;
-    private          boolean rejectingInitialFields;
+    private          int                 pendingConsumedBytes;
+    private          boolean             creditPending;
+    private          boolean             initialObjectPublished;
+    private volatile boolean             initialObjectReleased;
+    private          boolean             terminalObjectPublished;
+    private          String              requestMethod;
+    private          long                receivedContentLength;
+    private          long                expectedContentLength = -1;
+    private          boolean             receivedBodyForbidden;
+    private          boolean             receivedTrailersForbidden;
+    private          boolean             tunnelEstablished;
+    private          boolean             rejectingInitialFields;
 
     void beginInboundMessage(Http2MessageFields fields, boolean serverMode) {
         boolean success = fields.status >= 200 && fields.status < 300;
@@ -227,11 +225,31 @@ class Http2Stream {
         return this.state == Http2StreamState.OPEN || this.state == Http2StreamState.HALF_CLOSED_LOCAL;
     }
 
+    /** RFC 9113 Section 5.1: the stream reached CLOSED with END_STREAM received, late frames are a connection error. */
+    private boolean closedAfterRemoteEnd;
+    /** RFC 9113 Section 5.1: CLOSED by a reset, the peer may still send frames in flight for a while. */
+    private boolean closedByReset;
+
     void markRemoteHalfClosed() {
         if (this.state == Http2StreamState.HALF_CLOSED_LOCAL) {
             this.state = Http2StreamState.CLOSED;
+            this.closedAfterRemoteEnd = true;
         } else if (this.state != Http2StreamState.CLOSED) {
             this.state = Http2StreamState.HALF_CLOSED_REMOTE;
+        }
+    }
+
+    boolean isClosedAfterRemoteEnd() {
+        return this.closedAfterRemoteEnd;
+    }
+
+    boolean isClosedByReset() {
+        return this.closedByReset;
+    }
+
+    void markClosedByReset() {
+        if (this.state != Http2StreamState.CLOSED) {
+            this.closedByReset = true;
         }
     }
 

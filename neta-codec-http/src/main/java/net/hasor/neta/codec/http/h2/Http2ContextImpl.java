@@ -175,6 +175,7 @@ public class Http2ContextImpl implements Http2Context {
         Http2Settings.forEachEntry(settingsPayload, 0, settingsPayload.length, this.state::applyRemoteSetting);
     }
 
+    @Override
     public void openH2cUpgradeStream(long streamId) {
         if (streamId != 1) {
             throw new HttpProtocolStateException("HTTP/2: the h2c upgrade request must use stream 1");

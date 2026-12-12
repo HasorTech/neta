@@ -19,7 +19,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoStatus;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.AbstractHttpTest;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpObject;
@@ -318,7 +318,7 @@ public class Http2ReceiveFlowInteropTest extends AbstractHttpTest {
                             }
                             return ProtoStatus.Next;
                         });
-                    }, SoConfig.TCP()).getListenPort();
+                    }, TcpProvider.newConfig()).getListenPort();
                 }
             } catch (Exception e) {
                 close();
@@ -476,56 +476,25 @@ public class Http2ReceiveFlowInteropTest extends AbstractHttpTest {
         }
     }
 
-    private static final class Frame {
-        private final int type;
-        private final int flags;
-        private final int stream;
-        private final byte[] payload;
-
-        private Frame(int type, int flags, int stream, byte[] payload) {
-            this.type = type;
-            this.flags = flags;
-            this.stream = stream;
-            this.payload = payload;
-        }
-
-        public int getType() {
-            return this.type;
-        }
-
-        public int getFlags() {
-            return this.flags;
-        }
-
-        public int getStream() {
-            return this.stream;
-        }
-
-        public byte[] getPayload() {
-            return this.payload;
-        }
+    private record Frame(int type, int flags, int stream, byte[] payload) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Frame other
-                && this.type == other.type
-                && this.flags == other.flags
-                && this.stream == other.stream
-                && java.util.Objects.equals(this.payload, other.payload);
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.type);
-            hash = 31 * hash + Integer.hashCode(this.flags);
-            hash = 31 * hash + Integer.hashCode(this.stream);
-            hash = 31 * hash + java.util.Objects.hashCode(this.payload);
-            return hash;
-        }
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.type);
+                hash = 31 * hash + Integer.hashCode(this.flags);
+                hash = 31 * hash + Integer.hashCode(this.stream);
+                hash = 31 * hash + Objects.hashCode(this.payload);
+                return hash;
+            }
 
-        @Override
-        public String toString() {
-            return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
+            @Override
+            public String toString() {
+                return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
+            }
         }
-    }
 }

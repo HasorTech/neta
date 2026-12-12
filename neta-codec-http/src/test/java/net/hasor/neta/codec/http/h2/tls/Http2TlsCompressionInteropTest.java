@@ -18,6 +18,7 @@ import javax.net.ssl.SSLHandshakeException;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.AbstractHttpTest;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.h2.Http2FrameDecoder;
@@ -194,12 +195,12 @@ public class Http2TlsCompressionInteropTest extends AbstractHttpTest {
                     });
                 };
                 if (server) {
-                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, SoConfig.TCP());
+                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig());
                     socket = new Socket("127.0.0.1", bound.getListenPort());
                 } else {
                     listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                     listener.setSoTimeout(3000);
-                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), initializer, SoConfig.TCP());
+                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), initializer, TcpProvider.newConfig());
                     socket = listener.accept();
                 }
                 socket.setSoTimeout(3000);

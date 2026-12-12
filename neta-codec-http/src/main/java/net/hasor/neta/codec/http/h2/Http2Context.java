@@ -9,6 +9,7 @@ package net.hasor.neta.codec.http.h2;
 import java.util.List;
 import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.codec.http.HttpProtocolStateException;
 
 /**
  * Protocol context interface for an HTTP/2 connection.
@@ -59,6 +60,14 @@ public interface Http2Context {
      * Returns the largest stream ID currently being tracked.
      */
     long lastStreamId();
+
+    /**
+     * Registers the HTTP/1.1 upgrade request as HTTP/2 stream 1 after an h2c upgrade.
+     * The request side of the stream is already closed, leaving its response side open.
+     * @param streamId the upgrade stream ID, which must be 1
+     * @throws HttpProtocolStateException when the ID is invalid or the stream is already open
+     */
+    void openH2cUpgradeStream(long streamId);
 
     /** Returns the highest peer stream ID published to the application, or zero. */
     long lastAcceptedPeerStreamId();

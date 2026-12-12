@@ -19,13 +19,13 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.AbstractHttpTest;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslDuplex;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
-import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -164,10 +164,10 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
                 stack.addLast("ssl", limits, new SslDuplex(config) {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             handshakes.incrementAndGet();
                         }
-                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.START && !((SslHandshakeEvent) event.getData()).initial()) {
+                        if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isStart() && !((SslHandshakeEvent) event.getData()).isInitial()) {
                             restarts.incrementAndGet();
                         }
                         return super.onEvent(context, event, isRcv);
@@ -235,13 +235,13 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
             };
             SSLSocket connected;
             if (netaServer) {
-                NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, SoConfig.TCP());
+                NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig());
                 connected = (SSLSocket) tls.clientContext.getSocketFactory().createSocket("localhost", listener.getListenPort());
             } else {
                 peerListener = (SSLServerSocket) tls.serverContext.getServerSocketFactory().createServerSocket();
                 peerListener.bind(new InetSocketAddress("127.0.0.1", 0));
                 peerListener.setSoTimeout(5000);
-                manager.connectSync(peerListener.getLocalSocketAddress(), initializer, SoConfig.TCP());
+                manager.connectSync(peerListener.getLocalSocketAddress(), initializer, TcpProvider.newConfig());
                 connected = (SSLSocket) peerListener.accept();
             }
             try (SSLSocket peer = connected) {

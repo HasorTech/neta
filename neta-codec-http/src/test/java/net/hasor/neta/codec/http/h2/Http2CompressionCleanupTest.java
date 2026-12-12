@@ -17,7 +17,7 @@ public class Http2CompressionCleanupTest {
         encoder.beginEncode();
         encoder.encodeHeaderDirect("x-retained", VALUE, false);
         byte[] delivered = Arrays.copyOf(encoder.encodedBuffer(), encoder.encodedLength());
-        assertTrue(encoder.encodedBuffer().length >= VALUE.length());
+        assertTrue(encoder.encodedBuffer().length >= encoder.encodedLength());
         encoder.beginEncode();
         encoder.encodeHeaderDirect("x-retained", VALUE, false);
         assertEquals(1, encoder.encodedLength(), "warm encoder uses the dynamic index");

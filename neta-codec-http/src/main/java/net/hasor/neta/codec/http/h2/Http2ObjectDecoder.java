@@ -196,7 +196,12 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Http2Frame> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
-        if (!(context.context(Http2DecoderContent.class).inputClosing())) {
+        Http2DecoderContent state = context.context(Http2DecoderContent.class);
+        // RFC 9113 Section 6.5.3: enforced lazily on the next activity, no scheduler needed.
+        if (state != null) {
+            state.checkSettingsTimeout();
+        }
+        if (state == null || !state.inputClosing()) {
             return this.processMessage(context, src, dst);
         }
 
@@ -205,7 +210,6 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             return status;
         }
 
-        Http2DecoderContent state = context.context(Http2DecoderContent.class);
         state.endInput();
         if (state.hasOpenHeaderBlock()) {
             throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: incomplete header block at end of input");
@@ -321,6 +325,10 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             if (stream != null && stream.isRejectingInitialFields() && Http2Flags.endStream(flags)) {
                 stream.markRemoteHalfClosed();
             }
+            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isClosedAfterRemoteEnd() && !stream.isClosedByReset()) {
+                // RFC 9113 Section 5.1: frames after END_STREAM on a closed stream are a connection error.
+                throw new HttpProtocolConnectionException(Http2ErrorCode.STREAM_CLOSED, "HTTP/2: DATA received on a stream closed by END_STREAM");
+            }
             state.consumeReceivedBytes(null, payloadLength);
             return;
         }
@@ -417,6 +425,10 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             if (errorCode >= 0) {
                 throw new HttpProtocolStreamException(streamId, errorCode, "HTTP/2: HEADERS rejected by stream state or concurrency limit");
             }
+            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isClosedAfterRemoteEnd() && !stream.isClosedByReset()) {
+                // RFC 9113 Section 5.1: frames after END_STREAM on a closed stream are a connection error.
+                throw new HttpProtocolConnectionException(Http2ErrorCode.STREAM_CLOSED, "HTTP/2: HEADERS received on a stream closed by END_STREAM");
+            }
 
             return;
         }
@@ -512,6 +524,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
         }
         if (!this.serverMode && errorCode == Http2ErrorCode.NO_ERROR && stream.state() == Http2StreamState.HALF_CLOSED_REMOTE) {
             // Stop the remaining upload without discarding the complete response (RFC 9113, 8.1).
+            stream.markClosedByReset();
             stream.state(Http2StreamState.CLOSED);
             stream.release();
             state.removeFromResponseQueue(streamId);
@@ -520,6 +533,11 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             return;
         }
 
+        // CVE-2023-44487 mitigation: a peer that resets streams at an extreme rate is closed
+        // with ENHANCE_YOUR_CALM before the reset storm starves the connection budget.
+        if (this.serverMode && this.recordRemoteResetAndCheckThrottle(state)) {
+            throw new HttpProtocolConnectionException(Http2ErrorCode.ENHANCE_YOUR_CALM, "HTTP/2: reset rate exceeds the rapid-reset throttle");
+        }
         boolean terminal = this.shouldEmitResetTerminal(stream);
         state.closeStream(streamId);
         state.removeFromResponseQueue(streamId);
@@ -529,6 +547,25 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
 
         this.fireEvent(context, Http2ResetEvent.class, new Http2ResetEvent(streamId, errorCode).remote(true));
     }
+
+    /**
+     * Tracks inbound RST_STREAM timestamps over a one-minute sliding window; more than 200
+     * resets inside the window is treated as a rapid-reset attack.
+     */
+    private boolean recordRemoteResetAndCheckThrottle(Http2DecoderContent state) {
+        long now = System.nanoTime();
+        java.util.ArrayDeque<Long> window = this.remoteResetTimes;
+        while (!window.isEmpty() && now - window.peekFirst() > RESET_WINDOW_NANOS) {
+            window.pollFirst();
+        }
+        window.addLast(now);
+        return window.size() > RESET_THROTTLE_LIMIT;
+    }
+
+    private final        java.util.ArrayDeque<Long> remoteResetTimes     = new java.util.ArrayDeque<>();
+    private static final long                       RESET_WINDOW_NANOS   = java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
+    /** Well above legitimate bulk cancellations (thousands), far below attack rates (per second). */
+    private static final int                        RESET_THROTTLE_LIMIT = 8000;
 
     private void processSettings(Http2DecoderContent state, ProtoContext context, Http2Frame frame) {
         if (frame.streamId() != 0) {

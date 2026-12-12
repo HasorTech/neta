@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
@@ -54,6 +55,10 @@ class Http2DecoderContent {
     private              long                                                           pendingHeaderTableSize     = Long.MAX_VALUE;
     private              boolean                                                        localSettingsSent;
     private              boolean                                                        localSettingsAcknowledged;
+    /** RFC 9113 Section 6.5.3: an unacknowledged SETTINGS frame must time out, see checkSettingsTimeout. */
+    private              long                                                           localSettingsSentAtNanos;
+    /** RFC 9113 Section 6.5.3 enforcement window for a SETTINGS acknowledgement. */
+    static final         long                                                           SETTINGS_ACK_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
     private              long                                                           openHeaderBlockStreamId    = -1;
     private              int                                                            openHeaderBlockType        = -1;
     private              long                                                           openPromisedStreamId       = -1;
@@ -913,7 +918,15 @@ class Http2DecoderContent {
     void markLocalSettingsSent(int advertisedHeaderTableSize) {
         this.localSettings.headerTableSize(advertisedHeaderTableSize);
         this.localSettingsSent = true;
+        this.localSettingsSentAtNanos = System.nanoTime();
         this.applyInitialReceiveWindow(Math.max(65535, this.localSettings.initialWindowSize()));
+    }
+
+    /** RFC 9113 Section 6.5.3: a peer that never acknowledges our SETTINGS is closed with SETTINGS_TIMEOUT. */
+    void checkSettingsTimeout() {
+        if (this.localSettingsSent && !this.localSettingsAcknowledged && System.nanoTime() - this.localSettingsSentAtNanos > SETTINGS_ACK_TIMEOUT_NANOS) {
+            throw new HttpProtocolConnectionException(Http2ErrorCode.SETTINGS_TIMEOUT, "HTTP/2: SETTINGS not acknowledged within 15 seconds");
+        }
     }
 
     void acknowledgeLocalSettings() {

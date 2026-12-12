@@ -21,6 +21,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
@@ -146,7 +147,7 @@ public class Http2TrailerInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
             for (String body : StringUtils.equals(method, "POST") ? new String[] { "", "abc", "third message", "b".repeat(262147) } : new String[] { "", "", "", "" }) {
                 Request request = new Request.Builder().url((secure ? "https" : "http") + "://127.0.0.1:" + port + "/echo").method(method, StringUtils.equals(method, "POST") ? RequestBody.create(body, MediaType.get("text/plain")) : null).build();
                 try (Response response = client.newCall(request).execute()) {
@@ -276,7 +277,7 @@ public class Http2TrailerInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
             for (String body : bodies) {
                 DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/echo", ascii(body));

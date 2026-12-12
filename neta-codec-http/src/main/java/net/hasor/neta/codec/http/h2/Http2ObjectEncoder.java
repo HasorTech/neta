@@ -16,6 +16,8 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslContextBasic;
 
 /**
  * Encodes staged {@link HttpObject} instances and HTTP/2 events into wire-level {@link Http2Frame} objects.
@@ -334,11 +336,38 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
             Http2Frame frame = state.pollPrefaceFrame();
             if (frame.type() == Http2FrameType.SETTINGS) {
                 context.context(Http2DecoderContent.class).markLocalSettingsSent((int) this.localSettings.headerTableSize());
+                if (this.serverMode && this.queueInadequateSecurityGoaway(context, state)) {
+                    // The TLS profile is prohibited: refuse the connection after the handshake (RFC 9113, 9.2.3).
+                    dst.offerMessage(frame);
+                    while (dst.hasSlot() && state.hasPendingPreface()) {
+                        dst.offerMessage(state.pollPrefaceFrame());
+                    }
+                    context.getChannel().close();
+                    return;
+                }
             } else if (frame.type() == Http2FrameType.WINDOW_UPDATE) {
                 context.context(Http2DecoderContent.class).receiveWindowUpdateSent(0, this.localSettings.connectionWindowSize() - 65535);
             }
             dst.offerMessage(frame);
         }
+    }
+
+    /**
+     * RFC 9113 Section 9.2.3: a TLS 1.2 connection negotiated on a prohibited cipher is refused
+     * with GOAWAY(INADEQUATE_SECURITY) once the HTTP/2 connection is up and GOAWAY can be sent.
+     */
+    private boolean queueInadequateSecurityGoaway(ProtoContext context, Http2EncoderContent state) {
+        SslContext ssl = context.context(SslContext.class);
+        if (!(ssl instanceof SslContextBasic) || !ssl.isReady()) {
+            return false;
+        }
+        String cipher = Http2TlsSupport.prohibitedCipher(ssl);
+        if (cipher == null) {
+            return false;
+        }
+        String reason = "HTTP/2 default TLS profile cannot use " + cipher;
+        state.queuePreface(goawayFrame(Integer.MAX_VALUE, Http2ErrorCode.INADEQUATE_SECURITY, reason.getBytes(StandardCharsets.US_ASCII), this.resolvePeerMaxFrameSize(context)));
+        return true;
     }
 
     private boolean flushPendingControlFrames(ProtoContext context, ProtoSndQueue<Http2Frame> dst) {

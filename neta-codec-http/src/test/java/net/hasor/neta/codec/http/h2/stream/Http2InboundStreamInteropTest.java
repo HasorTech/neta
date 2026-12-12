@@ -15,7 +15,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpHeaders;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.LastHttpHeaders;
@@ -218,7 +222,7 @@ public class Http2InboundStreamInteropTest {
                             }
                             return ProtoStatus.Next;
                         });
-                    }, SoConfig.TCP());
+                    }, TcpProvider.newConfig());
                     this.port = listener.getListenPort();
                 }
             } catch (Exception e) {
@@ -377,93 +381,45 @@ public class Http2InboundStreamInteropTest {
         }
     }
 
-    private static final class Frame {
-        private final int type;
-        private final int flags;
-        private final int stream;
-        private final byte[] payload;
-
-        private Frame(int type, int flags, int stream, byte[] payload) {
-            this.type = type;
-            this.flags = flags;
-            this.stream = stream;
-            this.payload = payload;
-        }
-
-        public int getType() {
-            return this.type;
-        }
-
-        public int getFlags() {
-            return this.flags;
-        }
-
-        public int getStream() {
-            return this.stream;
-        }
-
-        public byte[] getPayload() {
-            return this.payload;
-        }
+    private record Frame(int type, int flags, int stream, byte[] payload) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Frame other
-                && this.type == other.type
-                && this.flags == other.flags
-                && this.stream == other.stream
-                && java.util.Objects.equals(this.payload, other.payload);
+            public boolean equals(Object obj) {
+                return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
+            }
+
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.type);
+                hash = 31 * hash + Integer.hashCode(this.flags);
+                hash = 31 * hash + Integer.hashCode(this.stream);
+                hash = 31 * hash + Objects.hashCode(this.payload);
+                return hash;
+            }
+
+            @Override
+            public String toString() {
+                return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
+            }
         }
+
+    private record Request(int id, String value) {
 
         @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.type);
-            hash = 31 * hash + Integer.hashCode(this.flags);
-            hash = 31 * hash + Integer.hashCode(this.stream);
-            hash = 31 * hash + java.util.Objects.hashCode(this.payload);
-            return hash;
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof Request other && this.id == other.id && Objects.equals(this.value, other.value);
+            }
 
-        @Override
-        public String toString() {
-            return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
-        }
-    }
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.id);
+                hash = 31 * hash + Objects.hashCode(this.value);
+                return hash;
+            }
 
-    private static final class Request {
-        private final int id;
-        private final String value;
-
-        private Request(int id, String value) {
-            this.id = id;
-            this.value = value;
+            @Override
+            public String toString() {
+                return "Request[id=" + this.id + ", value=" + this.value + "]";
+            }
         }
-
-        public int getId() {
-            return this.id;
-        }
-
-        public String getValue() {
-            return this.value;
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Request other
-                && this.id == other.id
-                && java.util.Objects.equals(this.value, other.value);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.id);
-            hash = 31 * hash + java.util.Objects.hashCode(this.value);
-            return hash;
-        }
-
-        @Override
-        public String toString() {
-            return "Request[id=" + this.id + ", value=" + this.value + "]";
-        }
-    }
 }

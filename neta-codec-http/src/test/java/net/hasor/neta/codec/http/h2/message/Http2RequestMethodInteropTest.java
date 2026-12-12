@@ -17,6 +17,7 @@ import net.hasor.neta.bytebuf.ByteBufProxy;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
@@ -995,7 +996,7 @@ public class Http2RequestMethodInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.port = ((InetSocketAddress) listen.getLocalAddr()).getPort();
                 this.client.setProtocols(List.of("h2"));
                 SslContextFactory.Client ssl = null;
@@ -1248,7 +1249,7 @@ public class Http2RequestMethodInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.channel.flush().get(5, TimeUnit.SECONDS);
                 this.connected.get(5, TimeUnit.SECONDS);
             } catch (Exception | Error failure) {

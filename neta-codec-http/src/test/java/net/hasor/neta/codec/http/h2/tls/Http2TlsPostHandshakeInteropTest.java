@@ -19,6 +19,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
@@ -311,7 +312,7 @@ public class Http2TlsPostHandshakeInteropTest {
 
             try {
                 if (netaServer) {
-                    listen = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, SoConfig.TCP());
+                    listen = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, TcpProvider.newConfig());
                     client = new HTTP2Client();
                     client.setProtocols(List.of("h2"));
                     SslContextFactory.Client ssl = new SslContextFactory.Client();
@@ -339,7 +340,7 @@ public class Http2TlsPostHandshakeInteropTest {
                     connector.setPort(0);
                     server.addConnector(connector);
                     server.start();
-                    manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), this::initialize, SoConfig.TCP());
+                    manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), this::initialize, TcpProvider.newConfig());
                     if (holdPeerPreface) {
                         peerPrefaceEntered.get(5, TimeUnit.SECONDS);
                         try {
@@ -409,8 +410,8 @@ public class Http2TlsPostHandshakeInteropTest {
 
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
-                    if (event.getData() instanceof SslHandshakeEvent start && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.START) {
-                        (start.initial() ? initialHandshakes : restarts).incrementAndGet();
+                    if (event.getData() instanceof SslHandshakeEvent start && ((SslHandshakeEvent) event.getData()).isStart()) {
+                        (start.isInitial() ? initialHandshakes : restarts).incrementAndGet();
                         if (start.context() == context.context(SslContext.class) && start.context().isReady()) {
                             errors.add(new AssertionError("TLS ready at handshake start"));
                         }

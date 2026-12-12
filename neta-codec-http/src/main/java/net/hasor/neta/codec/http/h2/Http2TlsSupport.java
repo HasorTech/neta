@@ -53,9 +53,9 @@ final class Http2TlsSupport {
             throw rejectTls(context, "HTTP/2 requires ALPN h2; negotiated " + application);
         }
 
-        if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, protocol) && ssl instanceof SslContextBasic tls) {
-            String cipher = tls.getCipherSuite();
-            if (cipher != null && Tls12CipherSuites.PROHIBITED.contains(cipher) && !explicitlyConfigured(tls, cipher)) {
+        if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, protocol) && ssl instanceof SslContextBasic) {
+            String cipher = prohibitedCipher(ssl);
+            if (cipher != null) {
                 throw rejectTls(context, "HTTP/2 default TLS profile cannot use " + cipher);
             }
         }
@@ -71,8 +71,17 @@ final class Http2TlsSupport {
         return new IllegalStateException(reason);
     }
 
-    private static boolean explicitlyConfigured(SslContextBasic tls, String cipher) {
-        return tls.getConfig() instanceof SslConfig config && ArrayUtils.contains(config.getCiphers(), cipher);
+    /** RFC 9113 Section 9.2.3: returns the negotiated cipher if prohibited by the default TLS profile. */
+    static String prohibitedCipher(SslContext ssl) {
+        String cipher = ssl.getCipherSuite();
+        if (cipher == null || !Tls12CipherSuites.PROHIBITED.contains(cipher) || explicitlyConfigured(ssl, cipher)) {
+            return null;
+        }
+        return cipher;
+    }
+
+    private static boolean explicitlyConfigured(SslContext ssl, String cipher) {
+        return ssl.getConfig() instanceof SslConfig config && ArrayUtils.contains(config.getCiphers(), cipher);
     }
 
     private static final class Tls12CipherSuites {
@@ -95,7 +104,7 @@ final class Http2TlsSupport {
     }
 
     void handshakeStarted(ProtoContext context, SslHandshakeEvent event) throws Throwable {
-        if (event.initial() || this.isRejected() || event.context() != context.context(SslContext.class)) {
+        if (event.isInitial() || this.isRejected() || event.context() != context.context(SslContext.class)) {
             return;
         }
         if (!this.prefaceSent) {

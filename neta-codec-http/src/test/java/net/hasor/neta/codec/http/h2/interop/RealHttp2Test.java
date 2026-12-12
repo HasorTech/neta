@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -23,6 +24,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import okhttp3.OkHttpClient;
@@ -63,7 +65,7 @@ public class RealHttp2Test extends AbstractHttpTest {
                             p.addLast("h2-aggregator", new HttpServerDuplexAggregator(MAX_CONTENT_LENGTH));
                             p.addLastDecoder("h2-handler", new InlineServerHandler("server"));
                         });
-                    }).config(ctx), SoConfig.TCP()).getListenPort();
+                    }).config(ctx), TcpProvider.newConfig()).getListenPort();
 
             Request request = new Request.Builder().url("http://127.0.0.1:" + port + "/hello").get().build();
 
@@ -114,7 +116,7 @@ public class RealHttp2Test extends AbstractHttpTest {
         try {
             client = new NetaH2ClientHarness(neta.connectSync(new InetSocketAddress("127.0.0.1", connector.getLocalPort()), ctx -> {
                 ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH)).build().config(ctx);
-            }, SoConfig.TCP()));
+            }, TcpProvider.newConfig()));
 
             DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/hello");
             request.scheme("https");
@@ -174,55 +176,40 @@ public class RealHttp2Test extends AbstractHttpTest {
         }
     }
 
-    private static final class InlineServerHandler implements ProtoHandler<HttpObject, Object> {
-        private final String prefix;
-
-        private InlineServerHandler(String prefix) {
-            this.prefix = prefix;
-        }
+    private record InlineServerHandler(String prefix) implements ProtoHandler<HttpObject, Object> {
 
         @Override
-        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
-            while (src.hasMore()) {
-                HttpObject item = src.takeMessage();
-                if (!(item instanceof FullHttpRequest request)) {
-                    continue;
-                }
-
-                try {
-                    byte[] bodyBytes = (this.prefix + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
-                    DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(bodyBytes));
-                    if (request.streamId() > 0) {
-                        response.streamId(request.streamId());
+            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
+                while (src.hasMore()) {
+                    HttpObject item = src.takeMessage();
+                    if (!(item instanceof FullHttpRequest request)) {
+                        continue;
                     }
-                    response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(bodyBytes.length));
-                    response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
-                    context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
-                } finally {
-                    request.release();
+
+                    try {
+                        byte[] bodyBytes = (this.prefix + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
+                        DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(bodyBytes));
+                        if (request.streamId() > 0) {
+                            response.streamId(request.streamId());
+                        }
+                        response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(bodyBytes.length));
+                        response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+                        context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
+                    } finally {
+                        request.release();
+                    }
                 }
+                return ProtoStatus.Next;
             }
-            return ProtoStatus.Next;
-        }
 
-        public String getPrefix() {
-            return this.prefix;
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            return obj instanceof InlineServerHandler other
-                && java.util.Objects.equals(this.prefix, other.prefix);
-        }
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof InlineServerHandler other && Objects.equals(this.prefix, other.prefix);
+            }
 
         @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.prefix);
+            public String toString() {
+                return "InlineServerHandler[prefix=" + this.prefix + "]";
+            }
         }
-
-        @Override
-        public String toString() {
-            return "InlineServerHandler[prefix=" + this.prefix + "]";
-        }
-    }
 }

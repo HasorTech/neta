@@ -11,6 +11,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -234,7 +235,7 @@ public class Http2StreamAdmissionInteropTest extends AbstractHttpTest {
                             return true;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.errors.add(payload.getError()));
                 this.clientBarrier();
             } catch (Exception | AssertionError e) {

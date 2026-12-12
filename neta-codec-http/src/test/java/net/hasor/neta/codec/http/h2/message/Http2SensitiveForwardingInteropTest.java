@@ -8,10 +8,7 @@ import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -22,6 +19,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.HttpStatus;
 import net.hasor.neta.codec.http.HttpVersion;
@@ -396,9 +394,9 @@ public class Http2SensitiveForwardingInteropTest extends AbstractHttpTest {
                 this.server.addConnector(connector);
                 this.server.start();
 
-                this.back = this.manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), ctx -> this.initialize(ctx, false), SoConfig.TCP());
+                this.back = this.manager.connectSync(new InetSocketAddress("localhost", connector.getLocalPort()), ctx -> this.initialize(ctx, false), TcpProvider.newConfig());
                 this.back.flush().get(5, TimeUnit.SECONDS);
-                NetListen listen = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> this.initialize(ctx, true), SoConfig.TCP());
+                NetListen listen = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> this.initialize(ctx, true), TcpProvider.newConfig());
                 this.frontendPort = listen.getListenPort();
                 this.client.setProtocols(List.of("h2"));
                 SslContextFactory.Client ssl = null;
@@ -945,118 +943,77 @@ public class Http2SensitiveForwardingInteropTest extends AbstractHttpTest {
         sent.get(5, TimeUnit.SECONDS);
     }
 
-    private static final class WireField {
-        private final String name;
-        private final String value;
-        private final boolean sensitive;
-
-        private WireField(String name, String value, boolean sensitive) {
-            this.name = name;
-            this.value = value;
-            this.sensitive = sensitive;
-        }
-
-        public String getName() {
-            return this.name;
-        }
-
-        public String getValue() {
-            return this.value;
-        }
-
-        public boolean isSensitive() {
-            return this.sensitive;
-        }
+    private record WireField(String name, String value, boolean sensitive) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof WireField other
-                && java.util.Objects.equals(this.name, other.name)
-                && java.util.Objects.equals(this.value, other.value)
-                && this.sensitive == other.sensitive;
+            public boolean equals(Object obj) {
+                return obj instanceof WireField other && Objects.equals(this.name, other.name) && Objects.equals(this.value, other.value) && this.sensitive == other.sensitive;
+            }
+
+            @Override
+            public int hashCode() {
+                int hash = Objects.hashCode(this.name);
+                hash = 31 * hash + Objects.hashCode(this.value);
+                hash = 31 * hash + Boolean.hashCode(this.sensitive);
+                return hash;
+            }
+
+            @Override
+            public String toString() {
+                return "WireField[name=" + this.name + ", value=" + this.value + ", sensitive=" + this.sensitive + "]";
+            }
         }
 
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.name);
-            hash = 31 * hash + java.util.Objects.hashCode(this.value);
-            hash = 31 * hash + Boolean.hashCode(this.sensitive);
-            return hash;
-        }
-
-        @Override
-        public String toString() {
-            return "WireField[name=" + this.name + ", value=" + this.value + ", sensitive=" + this.sensitive + "]";
-        }
-    }
-
-    private static final class WireBlock {
-        private final long stream;
-        private final List<WireField> fields;
-
-        private WireBlock(long stream, List<WireField> fields) {
-            this.stream = stream;
-            this.fields = fields;
-        }
+    private record WireBlock(long stream, List<WireField> fields) {
 
         private void assertField(String name, String value, boolean... sensitivity) {
-            assertFields(name, java.util.Collections.nCopies(sensitivity.length, value), sensitivity);
-        }
-
-        private void assertFields(String name, List<String> values, boolean... sensitivity) {
-            List<WireField> matching = this.fields.stream().filter(field -> StringUtils.equals(field.name, name)).toList();
-            assertEquals(values, matching.stream().map(WireField::getValue).toList(), name);
-            assertEquals(sensitivity.length, matching.size(), name);
-            for (int i = 0; i < sensitivity.length; i++) {
-                assertEquals(sensitivity[i], matching.get(i).sensitive, name + "[" + i + "]");
+                assertFields(name, Collections.nCopies(sensitivity.length, value), sensitivity);
             }
-        }
 
-        private void assertRegular(boolean request, boolean sensitive, boolean trailers) {
-            assertField("x-private", "repeat-value", sensitive);
-            assertField("x-repeat", "same", false, sensitive);
-            if (!request) {
-                assertFields("authentication-info", AUTHENTICATION_INFO, false, sensitive);
-            }
-            if (!trailers) {
-                assertField("content-type", "text/plain", sensitive);
-                if (request) {
-                    assertField("cookie", "public=one; private=two", sensitive);
-                    assertField("authorization", CREDENTIALS, true);
-                } else {
-                    assertFields("set-cookie", List.of("public=one", "private=two"), false, sensitive);
-                    assertFields("www-authenticate", CHALLENGES, false, sensitive);
+            private void assertFields(String name, List<String> values, boolean... sensitivity) {
+                List<WireField> matching = this.fields.stream().filter(field -> StringUtils.equals(field.name, name)).toList();
+                assertEquals(values, matching.stream().map(WireField::value).toList(), name);
+                assertEquals(sensitivity.length, matching.size(), name);
+                for (int i = 0; i < sensitivity.length; i++) {
+                    assertEquals(sensitivity[i], matching.get(i).sensitive, name + "[" + i + "]");
                 }
             }
-        }
 
-        public long getStream() {
-            return this.stream;
-        }
+            private void assertRegular(boolean request, boolean sensitive, boolean trailers) {
+                assertField("x-private", "repeat-value", sensitive);
+                assertField("x-repeat", "same", false, sensitive);
+                if (!request) {
+                    assertFields("authentication-info", AUTHENTICATION_INFO, false, sensitive);
+                }
+                if (!trailers) {
+                    assertField("content-type", "text/plain", sensitive);
+                    if (request) {
+                        assertField("cookie", "public=one; private=two", sensitive);
+                        assertField("authorization", CREDENTIALS, true);
+                    } else {
+                        assertFields("set-cookie", List.of("public=one", "private=two"), false, sensitive);
+                        assertFields("www-authenticate", CHALLENGES, false, sensitive);
+                    }
+                }
+            }
 
-        public List<WireField> getFields() {
-            return this.fields;
-        }
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof WireBlock other && this.stream == other.stream && Objects.equals(this.fields, other.fields);
+            }
 
-        @Override
-        public boolean equals(Object obj) {
-            return obj instanceof WireBlock other
-                && this.stream == other.stream
-                && java.util.Objects.equals(this.fields, other.fields);
-        }
+            @Override
+            public int hashCode() {
+                int hash = Long.hashCode(this.stream);
+                hash = 31 * hash + Objects.hashCode(this.fields);
+                return hash;
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = Long.hashCode(this.stream);
-            hash = 31 * hash + java.util.Objects.hashCode(this.fields);
-            return hash;
+            @Override
+            public String toString() {
+                return "WireBlock[stream=" + this.stream + ", fields=" + this.fields + "]";
+            }
         }
-
-        @Override
-        public String toString() {
-            return "WireBlock[stream=" + this.stream + ", fields=" + this.fields + "]";
-        }
-    }
 
     /** Inspect representation bits using Jetty's integer/string decoders and table implementation. */
     private static final class WireCapture implements ProtoHandler<Http2Frame, Http2Frame> {

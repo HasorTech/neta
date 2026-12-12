@@ -16,6 +16,7 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -201,7 +202,7 @@ abstract class Http2ResponseRejectionInteropTestSupport extends AbstractHttpTest
                 this.server.start();
                 this.port = connector.getLocalPort();
 
-                this.channel = this.manager.connectSync(new InetSocketAddress("localhost", this.port), this::initialize, SoConfig.TCP());
+                this.channel = this.manager.connectSync(new InetSocketAddress("localhost", this.port), this::initialize, TcpProvider.newConfig());
                 this.channel.flush().get(5, TimeUnit.SECONDS);
                 this.session = this.connected.get(5, TimeUnit.SECONDS);
                 this.barrier();

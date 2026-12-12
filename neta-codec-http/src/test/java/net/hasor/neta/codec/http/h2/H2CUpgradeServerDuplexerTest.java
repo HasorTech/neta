@@ -23,6 +23,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.routing.H2CUpgradeServerDuplex;
@@ -185,7 +186,7 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
                         return ProtoStatus.Next;
                     }));
                 }).config(ctx);
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
 
             socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
             socket.setSoTimeout(5000);
@@ -490,8 +491,11 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
         });
     }
 
-    @Test
-    public void testUpgradePreservesRequestBodyAcrossBufferedParts() throws Throwable {
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 8 })
+    public void testUpgradePreservesRequestBodyAcrossBufferedParts(int receiveSlots) throws Throwable {
+        ProtoConfig http1 = new ProtoConfig();
+        http1.setRcvSlotSize(receiveSlots);
         autoCloseNeta(neta -> {
             VirtualPipe serverPipe = openVirtualPipe(neta, (ProtoInitializer) ctx -> {
                 ProtoHelper.standard().nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), r -> {
@@ -513,7 +517,7 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
                                         });
                                     }))//
                             .branch(HttpRouteKey.BRANCH_H2C, b -> b//
-                                    .nextDuplex("http-codec", new HttpServerDuplex())//
+                                    .nextDuplex("http-codec", http1, new HttpServerDuplex())//
                                     .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl))//
                                     .nextDecoder("h2c-handler", new InlineDispatchHandler("h2c")));
                 }).config(ctx);
@@ -556,19 +560,37 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
             assertTrue(responseHead.startsWith("HTTP/1.1 101"));
             assertTrue(StringUtils.lowerCase(responseHead, Locale.ROOT).contains("upgrade: h2c"));
 
-            assertTrue(waitUntil(() -> serverPipe.channel().findProtoContext(Http2Context.class) != null, 1000L));
-            assertNull(serverPipe.channel().findProtoContext(HttpContext.class));
-            assertFalse(serverPipe.channel().findProtoContext(Http2Context.class).isReady());
-
             acceptH2cUpgrade(clientDecoder);
-            List<HttpObject> handshakeObjects = receiveAndIntBound(clientDecoder, ByteBuf.wrap(handshakeBytes));
+            byte[] settings = frame(0, Http2FrameType.SETTINGS, Http2Flags.NONE, 0);
+            serverPipe.channel().receiveData(ByteBuf.wrap(concat(CLIENT_PREFACE, settings)));
+
+            List<HttpObject> handshakeObjects = new ArrayList<>();
             try {
+                if (handshakeBytes.length > 0) {
+                    handshakeObjects.addAll(receiveAndIntBound(clientDecoder, ByteBuf.wrap(handshakeBytes)));
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (handshakeObjects.isEmpty() && !serverPipe.channel().isClose() && System.nanoTime() < deadline) {
+                    if (waitUntil(() -> !serverPipe.channelOutbound().isEmpty() || serverPipe.channel().isClose(), 100)) {
+                        byte[] bytes = drainRawBytes(serverPipe.channelOutbound());
+                        if (bytes.length > 0) {
+                            handshakeObjects.addAll(receiveAndIntBound(clientDecoder, ByteBuf.wrap(bytes)));
+                        }
+                    }
+                }
+                assertTrue(serverPipe.channelInboundErrors().isEmpty());
+                assertTrue(serverPipe.channelOutboundErrors().isEmpty());
+                assertNotNull(serverPipe.channel().findProtoContext(Http2Context.class));
+                assertNull(serverPipe.channel().findProtoContext(HttpContext.class));
                 assertEquals(1, handshakeObjects.size());
                 FullHttpResponse upgradedResponse = (FullHttpResponse) handshakeObjects.get(0);
                 assertEquals(1, upgradedResponse.streamId());
                 assertEquals(HttpStatus.OK, upgradedResponse.status());
                 assertEquals("h2:/upgrade:hello", utf8(upgradedResponse.content()));
             } finally {
+                serverPipe.channel().closeNow();
+                free(drainQueue(serverPipe.channelInbound()));
+                free(drainQueue(serverPipe.channelOutbound()));
                 free(handshakeObjects);
                 free(drainQueue(clientDecoder.channelOutbound()));
             }
@@ -595,12 +617,7 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
         return -1;
     }
 
-    private static final class InlineDispatchHandler implements ProtoHandler<HttpObject, Object> {
-        private final String routeTag;
-
-        private InlineDispatchHandler(String routeTag) {
-            this.routeTag = routeTag;
-        }
+    private record InlineDispatchHandler(String routeTag) implements ProtoHandler<HttpObject, Object> {
 
         @Override
         public void onInit(String name, int poolSize, ProtoContext context) {
@@ -626,19 +643,9 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
             return true;
         }
 
-        public String getRouteTag() {
-            return this.routeTag;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InlineDispatchHandler other
-                && java.util.Objects.equals(this.routeTag, other.routeTag);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.routeTag);
+            return obj instanceof InlineDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
         }
 
         @Override
@@ -647,12 +654,7 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
         }
     }
 
-    private static final class BodyEchoDispatchHandler implements ProtoHandler<HttpObject, Object> {
-        private final String routeTag;
-
-        private BodyEchoDispatchHandler(String routeTag) {
-            this.routeTag = routeTag;
-        }
+    private record BodyEchoDispatchHandler(String routeTag) implements ProtoHandler<HttpObject, Object> {
 
         @Override
         public void onInit(String name, int poolSize, ProtoContext context) {
@@ -678,19 +680,9 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
             return true;
         }
 
-        public String getRouteTag() {
-            return this.routeTag;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof BodyEchoDispatchHandler other
-                && java.util.Objects.equals(this.routeTag, other.routeTag);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.routeTag);
+            return obj instanceof BodyEchoDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
         }
 
         @Override

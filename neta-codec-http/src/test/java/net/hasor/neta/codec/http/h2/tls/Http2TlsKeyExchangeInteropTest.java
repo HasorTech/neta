@@ -23,6 +23,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDecoder;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -192,7 +193,7 @@ public class Http2TlsKeyExchangeInteropTest extends AbstractHttpTest {
                     cert = SslUtils.toX509Certificates(input)[0];
                 }
                 if (server) {
-                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, SoConfig.TCP());
+                    NetListen bound = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, TcpProvider.newConfig());
                     socket = new Socket("127.0.0.1", bound.getListenPort());
                     socket.setSoTimeout(5000);
                     TlsClientProtocol peer = new TlsClientProtocol(socket.getInputStream(), socket.getOutputStream()) {
@@ -262,7 +263,7 @@ public class Http2TlsKeyExchangeInteropTest extends AbstractHttpTest {
                 } else {
                     listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                     listener.setSoTimeout(5000);
-                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), this::initialize, SoConfig.TCP());
+                    manager.connectSync(new InetSocketAddress("localhost", listener.getLocalPort()), this::initialize, TcpProvider.newConfig());
                     socket = listener.accept();
                     socket.setSoTimeout(5000);
                     org.bouncycastle.tls.Certificate chain = new org.bouncycastle.tls.Certificate(new TlsCertificate[] { crypto.createCertificate(cert.getEncoded()) });

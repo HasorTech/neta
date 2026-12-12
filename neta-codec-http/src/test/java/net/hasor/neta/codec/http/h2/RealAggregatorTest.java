@@ -20,6 +20,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.routing.H2CUpgradeServerDuplex;
@@ -100,7 +101,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         OkHttpClient client = http1Client();
 
         try {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
 
             Request request = new Request.Builder().url("http://127.0.0.1:" + port + "/plain").get().build();
 
@@ -118,7 +119,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     @Test
     public void http1PriExtensionKeepsTheConnectionReusable() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
             try (RealH2cClient client = new RealH2cClient(port)) {
                 client.writeAscii("PRI ");
                 client.writeAscii("/extension HTTP/1.1\r\nHost: example.com\r\n\r\n");
@@ -137,7 +138,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     @Test
     public void prefaceMismatchReachesHttp1VersionError() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
             try (RealH2cClient client = new RealH2cClient(port)) {
                 client.writeAscii("PRI * HTTP/2.0\r\n\r\nS");
                 client.writeAscii("X");
@@ -154,7 +155,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
                 context.addLast("http-codec", new HttpServerDuplex());
                 context.addLastDecoder("http-aggregator", new HttpRequestAggregator(MAX_CONTENT_LENGTH));
                 context.addLastDecoder("http-handler", new InlineDispatchHandler("h1"));
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
             try (RealH2cClient client = new RealH2cClient(port)) {
                 client.writeAscii("GET / HTTP/9.1\r\nHost: localhost\r\n\r\n");
                 assertUnsupportedVersionResponse(client);
@@ -177,7 +178,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         OkHttpClient client = h2PriorKnowledgeClient();
 
         try {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
 
             Request request = new Request.Builder().url("http://127.0.0.1:" + port + "/direct").get().build();
 
@@ -197,7 +198,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     public void testAggUpgradeToH2() throws Throwable {
         NetManager neta = new NetManager();
         try {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
 
             try (RealH2cClient client = new RealH2cClient(port)) {
                 FullHttpResponse upgraded = client.upgrade("/upgrade");
@@ -218,7 +219,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     public void testAggHttp1ThenUpgradeToH2() throws Throwable {
         NetManager neta = new NetManager();
         try {
-            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), SoConfig.TCP()).getListenPort();
+            int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildRouteServerProto(), TcpProvider.newConfig()).getListenPort();
 
             try (RealH2cClient client = new RealH2cClient(port)) {
                 Http1Response http1 = client.http1Get("/before-upgrade");
@@ -394,58 +395,27 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         }
     }
 
-    private static final class Http1Response {
-        private final int statusCode;
-        private final String headerText;
-        private final String bodyText;
-        private final byte[] extraBytes;
-
-        private Http1Response(int statusCode, String headerText, String bodyText, byte[] extraBytes) {
-            this.statusCode = statusCode;
-            this.headerText = headerText;
-            this.bodyText = bodyText;
-            this.extraBytes = extraBytes;
-        }
-
-        public int getStatusCode() {
-            return this.statusCode;
-        }
-
-        public String getHeaderText() {
-            return this.headerText;
-        }
-
-        public String getBodyText() {
-            return this.bodyText;
-        }
-
-        public byte[] getExtraBytes() {
-            return this.extraBytes;
-        }
+    private record Http1Response(int statusCode, String headerText, String bodyText, byte[] extraBytes) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Http1Response other
-                && this.statusCode == other.statusCode
-                && java.util.Objects.equals(this.headerText, other.headerText)
-                && java.util.Objects.equals(this.bodyText, other.bodyText)
-                && java.util.Objects.equals(this.extraBytes, other.extraBytes);
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof Http1Response other && this.statusCode == other.statusCode && Objects.equals(this.headerText, other.headerText) && Objects.equals(this.bodyText, other.bodyText) && Objects.equals(this.extraBytes, other.extraBytes);
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.statusCode);
-            hash = 31 * hash + java.util.Objects.hashCode(this.headerText);
-            hash = 31 * hash + java.util.Objects.hashCode(this.bodyText);
-            hash = 31 * hash + java.util.Objects.hashCode(this.extraBytes);
-            return hash;
-        }
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.statusCode);
+                hash = 31 * hash + Objects.hashCode(this.headerText);
+                hash = 31 * hash + Objects.hashCode(this.bodyText);
+                hash = 31 * hash + Objects.hashCode(this.extraBytes);
+                return hash;
+            }
 
-        @Override
-        public String toString() {
-            return "Http1Response[statusCode=" + this.statusCode + ", headerText=" + this.headerText + ", bodyText=" + this.bodyText + ", extraBytes=" + this.extraBytes + "]";
+            @Override
+            public String toString() {
+                return "Http1Response[statusCode=" + this.statusCode + ", headerText=" + this.headerText + ", bodyText=" + this.bodyText + ", extraBytes=" + this.extraBytes + "]";
+            }
         }
-    }
 
     private static int findHeaderEnd(byte[] raw) {
         for (int i = 0; i <= raw.length - 4; i++) {
@@ -472,64 +442,49 @@ public class RealAggregatorTest extends AbstractHttp2Test {
         return Integer.parseInt(parts[1]);
     }
 
-    private static final class InlineDispatchHandler implements ProtoHandler<HttpObject, Object> {
-        private final String routeTag;
-
-        private InlineDispatchHandler(String routeTag) {
-            this.routeTag = routeTag;
-        }
+    private record InlineDispatchHandler(String routeTag) implements ProtoHandler<HttpObject, Object> {
 
         @Override
-        public void onInit(String name, int poolSize, ProtoContext context) {
-        }
-
-        @Override
-        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
-            while (src.hasMore()) {
-                HttpObject item = src.takeMessage();
-                if (!(item instanceof FullHttpRequest request)) {
-                    continue;
-                }
-
-                try {
-                    byte[] body = (this.routeTag + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
-                    DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
-                    if (request.streamId() > 0) {
-                        response.streamId(request.streamId());
-                    }
-                    response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
-                    response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
-                    context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
-                } finally {
-                    request.release();
-                }
+            public void onInit(String name, int poolSize, ProtoContext context) {
             }
-            return ProtoStatus.Next;
-        }
+
+            @Override
+            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
+                while (src.hasMore()) {
+                    HttpObject item = src.takeMessage();
+                    if (!(item instanceof FullHttpRequest request)) {
+                        continue;
+                    }
+
+                    try {
+                        byte[] body = (this.routeTag + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
+                        DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
+                        if (request.streamId() > 0) {
+                            response.streamId(request.streamId());
+                        }
+                        response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
+                        response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+                        context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
+                    } finally {
+                        request.release();
+                    }
+                }
+                return ProtoStatus.Next;
+            }
+
+            @Override
+            public boolean onEvent(ProtoContext context, SoEvent event) {
+                return true;
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof InlineDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
+            }
 
         @Override
-        public boolean onEvent(ProtoContext context, SoEvent event) {
-            return true;
+            public String toString() {
+                return "InlineDispatchHandler[routeTag=" + this.routeTag + "]";
+            }
         }
-
-        public String getRouteTag() {
-            return this.routeTag;
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            return obj instanceof InlineDispatchHandler other
-                && java.util.Objects.equals(this.routeTag, other.routeTag);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.routeTag);
-        }
-
-        @Override
-        public String toString() {
-            return "InlineDispatchHandler[routeTag=" + this.routeTag + "]";
-        }
-    }
 }
