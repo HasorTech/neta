@@ -34,6 +34,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpByteBuf;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpServerDuplex;
@@ -161,7 +162,7 @@ public class WebSocketFrameHeaderInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             URI uri = URI.create((secure ? "wss" : "ws") + "://localhost:" + listener.getListenPort() + "/headers");
             peer = new Bootstrap().group(group).channel(NioSocketChannel.class).handler(new ChannelInitializer<SocketChannel>() {
                 @Override

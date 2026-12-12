@@ -6,10 +6,7 @@ package net.hasor.neta.codec.http.h1.interop.upgrade;
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLEngine;
@@ -34,9 +31,13 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.codec.ssl.SslConfig;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -620,26 +621,11 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
         }
     }
 
-    private static final class OutboundModeSwitch {
-        private final HttpThroughEvent event;
-
-        private OutboundModeSwitch(HttpThroughEvent event) {
-            this.event = event;
-        }
-
-        public HttpThroughEvent getEvent() {
-            return this.event;
-        }
+    private record OutboundModeSwitch(HttpThroughEvent event) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof OutboundModeSwitch other
-                && java.util.Objects.equals(this.event, other.event);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.event);
+            return obj instanceof OutboundModeSwitch other && Objects.equals(this.event, other.event);
         }
 
         @Override
@@ -769,7 +755,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                         };
                     }
                     initialize.config(context);
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.client.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> clientErrors.add(p.getError()));
                 this.client.onClose(c -> clientInputFinished.complete(null));
                 this.ready.get(5, TimeUnit.SECONDS);
@@ -885,7 +871,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                         return false;
                     }
 
-                    if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                    if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
                         SslContext negotiated = ctx.context(SslContext.class);
                         assertEquals(transport, negotiated.getProtocol());
                         assertEquals("http/1.1", negotiated.getApplicationProtocol());

@@ -518,9 +518,14 @@ public class HttpResponseDecoder implements ProtoHandler<ByteBuf, HttpObject> {
             int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
             int consumedBytes = lineLength + (hasCarriageReturn ? 2 : 1);
             if (lineLength == 0) {
+                if (++respCtx.leadingEmptyLines > 8) {
+                    throw new HttpBadRequestException("too many empty lines before the status line");
+                }
+
                 respCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 continue;
             }
+            respCtx.leadingEmptyLines = 0;
 
             if (lineLength > this.maxInitialLineLength) {
                 respCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
@@ -529,25 +534,35 @@ public class HttpResponseDecoder implements ProtoHandler<ByteBuf, HttpObject> {
 
             try {
                 int versionLength = lineLength >= 13 && accumulator.getByte(8) == ' ' ? 8 : accumulator.expect((byte) ' ', lineLength);
-                int reasonOffset = versionLength + 5;
-                if (versionLength < 8 || reasonOffset > lineLength || accumulator.getByte(reasonOffset - 1) != ' ') {
+                int statusCodeEnd = versionLength + 4;
+                if (versionLength < 8 || statusCodeEnd > lineLength) {
                     throw new HttpBadRequestException("invalid status line separators");
                 }
 
                 HttpVersion version = HttpVersion.parseHttp1(accumulator, 0, versionLength);
                 int statusCode = 0;
 
-                for (int i = versionLength + 1; i < reasonOffset - 1; i++) {
+                for (int i = versionLength + 1; i < statusCodeEnd; i++) {
                     int digit = accumulator.getByte(i) - '0';
                     if (digit < 0 || digit > 9) {
                         throw new HttpBadRequestException("invalid status code");
                     }
-
                     statusCode = statusCode * 10 + digit;
                 }
                 if (statusCode < 100) {
                     // RFC 9110 §15 treats an invalid three-digit status as a final server error.
                     statusCode = HttpStatus.INTERNAL_SERVER_ERROR.code();
+                }
+
+                // RFC 9112 Section 4: the reason phrase is optional, a response line without the
+                // second SP (e.g. "HTTP/1.1 200\r\n") is valid.
+                int reasonOffset;
+                if (statusCodeEnd == lineLength) {
+                    reasonOffset = lineLength;
+                } else if (accumulator.getByte(statusCodeEnd) == ' ') {
+                    reasonOffset = statusCodeEnd + 1;
+                } else {
+                    throw new HttpBadRequestException("invalid status line separators");
                 }
 
                 for (int i = reasonOffset; i < lineLength; i++) {

@@ -7,16 +7,14 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.*;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -218,7 +216,7 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     });
                     ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> originErrors.add(p.getError()));
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 if (tls != null) {
                     assertTrue(waitUntil(() -> upstream.findProtoContext(SslContext.class).isReady(), 5000), "upstream TLS: " + originErrors);
                     assertEquals(transport, upstream.findProtoContext(SslContext.class).getProtocol());
@@ -253,7 +251,7 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
                         }
                     });
                     ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> relayErrors.add(p.getError()));
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 try {
                     close();
@@ -433,40 +431,23 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
         }
     }
 
-    private static final class Destination {
-        private final NetChannel channel;
-        private final long stream;
-
-        private Destination(NetChannel channel, long stream) {
-            this.channel = channel;
-            this.stream = stream;
-        }
-
-        public NetChannel getChannel() {
-            return this.channel;
-        }
-
-        public long getStream() {
-            return this.stream;
-        }
+    private record Destination(NetChannel channel, long stream) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Destination other
-                && java.util.Objects.equals(this.channel, other.channel)
-                && this.stream == other.stream;
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof Destination other && Objects.equals(this.channel, other.channel) && this.stream == other.stream;
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.channel);
-            hash = 31 * hash + Long.hashCode(this.stream);
-            return hash;
-        }
+            @Override
+            public int hashCode() {
+                int hash = Objects.hashCode(this.channel);
+                hash = 31 * hash + Long.hashCode(this.stream);
+                return hash;
+            }
 
-        @Override
-        public String toString() {
-            return "Destination[channel=" + this.channel + ", stream=" + this.stream + "]";
+            @Override
+            public String toString() {
+                return "Destination[channel=" + this.channel + ", stream=" + this.stream + "]";
+            }
         }
-    }
 }

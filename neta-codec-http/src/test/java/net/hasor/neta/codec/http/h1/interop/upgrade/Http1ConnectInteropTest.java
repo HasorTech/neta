@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -107,7 +108,7 @@ public class Http1ConnectInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             client.start();
             for (org.eclipse.jetty.http.HttpVersion version : new org.eclipse.jetty.http.HttpVersion[] { org.eclipse.jetty.http.HttpVersion.HTTP_1_0, org.eclipse.jetty.http.HttpVersion.HTTP_1_1 }) {
                 Promise.Completable<Connection> connectionPromise = new Promise.Completable<>();

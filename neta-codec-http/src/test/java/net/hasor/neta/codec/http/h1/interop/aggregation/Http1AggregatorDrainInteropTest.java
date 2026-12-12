@@ -23,6 +23,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpMethod;
@@ -415,9 +416,9 @@ public class Http1AggregatorDrainInteropTest {
             try {
                 if (response) {
                     this.port = peerPort;
-                    this.channel = this.manager.connectSync(new InetSocketAddress("localhost", peerPort), initialize, SoConfig.TCP());
+                    this.channel = this.manager.connectSync(new InetSocketAddress("localhost", peerPort), initialize, TcpProvider.newConfig());
                 } else {
-                    this.port = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), initialize, SoConfig.TCP()).getListenPort();
+                    this.port = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), initialize, TcpProvider.newConfig()).getListenPort();
                 }
             } catch (Exception | Error failure) {
                 this.manager.shutdown();

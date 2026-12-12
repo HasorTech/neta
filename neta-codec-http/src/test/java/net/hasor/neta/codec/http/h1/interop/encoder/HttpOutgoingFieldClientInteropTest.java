@@ -13,6 +13,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -257,7 +258,7 @@ public class HttpOutgoingFieldClientInteropTest extends AbstractHttpTest {
     }
 
     private NetChannel connect(NetManager manager, InetSocketAddress address, ProtoInitializer stack, boolean secure) throws Exception {
-        NetChannel channel = manager.connectSync(address, stack, SoConfig.TCP());
+        NetChannel channel = manager.connectSync(address, stack, TcpProvider.newConfig());
         if (secure) {
             assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000));
             assertEquals(transport, channel.findProtoContext(SslContext.class).getProtocol());

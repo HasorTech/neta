@@ -14,6 +14,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.multipart.MultipartEncoder;
 import net.hasor.neta.codec.http.real.httpserver.RawHttpResponse;
@@ -27,7 +28,7 @@ public class RealAsClientTest extends AbstractHttpTest {
         return new NetaClientHarness(neta.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> {
             ctx.addLast("http-client", new HttpClientDuplex());
             ctx.addLastDecoder("resp-agg", new HttpResponseAggregator());
-        }, SoConfig.TCP()));
+        }, TcpProvider.newConfig()));
     }
 
     private static final class NetaClientHarness implements Closeable {

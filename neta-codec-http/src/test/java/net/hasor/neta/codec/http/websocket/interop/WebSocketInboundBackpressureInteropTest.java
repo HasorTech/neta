@@ -22,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpByteBuf;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpServerDuplex;
@@ -178,7 +179,7 @@ public class WebSocketInboundBackpressureInteropTest {
                 ctx.addLast("messages", new WebSocketMessageDuplex(true, 128));
                 ctx.addLastDecoder("one-slot-input", slots, gate);
                 accepted.complete(ctx);
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             URI endpoint = URI.create((secure ? "wss" : "ws") + "://localhost:" + listener.getListenPort() + "/queue");
             WebSocket.Builder webSocket = builder.build().newWebSocketBuilder();
             long wallStarted = System.currentTimeMillis();

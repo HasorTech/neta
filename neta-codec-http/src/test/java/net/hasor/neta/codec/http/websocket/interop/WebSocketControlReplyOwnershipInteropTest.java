@@ -10,6 +10,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpClientDuplex;
 import net.hasor.neta.codec.http.real.websocket.EmbeddedWebSocketServer;
 import net.hasor.neta.codec.http.websocket.*;
@@ -57,7 +58,7 @@ public class WebSocketControlReplyOwnershipInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             ready.get(5, TimeUnit.SECONDS);
             peer.awaitOpen();
             assertEquals(1, peer.getConnections().size());

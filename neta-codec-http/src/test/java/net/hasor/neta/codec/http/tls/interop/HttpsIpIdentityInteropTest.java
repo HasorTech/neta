@@ -30,6 +30,7 @@ import javax.servlet.http.HttpServletResponse;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2GoawayEvent;
@@ -182,7 +183,7 @@ public class HttpsIpIdentityInteropTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 if (accepted) {
                     assertEquals("200:verified", result.get(5, TimeUnit.SECONDS));
                     assertEquals(1, peer.requests.get());

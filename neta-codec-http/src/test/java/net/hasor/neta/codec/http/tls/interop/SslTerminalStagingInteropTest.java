@@ -24,6 +24,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
@@ -202,7 +203,7 @@ public class SslTerminalStagingInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             peer.start();
             ContentResponse response = peer.newRequest("https://localhost:" + listener.getListenPort() + "/retained").timeout(5, TimeUnit.SECONDS).send();
             assertEquals(200, response.getStatus());
@@ -365,10 +366,10 @@ public class SslTerminalStagingInteropTest {
 
                         @Override
                         public boolean onEvent(ProtoContext ctx, SoEvent event, boolean isRcv) throws Throwable {
-                            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                                 ready.complete(null);
                             }
-                            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == closePhase) {
+                            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).getPhase() == closePhase) {
                                 try {
                                     allocator.assertAllocated();
                                     ctx.getChannel().closeNow();
@@ -389,7 +390,7 @@ public class SslTerminalStagingInteropTest {
                     stack.addLast("aggregate", new HttpClientDuplexAggregator(1024));
                 };
                 try {
-                    this.manager.connectSync(new InetSocketAddress("127.0.0.1", connector.getLocalPort()), initializer, SoConfig.TCP());
+                    this.manager.connectSync(new InetSocketAddress("127.0.0.1", connector.getLocalPort()), initializer, TcpProvider.newConfig());
                 } catch (SoConnectException failure) {
                     if (closePhase != SslHandshakePhaseEnum.START || !this.callback.isDone() || this.callback.isCompletedExceptionally()) {
                         throw failure;

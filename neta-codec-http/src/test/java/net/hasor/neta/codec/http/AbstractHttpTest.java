@@ -12,6 +12,7 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -28,7 +29,6 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.*;
 import net.hasor.neta.codec.http.h2.Http2Context;
-import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.websocket.WebSocketFrame;
 
 public class AbstractHttpTest {
@@ -250,7 +250,7 @@ public class AbstractHttpTest {
     }
 
     protected void acceptH2cUpgrade(VirtualPipe pipe) {
-        ((Http2ContextImpl) pipe.channel().findProtoContext(Http2Context.class)).openH2cUpgradeStream(1);
+        pipe.channel().findProtoContext(Http2Context.class).openH2cUpgradeStream(1);
     }
 
     protected void autoCloseNeta(EConsumer<NetManager, Throwable> consumer) throws Throwable {
@@ -547,12 +547,7 @@ public class AbstractHttpTest {
         }
     }
 
-    private static final class EventCollectDuplex implements ProtoDuplex<Object, Object, Object, Object> {
-        private final Queue<SoEvent> events;
-
-        private EventCollectDuplex(Queue<SoEvent> events) {
-            this.events = events;
-        }
+    private record EventCollectDuplex(Queue<SoEvent> events) implements ProtoDuplex<Object, Object, Object, Object> {
 
         @Override
         public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
@@ -574,19 +569,9 @@ public class AbstractHttpTest {
             return ProtoStatus.Next;
         }
 
-        public Queue<SoEvent> getEvents() {
-            return this.events;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof EventCollectDuplex other
-                && java.util.Objects.equals(this.events, other.events);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.events);
+            return obj instanceof EventCollectDuplex other && Objects.equals(this.events, other.events);
         }
 
         @Override

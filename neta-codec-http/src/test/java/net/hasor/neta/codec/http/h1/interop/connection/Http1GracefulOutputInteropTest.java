@@ -19,6 +19,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -176,7 +177,7 @@ public class Http1GracefulOutputInteropTest {
                     } else {
                         http.config(ctx);
                     }
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 throw failure;

@@ -17,12 +17,12 @@ import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslDuplex;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
-import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 import org.eclipse.jetty.io.Connection;
 import org.eclipse.jetty.server.HttpConnectionFactory;
 import org.eclipse.jetty.server.Server;
@@ -289,7 +289,7 @@ public class HttpTransportShutdownInteropTest {
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
-                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                        if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
                             ready.complete(null);
                         }
                         return true;
@@ -321,7 +321,7 @@ public class HttpTransportShutdownInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP()));
+            }, TcpProvider.newConfig()));
         }
 
         private <T> T runOwned(Callable<T> action) throws Exception {

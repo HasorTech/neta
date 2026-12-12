@@ -22,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
@@ -457,11 +458,11 @@ public class HttpAlpnFallbackInteropTest extends AbstractHttpTest {
             };
             try {
                 if (server) {
-                    listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, SoConfig.TCP());
+                    listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig());
                     channel = null;
                 } else {
                     listener = null;
-                    channel = manager.connectSync(new InetSocketAddress("127.0.0.1", port), initializer, SoConfig.TCP());
+                    channel = manager.connectSync(new InetSocketAddress("127.0.0.1", port), initializer, TcpProvider.newConfig());
                 }
             } catch (Exception | Error error) {
                 close();

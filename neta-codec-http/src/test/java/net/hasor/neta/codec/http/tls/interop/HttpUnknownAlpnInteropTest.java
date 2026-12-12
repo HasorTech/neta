@@ -17,6 +17,7 @@ import javax.net.ssl.SSLSocket;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpClientDuplex;
 import net.hasor.neta.codec.http.HttpObject;
 import net.hasor.neta.codec.http.HttpServerDuplex;
@@ -145,10 +146,10 @@ public class HttpUnknownAlpnInteropTest {
             };
             try {
                 if (server) {
-                    this.port = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, SoConfig.TCP()).getListenPort();
+                    this.port = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig()).getListenPort();
                 } else {
                     this.port = port;
-                    manager.connectSync(new InetSocketAddress("127.0.0.1", port), initializer, SoConfig.TCP());
+                    manager.connectSync(new InetSocketAddress("127.0.0.1", port), initializer, TcpProvider.newConfig());
                 }
             } catch (Exception | Error error) {
                 close();

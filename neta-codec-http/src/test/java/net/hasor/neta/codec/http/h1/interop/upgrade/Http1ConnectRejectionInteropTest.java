@@ -5,10 +5,7 @@
 package net.hasor.neta.codec.http.h1.interop.upgrade;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
@@ -30,6 +27,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -277,7 +275,7 @@ public class Http1ConnectRejectionInteropTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 int port = listener.getListenPort();
 
                 this.client = new Bootstrap().group(this.eventLoop).channel(NioSocketChannel.class).handler(new ChannelInitializer<SocketChannel>() {
@@ -452,56 +450,25 @@ public class Http1ConnectRejectionInteropTest {
         }
     }
 
-    private static final class Reply {
-        private final int status;
-        private final String body;
-        private final boolean keepAlive;
-        private final List<String> challenges;
-
-        private Reply(int status, String body, boolean keepAlive, List<String> challenges) {
-            this.status = status;
-            this.body = body;
-            this.keepAlive = keepAlive;
-            this.challenges = challenges;
-        }
-
-        public int getStatus() {
-            return this.status;
-        }
-
-        public String getBody() {
-            return this.body;
-        }
-
-        public boolean isKeepAlive() {
-            return this.keepAlive;
-        }
-
-        public List<String> getChallenges() {
-            return this.challenges;
-        }
+    private record Reply(int status, String body, boolean keepAlive, List<String> challenges) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof Reply other
-                && this.status == other.status
-                && java.util.Objects.equals(this.body, other.body)
-                && this.keepAlive == other.keepAlive
-                && java.util.Objects.equals(this.challenges, other.challenges);
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof Reply other && this.status == other.status && Objects.equals(this.body, other.body) && this.keepAlive == other.keepAlive && Objects.equals(this.challenges, other.challenges);
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.status);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
-            hash = 31 * hash + Boolean.hashCode(this.keepAlive);
-            hash = 31 * hash + java.util.Objects.hashCode(this.challenges);
-            return hash;
-        }
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.status);
+                hash = 31 * hash + Objects.hashCode(this.body);
+                hash = 31 * hash + Boolean.hashCode(this.keepAlive);
+                hash = 31 * hash + Objects.hashCode(this.challenges);
+                return hash;
+            }
 
-        @Override
-        public String toString() {
-            return "Reply[status=" + this.status + ", body=" + this.body + ", keepAlive=" + this.keepAlive + ", challenges=" + this.challenges + "]";
+            @Override
+            public String toString() {
+                return "Reply[status=" + this.status + ", body=" + this.body + ", keepAlive=" + this.keepAlive + ", challenges=" + this.challenges + "]";
+            }
         }
-    }
 }

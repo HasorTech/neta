@@ -26,6 +26,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -156,7 +157,7 @@ public class Http1SlowReaderCloseInteropTest {
             ProtoConfig limits = new ProtoConfig();
             limits.setRcvSlotSize(1);
             limits.setSndSlotSize(1);
-            TcpSoConfig config = SoConfig.TCP();
+            TcpSoConfig config = TcpProvider.newConfig();
             config.setSoSndBuf(1024);
             config.setSwapSndBuf(65536);
             config.setSoWriteTimeoutMs(-1);

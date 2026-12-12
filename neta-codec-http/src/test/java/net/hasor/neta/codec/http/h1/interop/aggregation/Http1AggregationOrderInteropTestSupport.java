@@ -10,10 +10,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -25,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -211,7 +209,7 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
                     }, SubscribeMode.SYNC, p -> {
                         this.errors.add(p.getError());
                     });
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 throw failure;
@@ -269,33 +267,18 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
         }
     }
 
-    private static final class OutboundModeSwitch {
-        private final HttpThroughEvent event;
-
-        private OutboundModeSwitch(HttpThroughEvent event) {
-            this.event = event;
-        }
-
-        public HttpThroughEvent getEvent() {
-            return this.event;
-        }
+    private record OutboundModeSwitch(HttpThroughEvent event) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof OutboundModeSwitch other
-                && java.util.Objects.equals(this.event, other.event);
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof OutboundModeSwitch other && Objects.equals(this.event, other.event);
+            }
 
         @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.event);
+            public String toString() {
+                return "OutboundModeSwitch[event=" + this.event + "]";
+            }
         }
-
-        @Override
-        public String toString() {
-            return "OutboundModeSwitch[event=" + this.event + "]";
-        }
-    }
 
     final class Peer implements AutoCloseable {
         private final Socket     socket;

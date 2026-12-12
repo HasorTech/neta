@@ -25,6 +25,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.http.routing.HttpAggregatorOverTlsRoute;
@@ -348,7 +349,8 @@ public class Http1FieldSyntaxInteropTest extends AbstractHttpTest {
     @Test
     public void responseStatusWidthAndSeparatorsRecordJettyLeniency() throws Exception {
         assertClientStartLine("HTTP/1.1 0200 padded", 200, -1, "padded");
-        assertClientStartLine("HTTP/1.1 200", 200, -1, null);
+        // RFC 9112 Section 4 allows the reason phrase to be omitted: neta accepts what Jetty rejects.
+        assertClientStartLine("HTTP/1.1 200", 200, 200, null);
         assertClientStartLine("HTTP/1.1  200 spaced", 200, -1, "spaced");
         assertClientStartLine("HTTP/1.1 200 ", 200, 200, null);
     }
@@ -534,7 +536,7 @@ public class Http1FieldSyntaxInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> outcome.errors.add(p.getError()));
             channel.onClose(c -> closed.complete(null));
             if (this.tls != null) {
@@ -684,7 +686,7 @@ public class Http1FieldSyntaxInteropTest extends AbstractHttpTest {
                     } else {
                         pipeline.config(ctx);
                     }
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
             } catch (Exception e) {
                 close();
                 throw e;

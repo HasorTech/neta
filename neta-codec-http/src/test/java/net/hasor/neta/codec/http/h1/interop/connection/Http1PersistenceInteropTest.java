@@ -18,6 +18,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -237,7 +238,7 @@ public class Http1PersistenceInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
             FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/last");
             request.addHeader(HttpHeaderNames.HOST, "localhost");
@@ -313,7 +314,7 @@ public class Http1PersistenceInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 throw failure;

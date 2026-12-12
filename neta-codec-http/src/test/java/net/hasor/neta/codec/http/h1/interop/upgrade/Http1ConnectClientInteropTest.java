@@ -18,12 +18,12 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslDuplex;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
-import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 import org.eclipse.jetty.io.AbstractConnection;
 import org.eclipse.jetty.io.EndPoint;
 import org.eclipse.jetty.server.*;
@@ -361,7 +361,7 @@ public class Http1ConnectClientInteropTest extends AbstractHttpTest {
                                 return false;
                             }
 
-                            if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+                            if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
                                 ready.complete(null);
                             }
                             return true;
@@ -386,7 +386,7 @@ public class Http1ConnectClientInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.failures.add(payload.getError()));
                 this.channel.onClose(ignored -> this.closed.complete(null));
                 this.ready.get(5, TimeUnit.SECONDS);

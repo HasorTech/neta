@@ -49,8 +49,20 @@ public class Http1StatusLineSyntaxTest extends Http1StartLineConformanceTestSupp
 
     @Test
     public void responseSeparatorsUseTheStrictSingleSpacePolicy() throws Throwable {
-        for (String line : new String[] { "HTTP/1.1  200 OK", "HTTP/1.1\t200 OK", "HTTP/1.1 200\tOK", "HTTP/1.1 200", " HTTP/1.1 200 OK" }) {
+        for (String line : new String[] { "HTTP/1.1  200 OK", "HTTP/1.1\t200 OK", "HTTP/1.1 200\tOK", " HTTP/1.1 200 OK" }) {
             verify(false, line + "\r\nContent-Length: 0\r\n\r\n", 400, null, true);
+        }
+    }
+
+    @Test
+    public void reasonlessResponseLineIsAcceptedWithoutTheSecondSpace() throws Throwable {
+        // RFC 9112 Section 4: the reason phrase is optional, "HTTP/1.1 200\r\n" is valid.
+        for (String line : new String[] { "HTTP/1.1 200", "HTTP/1.1 404", "HTTP/1.0 200" }) {
+            verify(false, line + "\r\nContent-Length: 0\r\n\r\n", 0, object -> {
+                FullHttpResponse response = assertInstanceOf(FullHttpResponse.class, object);
+                assertEquals(Integer.parseInt(line.substring(line.length() - 3)), response.status().code());
+                assertTrue(response.reasonText() == null || response.reasonText().isEmpty());
+            }, true);
         }
     }
 }

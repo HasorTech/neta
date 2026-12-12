@@ -20,6 +20,7 @@ import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.h2.Http2Context;
 import net.hasor.neta.codec.http.headers.HttpContentRange;
+import net.hasor.neta.codec.http.headers.HttpFieldSyntax;
 
 /**
  * Mutable per-connection state shared by all HTTP/1.x handlers.
@@ -95,6 +96,11 @@ class HttpContextImpl implements HttpContext {
 
         HttpMethod method = request.method();
         if (sent) {
+            // RFC 9112 Section 9.3.6 (and RFC 7230 Appendix A wording): a tunnel CONNECT occupies
+            // the connection, no further request may be pipelined before its 2xx response arrives.
+            if (this.sentConnect && !this.sentConnectHeadersComplete) {
+                throw new HttpProtocolStateException("cannot pipeline a request after an unconfirmed CONNECT");
+            }
             if (method == HttpMethod.CONNECT && request.protocolVersion() == HttpVersion.HTTP_1_1) {
                 this.sentConnect = true;
                 this.sentConnectHeadersComplete = false;
@@ -693,6 +699,7 @@ class HttpContextImpl implements HttpContext {
                 }
 
                 boolean chunked = HttpCharSequences.equalsIgnoreCase(line, start, pos - start, HttpHeaderValues.CHUNKED);
+                boolean identity = HttpCharSequences.equalsIgnoreCase(line, start, pos - start, HttpHeaderValues.IDENTITY);
                 int codingLength = pos - start;
                 if (chunked && this.chunkedSeen) {
                     throw new HttpBadRequestException("chunked transfer coding applied more than once");
@@ -746,7 +753,13 @@ class HttpContextImpl implements HttpContext {
                 while (limit > start && isOptionWhitespace(value.getUInt8(limit - 1))) {
                     limit--;
                 }
-                if (!this.readConnectionOption(value, start, limit - start) && outbound && limit > start) {
+
+                // RFC 9110 Section 7.6.1: every Connection option is a token; anything else is malformed.
+                if (limit == start || !allTokenCharacters(value, start, limit)) {
+                    throw new HttpBadRequestException("invalid Connection option token");
+                }
+
+                if (!this.readConnectionOption(value, start, limit - start) && outbound) {
                     String option = StringUtils.lowerCase(value.getString(start, limit - start, StandardCharsets.ISO_8859_1), Locale.ROOT);
                     if (END_TO_END_FIELDS.contains(option)) {
                         throw new HttpProtocolStateException("Connection cannot nominate end-to-end field: " + option);
@@ -758,6 +771,15 @@ class HttpContextImpl implements HttpContext {
 
                 offset = comma + 1;
             }
+        }
+
+        private static boolean allTokenCharacters(ByteBuf value, int start, int limit) {
+            for (int pos = start; pos < limit; pos++) {
+                if (!HttpFieldSyntax.isTokenCharacter(value.getUInt8(pos))) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private boolean readConnectionOption(ByteBuf value, int start, int length) {
@@ -957,6 +979,14 @@ class HttpContextImpl implements HttpContext {
             }
 
             int extensionStart = pos;
+            if (length > 0) {
+                int last = line.getUInt8(length - 1);
+                if (last == ' ' || last == '\t') {
+                    // RFC 9112 Section 7.1.1: bare whitespace may only surround the ";" of an
+                    // extension, it may not trail the chunk size or the extension.
+                    throw new HttpBadRequestException("trailing whitespace after the chunk size");
+                }
+            }
             while ((pos = HttpHeaderUtils.skipWhitespace(line, pos, length)) < length) {
                 if (line.getUInt8(pos++) != ';') {
                     throw new HttpBadRequestException("invalid chunk extension");
@@ -1038,6 +1068,8 @@ class HttpContextImpl implements HttpContext {
 
     public static class RequestDecodeState extends DecodeState<HttpRequest> {
         boolean               inputEnded;
+        /** RFC 9112 Section 2.2 tolerates a small number of empty lines before the request line. */
+        int                   leadingEmptyLines;
         boolean               hostSeen;
         boolean               contentLengthRequired;
         HttpProtocolException pendingError;
@@ -1066,6 +1098,8 @@ class HttpContextImpl implements HttpContext {
     }
 
     public static class ResponseDecodeState extends DecodeState<HttpResponse> {
+        /** RFC 9112 Section 2.2 tolerates a small number of empty lines before the status line. */
+        int     leadingEmptyLines;
         int     statusPrefixState;
         // EOF belongs to the connection and survives each completed response reset.
         boolean inputEnded;
@@ -1261,6 +1295,9 @@ class HttpContextImpl implements HttpContext {
                     if (StringUtils.equalsIgnoreCase(HttpHeaderNames.UPGRADE, name)) {
                         buffer.markWriter();
                         this.readUpgrade(buffer, offset, length, false);
+                    } else if (StringUtils.equalsIgnoreCase(HttpHeaderNames.TRAILER, name)) {
+                        buffer.markWriter();
+                        HttpHeaderUtils.validateTrailerDeclarations(buffer, offset, length);
                     }
                     return;
                 case 10:

@@ -15,6 +15,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.websocket.NetaWebSocketClientHarness;
 import net.hasor.neta.codec.http.real.websocket.NetaWebSocketClientHarness.HttpResponseView;
@@ -91,7 +92,7 @@ public class RealAsServerTest extends AbstractWebSocketTest {
                 ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
                 ctx.addLast("ws-message", new WebSocketMessageDuplex());
                 ctx.addLastDecoder("ws-events", serverEventTap(serverEvents));
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             neta.subscribe(PlayLoad::isInbound, payload -> {
                 Object data = payload.getData();
@@ -159,7 +160,7 @@ public class RealAsServerTest extends AbstractWebSocketTest {
                 });
                 routingControl[0] = routing.control();
                 ctx.addLast("server-route", routing.build());
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             neta.subscribe(PlayLoad::isInbound, payload -> {
                 Object data = payload.getData();

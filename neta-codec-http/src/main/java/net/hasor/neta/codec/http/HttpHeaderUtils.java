@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Supplier;
 import net.hasor.cobble.CharUtils;
@@ -1005,6 +1006,47 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
         }
 
         return !chunked;
+    }
+
+    /**
+     * RFC 9110 Section 6.5: the names declared in the initial Trailer field must be eligible
+     * trailer fields; framing and other header-only fields are rejected outright.
+     */
+    static void validateTrailerDeclarations(ByteBuf value, int offset, int length) {
+        int end = offset + length;
+        int pos = offset;
+        while (pos < end) {
+            int start = pos;
+            while (pos < end && value.getUInt8(pos) != ',') {
+                pos++;
+            }
+
+            int nameStart = start;
+            int nameLimit = pos;
+            while (nameStart < nameLimit && (value.getUInt8(nameStart) == ' ' || value.getUInt8(nameStart) == '\t')) {
+                nameStart++;
+            }
+
+            while (nameLimit > nameStart && (value.getUInt8(nameLimit - 1) == ' ' || value.getUInt8(nameLimit - 1) == '\t')) {
+                nameLimit--;
+            }
+
+            if (nameLimit == nameStart) {
+                throw new HttpBadRequestException("empty Trailer declaration");
+            }
+
+            for (int i = nameStart; i < nameLimit; i++) {
+                if (!HttpFieldSyntax.isTokenCharacter(value.getUInt8(i))) {
+                    throw new HttpBadRequestException("invalid Trailer field name");
+                }
+            }
+
+            String declared = value.getString(nameStart, nameLimit - nameStart, StandardCharsets.ISO_8859_1);
+            if (isHeaderOnlyField(StringUtils.lowerCase(declared, Locale.ROOT))) {
+                throw new HttpBadRequestException("header-only field declared in Trailer: " + declared);
+            }
+            pos++;
+        }
     }
 
     static void validateInboundFramingTrailers(ByteBuf line, int nameStart, int nameLength) {

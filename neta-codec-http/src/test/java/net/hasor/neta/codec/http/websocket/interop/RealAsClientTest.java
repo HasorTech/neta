@@ -16,6 +16,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.websocket.EmbeddedWebSocketServer;
 import net.hasor.neta.codec.http.real.websocket.MixedHttpWebSocketPeerServer;
@@ -81,7 +82,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                     ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
                     ctx.addLast("ws-message", new WebSocketMessageDuplex());
                     ctx.addLastDecoder("ws-event-tap", inboundEventTap(inbound));
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());
@@ -125,7 +126,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                     ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
                     ctx.addLast("ws-message", new WebSocketMessageDuplex());
                     ctx.addLastDecoder("ws-event-tap", inboundEventTap(inbound));
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());
@@ -174,7 +175,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                     });
                     routingControl[0] = routing.control();
                     ctx.addLast("client-route", routing.build());
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());

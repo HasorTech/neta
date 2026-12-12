@@ -25,6 +25,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -249,7 +250,7 @@ abstract class Http1EncoderInteropTestSupport extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
                 this.channel.onClose(c -> this.closed.complete(null));
                 if (tls != null) {
@@ -381,7 +382,7 @@ abstract class Http1EncoderInteropTestSupport extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
             } catch (Exception | Error e) {
                 close();
                 throw e;

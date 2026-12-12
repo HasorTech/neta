@@ -15,7 +15,11 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.SubscribeMode;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class NetaWebSocketClientHarness implements Closeable {
@@ -62,7 +66,7 @@ public class NetaWebSocketClientHarness implements Closeable {
     private static NetaWebSocketClientHarness connect(int port) throws Exception {
         NetManager neta = new NetManager();
         NetChannel channel = neta.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> {
-        }, SoConfig.TCP());
+        }, TcpProvider.newConfig());
         return new NetaWebSocketClientHarness(neta, port, channel);
     }
 

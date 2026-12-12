@@ -18,6 +18,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import okhttp3.*;
 import org.junit.jupiter.api.AfterEach;
@@ -123,7 +124,7 @@ public class Http1ServerConsumerInteropTest extends AbstractHttpTest {
     public void testNetaServerHandlesBasicGetWithOkHttp() throws Exception {
         // server
         NetManager neta = new NetManager();
-        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), SoConfig.TCP()).getListenPort();
+        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), TcpProvider.newConfig()).getListenPort();
         // client
         OkHttpClient client = okHttpClient();
 
@@ -145,7 +146,7 @@ public class Http1ServerConsumerInteropTest extends AbstractHttpTest {
     public void testNetaServerHandlesFormPostWithOkHttp() throws Exception {
         // server
         NetManager neta = new NetManager();
-        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), SoConfig.TCP()).getListenPort();
+        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), TcpProvider.newConfig()).getListenPort();
         // client
         OkHttpClient client = okHttpClient();
 
@@ -168,7 +169,7 @@ public class Http1ServerConsumerInteropTest extends AbstractHttpTest {
     public void testNetaServerHandlesMultipartUploadWithOkHttp() throws Exception {
         // server
         NetManager neta = new NetManager();
-        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), SoConfig.TCP()).getListenPort();
+        int port = neta.bind(new InetSocketAddress("127.0.0.1", 0), buildServerProto(), TcpProvider.newConfig()).getListenPort();
         // client
         OkHttpClient client = okHttpClient();
 

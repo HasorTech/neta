@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.servlet.http.HttpServletRequest;
@@ -21,6 +22,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import okhttp3.*;
 import org.eclipse.jetty.server.Server;
@@ -210,42 +212,25 @@ public class Http1ContentLengthInteropTest extends AbstractHttpTest {
         throw new IOException("response header line exceeds test limit");
     }
 
-    private static final class WireResponse {
-        private final int status;
-        private final String body;
-
-        private WireResponse(int status, String body) {
-            this.status = status;
-            this.body = body;
-        }
-
-        public int getStatus() {
-            return this.status;
-        }
-
-        public String getBody() {
-            return this.body;
-        }
+    private record WireResponse(int status, String body) {
 
         @Override
-        public boolean equals(Object obj) {
-            return obj instanceof WireResponse other
-                && this.status == other.status
-                && java.util.Objects.equals(this.body, other.body);
-        }
+            public boolean equals(Object obj) {
+                return obj instanceof WireResponse other && this.status == other.status && Objects.equals(this.body, other.body);
+            }
 
-        @Override
-        public int hashCode() {
-            int hash = Integer.hashCode(this.status);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
-            return hash;
-        }
+            @Override
+            public int hashCode() {
+                int hash = Integer.hashCode(this.status);
+                hash = 31 * hash + Objects.hashCode(this.body);
+                return hash;
+            }
 
-        @Override
-        public String toString() {
-            return "WireResponse[status=" + this.status + ", body=" + this.body + "]";
+            @Override
+            public String toString() {
+                return "WireResponse[status=" + this.status + ", body=" + this.body + "]";
+            }
         }
-    }
 
     private static final class Servers implements AutoCloseable {
         private final NetManager      neta          = new NetManager();
@@ -304,7 +289,7 @@ public class Http1ContentLengthInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
             } catch (Exception e) {
                 close();
                 throw e;

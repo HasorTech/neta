@@ -20,6 +20,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpServerDuplex;
@@ -167,7 +168,7 @@ public class WebSocketOutboundBackpressureInteropTest {
                     ctx.addLastEncoder("messages", new WebSocketOutboundHandler(fragmentSize));
                 }
                 accepted.complete((NetChannel) ctx.getChannel());
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             socket = client.newWebSocket(new Request.Builder().url((secure ? "wss" : "ws") + "://localhost:" + listener.getListenPort() + "/queue").build(), new WebSocketListener() {
                 @Override
                 public void onOpen(WebSocket websocket, Response response) {

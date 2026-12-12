@@ -20,6 +20,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -255,7 +256,7 @@ public class Http1EofInteropTest extends AbstractHttpTest {
                         }
                         return ProtoStatus.Next;
                     });
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
                 try (Http1WirePeer upstream = this.openPeer("HTTP/1.1 200 OK\r\nX-Untrusted: forwarded\r\n" + framing + "\r\nmalformed"); Socket downstream = this.secure ? this.tls.clientContext.getSocketFactory().createSocket() : new Socket()) {
                     downstream.connect(new InetSocketAddress("127.0.0.1", port), 5000);
                     downstream.setSoTimeout(5000);
@@ -358,7 +359,7 @@ public class Http1EofInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> outcome.errors.add(payload.getError()));
             channel.onClose(c -> closed.complete(null));
             if (this.secure) {

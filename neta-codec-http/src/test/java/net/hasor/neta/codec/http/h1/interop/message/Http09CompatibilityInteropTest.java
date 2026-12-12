@@ -26,6 +26,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.http.routing.HttpAggregatorOverTlsRoute;
@@ -176,7 +177,7 @@ public class Http09CompatibilityInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> errors.add(event.getError()));
             channel.onClose(ignored -> closed.complete(null));
             if (tls != null) {
@@ -325,7 +326,7 @@ public class Http09CompatibilityInteropTest extends AbstractHttpTest {
                 } else {
                     installHttp(stack, staged);
                 }
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
         }
 
         private void installHttp(ProtoBuildContext stack, boolean staged) {

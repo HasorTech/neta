@@ -21,6 +21,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -234,7 +235,7 @@ public class HttpRequestTrailerForwardingInteropTest extends AbstractHttpTest {
                             return true;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 if (tls != null) {
                     assertTrue(waitUntil(() -> upstream.findProtoContext(SslContext.class).isReady(), 5000), "upstream TLS: " + errors);
                     assertEquals(transport, upstream.findProtoContext(SslContext.class).getProtocol());
@@ -251,7 +252,7 @@ public class HttpRequestTrailerForwardingInteropTest extends AbstractHttpTest {
                             requests.add(src.takeMessage());
                         return ProtoStatus.Next;
                     });
-                }, SoConfig.TCP()).getListenPort();
+                }, TcpProvider.newConfig()).getListenPort();
                 if (sourceH2) {
                     h2Client.setProtocols(List.of("h2"));
                     if (tls != null) {

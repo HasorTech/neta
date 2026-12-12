@@ -19,6 +19,7 @@ import javax.servlet.http.HttpServletResponse;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -118,7 +119,7 @@ public class Http1TrailerInteropTest extends AbstractHttpTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
             if (this.secure) {
                 assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000), "TLS handshake: " + errors);
@@ -290,7 +291,7 @@ public class Http1TrailerInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
             } catch (Exception e) {
                 this.neta.shutdown();
                 throw e;

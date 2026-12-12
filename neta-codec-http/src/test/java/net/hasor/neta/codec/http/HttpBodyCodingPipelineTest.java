@@ -19,25 +19,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.NetListen;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoBuildContext;
-import net.hasor.neta.channel.ProtoConfig;
-import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoStatus;
-import net.hasor.neta.channel.SoConfig;
-import net.hasor.neta.channel.SoEventObject;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
+import net.hasor.neta.codec.http.HttpBodyCodingDecoder.DecodingStream;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
-import net.hasor.neta.codec.http.HttpBodyCodingDecoder.DecodingStream;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,8 +45,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 ctx.addLast("coding", oneSlot(), new HttpBodyCodingDuplex());
             });
             try {
-                pipe.client().sendData(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/")
-                        .addHeader("host", "example.test")).get(5, TimeUnit.SECONDS);
+                pipe.client().sendData(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/").addHeader("host", "example.test")).get(5, TimeUnit.SECONDS);
                 waitForEnd(pipe.serverInbound(), 0);
                 List<HttpObject> request = drainQueue(pipe.serverInbound());
                 try {
@@ -65,12 +56,10 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
 
                 String body = "incremental response ".repeat(2048);
                 pipe.server().sendData(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK)).get(5, TimeUnit.SECONDS);
-                pipe.server().sendData(new DefaultLastHttpHeaders().addHeader("content-length", Integer.toString(body.length()))
-                        .addHeader("etag", "\"binary\"").addHeader("trailer", "x-end")).get(5, TimeUnit.SECONDS);
+                pipe.server().sendData(new DefaultLastHttpHeaders().addHeader("content-length", Integer.toString(body.length())).addHeader("etag", "\"binary\"").addHeader("trailer", "x-end")).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultHttpContent(ascii(body))).get(5, TimeUnit.SECONDS);
 
-                assertTrue(waitUntil(() -> pipe.clientInbound().stream().anyMatch(message -> message instanceof HttpContent), 5000),
-                        () -> "expected decoded content before the terminal object: " + describe(pipe));
+                assertTrue(waitUntil(() -> pipe.clientInbound().stream().anyMatch(message -> message instanceof HttpContent), 5000), () -> "expected decoded content before the terminal object: " + describe(pipe));
                 assertFalse(pipe.clientInbound().stream().anyMatch(message -> message instanceof LastHttpContent));
                 pipe.server().sendData(new DefaultTrailerHttpHeaders().addHeader("x-end", "done")).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultLastHttpContent(ByteBuf.EMPTY)).get(5, TimeUnit.SECONDS);
@@ -116,7 +105,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                     }
                     return ProtoStatus.Next;
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
 
             try (Socket socket = new Socket("127.0.0.1", listener.getListenPort())) {
                 socket.setSoTimeout(5000);
@@ -224,8 +213,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 pipe.server().sendData(new DefaultHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK).streamId(1)).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultLastHttpHeaders().addHeader("content-encoding", "gzip").streamId(1)).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultHttpContent(ascii("this is not gzip")).streamId(1)).get(5, TimeUnit.SECONDS);
-                assertTrue(waitUntil(() -> pipe.serverEvents().stream().anyMatch(event -> event.getData() instanceof Http2ResetEvent reset
-                        && reset.streamId() == 1 && reset.errorCode() == Http2ErrorCode.PROTOCOL_ERROR), 5000), () -> describe(pipe));
+                assertTrue(waitUntil(() -> pipe.serverEvents().stream().anyMatch(event -> event.getData() instanceof Http2ResetEvent reset && reset.streamId() == 1 && reset.errorCode() == Http2ErrorCode.PROTOCOL_ERROR), 5000), () -> describe(pipe));
 
                 pipe.server().sendData(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, ascii("sibling")).streamId(3)).get(5, TimeUnit.SECONDS);
                 waitForEnd(pipe.clientInbound(), 3);
@@ -252,8 +240,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 ctx.addLastEncoder("encode-content", oneSlot(), new HttpBodyCodingEncoder(HttpBodyCoding.GZIP));
             }, VrtSoConfig.asServer());
             try {
-                List<HttpObject> partial = sendAndOutBound(pipe, new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.PARTIAL_CONTENT, ascii("abc"))
-                        .addHeader("content-range", "bytes 0-2/9").addHeader("content-length", "3"));
+                List<HttpObject> partial = sendAndOutBound(pipe, new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.PARTIAL_CONTENT, ascii("abc")).addHeader("content-range", "bytes 0-2/9").addHeader("content-length", "3"));
                 try {
                     FullHttpResponse unchanged = assertInstanceOf(FullHttpResponse.class, partial.get(0));
                     assertEquals("3", unchanged.getString("content-length"));
@@ -263,8 +250,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                     free(partial);
                 }
 
-                List<HttpObject> encoded = sendAndOutBound(pipe, new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/", ascii("long input"))
-                        .addHeader("content-length", "10"));
+                List<HttpObject> encoded = sendAndOutBound(pipe, new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/", ascii("long input")).addHeader("content-length", "10"));
                 try {
                     HttpHeaders fields = headers(encoded, 0);
                     assertEquals("gzip", fields.getString("content-encoding"));
@@ -304,8 +290,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 byte[] compressed = encode(HttpBodyCoding.DEFLATE, gzip);
                 assertTrue(compressed.length < DecodingStream.CHUNK_BYTES);
                 ByteBuf body = ByteBuf.wrap(compressed);
-                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body)
-                        .addHeader("content-encoding", "gzip, deflate").streamId(1)));
+                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body).addHeader("content-encoding", "gzip, deflate").streamId(1)));
                 harness.run();
                 assertInstanceOf(HttpResponse.class, harness.destination.peekMessage());
                 harness.destination.skipMessage(1);
@@ -366,8 +351,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
             try (CodingQueueHarness harness = new CodingQueueHarness(neta)) {
                 String text = "a".repeat(192 * 1024 + 3);
                 ByteBuf body = ByteBuf.wrap(encode(HttpBodyCoding.GZIP, text.getBytes(StandardCharsets.US_ASCII)));
-                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body)
-                        .addHeader("content-encoding", "gzip")));
+                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body).addHeader("content-encoding", "gzip")));
                 harness.run();
                 harness.destination.skipMessage(1);
                 harness.run();
@@ -406,8 +390,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 assertTrue(compressed.length < DecodingStream.CHUNK_BYTES);
                 compressed[compressed.length - 8] ^= 1;
                 ByteBuf body = ByteBuf.wrap(compressed);
-                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body)
-                        .addHeader("content-encoding", "gzip")));
+                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body).addHeader("content-encoding", "gzip")));
                 for (int headers = 0; headers < 2; headers++) {
                     harness.run();
                     harness.destination.skipMessage(1);
@@ -436,8 +419,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
         autoCloseNeta(neta -> {
             try (CodingQueueHarness harness = new CodingQueueHarness(neta)) {
                 ByteBuf body = ByteBuf.wrap(encode(HttpBodyCoding.GZIP, "a".repeat(32 * 1024).getBytes(StandardCharsets.US_ASCII)));
-                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body)
-                        .addHeader("content-encoding", "gzip").streamId(1)));
+                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, body).addHeader("content-encoding", "gzip").streamId(1)));
                 for (int headers = 0; headers < 2; headers++) {
                     harness.run();
                     harness.destination.skipMessage(1);
@@ -448,8 +430,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
 
                 HttpObject terminal = new DefaultLastHttpContent(ByteBuf.EMPTY).streamId(1).markBad("peer reset");
                 assertTrue(harness.source.offerMessage(terminal));
-                harness.decoder.onEvent(harness.context, SoEventObject.of(harness.pipe.channel(), Http2ResetEvent.class,
-                        new Http2ResetEvent(1, Http2ErrorCode.CANCEL).remote(true)));
+                harness.decoder.onEvent(harness.context, SoEventObject.of(harness.pipe.channel(), Http2ResetEvent.class, new Http2ResetEvent(1, Http2ErrorCode.CANCEL).remote(true)));
                 assertEquals(0, body.refCnt());
                 assertTrue(harness.source.queueNames().isEmpty());
 
@@ -470,11 +451,11 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
     }
 
     private final class CodingQueueHarness implements AutoCloseable {
-        private final ProtoQueue<HttpObject> source = new ProtoQueue<>(2);
+        private final ProtoQueue<HttpObject> source      = new ProtoQueue<>(2);
         private final ProtoQueue<HttpObject> destination = new ProtoQueue<>(1);
-        private final HttpBodyCodingDecoder decoder = new HttpBodyCodingDecoder();
-        private final ProtoContext context;
-        private final VirtualPipe pipe;
+        private final HttpBodyCodingDecoder  decoder     = new HttpBodyCodingDecoder();
+        private final ProtoContext           context;
+        private final VirtualPipe            pipe;
 
         private CodingQueueHarness(NetManager manager) throws Throwable {
             AtomicReference<ProtoContext> captured = new AtomicReference<>();
@@ -507,8 +488,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
     }
 
     private static String describe(VirtualPipe pipe) {
-        return "received=" + pipe.clientInbound() + ", clientErr=" + pipe.clientInboundErrors() + ", serverErr=" + pipe.serverOutboundErrors()
-                + ", clientEvents=" + pipe.clientEvents() + ", serverEvents=" + pipe.serverEvents();
+        return "received=" + pipe.clientInbound() + ", clientErr=" + pipe.clientInboundErrors() + ", serverErr=" + pipe.serverOutboundErrors() + ", clientEvents=" + pipe.clientEvents() + ", serverEvents=" + pipe.serverEvents();
     }
 
     private static DefaultFullHttpRequest request(long streamId, String acceptEncoding) {

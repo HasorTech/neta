@@ -18,6 +18,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
@@ -100,14 +101,14 @@ public class SslRenegotiationInteropTest {
             this.closeOnRestart = closeOnRestart;
             try {
                 if (netaServer) {
-                    NetListen neta = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, SoConfig.TCP());
+                    NetListen neta = manager.bind(new InetSocketAddress("127.0.0.1", 0), this::initialize, TcpProvider.newConfig());
                     peer = (SSLSocket) tls.clientContext.getSocketFactory().createSocket("localhost", neta.getListenPort());
                 } else {
                     listener = (SSLServerSocket) tls.serverContext.getServerSocketFactory().createServerSocket();
                     listener.bind(new InetSocketAddress("127.0.0.1", 0));
                     listener.setSoTimeout(5000);
                     listener.setEnabledProtocols(new String[] { "TLSv1.2" });
-                    manager.connectSync(listener.getLocalSocketAddress(), this::initialize, SoConfig.TCP());
+                    manager.connectSync(listener.getLocalSocketAddress(), this::initialize, TcpProvider.newConfig());
                     peer = (SSLSocket) listener.accept();
                 }
                 peer.setSoTimeout(5000);
@@ -150,7 +151,7 @@ public class SslRenegotiationInteropTest {
                     if (event.getData() instanceof SslHandshakeEvent handshake) {
                         try {
                             assertEquals(SslHandshakeEvent.class, event.getEventType());
-                            if (handshake.phase() == SslHandshakePhaseEnum.START) {
+                            if (handshake.isStart()) {
                                 assertFalse(handshake.context().isReady());
                                 assertThrows(SSLPeerUnverifiedException.class, handshake.context()::getPeerCertificates);
                             } else {
@@ -159,7 +160,7 @@ public class SslRenegotiationInteropTest {
                         } catch (Throwable error) {
                             errors.add(error);
                         }
-                        if (closeOnRestart && handshake.phase() == SslHandshakePhaseEnum.START && !handshake.initial()) {
+                        if (closeOnRestart && handshake.isStart() && !handshake.isInitial()) {
                             context.getChannel().closeNow();
                         }
                         handshakes.add(handshake);
@@ -179,8 +180,8 @@ public class SslRenegotiationInteropTest {
         private SslHandshakeEvent awaitHandshake(SslHandshakePhaseEnum phase, boolean initial) throws InterruptedException {
             SslHandshakeEvent event = handshakes.poll(5, TimeUnit.SECONDS);
             assertNotNull(event, "missing handshake phase " + phase);
-            assertEquals(phase, event.phase());
-            assertEquals(initial, event.initial());
+            assertEquals(phase, event.getPhase());
+            assertEquals(initial, event.isInitial());
             return event;
         }
 

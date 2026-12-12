@@ -18,6 +18,7 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.HttpServerDuplex;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.http.websocket.*;
@@ -132,7 +133,7 @@ public class WebSocketMessageLimitInteropTest {
                         return ProtoStatus.Next;
                     }
                 });
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             socket = builder.build().newWebSocketBuilder().buildAsync(URI.create((secure ? "wss" : "ws") + "://localhost:" + listener.getListenPort() + "/limits"), new WebSocket.Listener() {
                 @Override
                 public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {

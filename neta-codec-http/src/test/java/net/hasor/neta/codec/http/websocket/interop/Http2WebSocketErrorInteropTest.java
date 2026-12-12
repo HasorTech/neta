@@ -36,6 +36,7 @@ import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -470,7 +471,7 @@ public class Http2WebSocketErrorInteropTest {
                             ctx.addLast("route", route.build());
                         });
                     }).build().config(stack);
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.remote = new Bootstrap().group(this.eventLoop).channel(NioSocketChannel.class).handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel socket) {

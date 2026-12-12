@@ -20,7 +20,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpHeaderNames;
 import net.hasor.neta.codec.http.HttpServerDuplex;
@@ -137,7 +137,7 @@ public class WebSocketHandshakeRejectionInteropTest {
                         }
                     }
                 }));
-            }, SoConfig.TCP());
+            }, TcpProvider.newConfig());
             String base = (secure ? "wss" : "ws") + "://localhost:" + listener.getListenPort();
             HttpClient client = builder.build();
             ExecutionException failure = assertThrows(ExecutionException.class, () -> client.newWebSocketBuilder().subprotocols("chat").buildAsync(URI.create(base + "/reject"), new WebSocket.Listener() {

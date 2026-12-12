@@ -17,6 +17,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
 import org.eclipse.jetty.server.HttpConnectionFactory;
@@ -65,7 +66,7 @@ public class SslPeerCertificatesInteropTest {
             config.setPeerHost("localhost");
             config.setEndpointAlgorithm("HTTPS");
             Probe probe = new Probe(config);
-            manager.connectSync(new InetSocketAddress("127.0.0.1", listener.getLocalPort()), probe::initialize, SoConfig.TCP());
+            manager.connectSync(new InetSocketAddress("127.0.0.1", listener.getLocalPort()), probe::initialize, TcpProvider.newConfig());
             SslContext context = probe.ready.get(5, TimeUnit.SECONDS);
             assertEquals(version, context.getProtocol());
             assertTrue(probe.beforeHandshake.get(5, TimeUnit.SECONDS));
@@ -101,7 +102,7 @@ public class SslPeerCertificatesInteropTest {
             config.setProtocols(new String[] { version });
             config.setClientAuth(mutual ? SslClientAuth.REQUIRE : SslClientAuth.NONE);
             Probe probe = new Probe(config);
-            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), probe::initialize, SoConfig.TCP());
+            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), probe::initialize, TcpProvider.newConfig());
             // The pinned fixture key is usable for client authentication too.
             SSLContext peerTls = mutual ? tls.serverContext : tls.clientContext;
 
@@ -148,7 +149,7 @@ public class SslPeerCertificatesInteropTest {
             config.setProtocols(new String[] { version });
             config.setClientAuth(SslClientAuth.REQUIRE);
             Probe probe = new Probe(config);
-            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), probe::initialize, SoConfig.TCP());
+            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), probe::initialize, TcpProvider.newConfig());
 
             try (SSLSocket peer = (SSLSocket) tls.clientContext.getSocketFactory().createSocket("localhost", listener.getListenPort())) {
                 peer.setSoTimeout(5000);
@@ -216,7 +217,7 @@ public class SslPeerCertificatesInteropTest {
 
         @Override
         public boolean onEvent(ProtoContext context, SoEvent event) {
-            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).phase() == SslHandshakePhaseEnum.COMPLETE) {
+            if (event.getData() instanceof SslHandshakeEvent && ((SslHandshakeEvent) event.getData()).isComplete()) {
                 ready.complete(((SslHandshakeEvent) event.getData()).context());
             }
             return true;

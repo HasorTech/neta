@@ -22,6 +22,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -191,7 +192,7 @@ public class Http1TlsPendingOutputInteropTest {
                     } else {
                         http.config(ctx);
                     }
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
             } catch (Exception | Error failure) {
                 this.manager.shutdown();

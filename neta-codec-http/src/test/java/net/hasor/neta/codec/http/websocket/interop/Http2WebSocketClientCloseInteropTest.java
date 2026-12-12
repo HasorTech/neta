@@ -38,6 +38,7 @@ import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.real.InteropTls;
@@ -511,7 +512,7 @@ public class Http2WebSocketClientCloseInteropTest {
                             });
                         });
                     }).build().config(stack);
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.remote = this.accepted.get(5, TimeUnit.SECONDS);
                 barrier();
                 if (tls != null) {

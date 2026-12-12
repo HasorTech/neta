@@ -23,6 +23,7 @@ import javax.net.ssl.SSLSocket;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -131,7 +132,7 @@ public class Http1TruncatedPipelineInteropTest extends AbstractHttpTest {
                     return ProtoStatus.Next;
                 });
                 ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
-            }, SoConfig.TCP()).getListenPort();
+            }, TcpProvider.newConfig()).getListenPort();
             try (Socket peer = tls == null ? new Socket() : tls.clientContext.getSocketFactory().createSocket()) {
                 peer.connect(new InetSocketAddress("localhost", port), 5000);
                 peer.setSoTimeout(5000);

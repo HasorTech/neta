@@ -15,7 +15,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoConfig;
 import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoConfig;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.AbstractHttpTest;
 import net.hasor.neta.codec.http.FullHttpRequest;
@@ -86,7 +86,7 @@ public class Http1RequestLineOverflowTest extends AbstractHttpTest {
     @ValueSource(booleans = { false, true })
     public void realTcpReturnsDistinctStatusesAndCloses(boolean routed) throws Throwable {
         autoCloseNeta(manager -> {
-            int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), pipeline(routed, 1), SoConfig.TCP()).getListenPort();
+            int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), pipeline(routed, 1), TcpProvider.newConfig()).getListenPort();
             String[] wires = { request("A".repeat(LIMIT + 1), "/x"), request("GET", "/" + "a".repeat(LIMIT)) };
             int[] statuses = { 501, 414 };
             for (int i = 0; i < wires.length; i++) {

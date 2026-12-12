@@ -28,6 +28,7 @@ import javax.servlet.http.HttpServletResponse;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2GoawayEvent;
@@ -233,7 +234,7 @@ public class HttpsIdnIdentityInteropTest {
                                 return ProtoStatus.Next;
                             }
                         });
-                    }, SoConfig.TCP());
+                    }, TcpProvider.newConfig());
                 } catch (Exception failure) {
                     result.completeExceptionally(failure);
                 }

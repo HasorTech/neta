@@ -171,7 +171,10 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
 
         try {
             while (true) {
-                if (!dst.hasSlot()) {
+                // Finish the request even when its last content filled the output queue.
+                // The next handler can use that content to switch protocols immediately.
+                boolean finishWithoutOutput = reqCtx.decoderPhase == HttpContextImpl.DecodePhase.READ_END && !reqCtx.emitEmptyEndContent;
+                if (!finishWithoutOutput && !dst.hasSlot()) {
                     // Let downstream drain its queue; its writable callback resumes this decoder.
                     return ProtoStatus.Next;
                 }
@@ -469,9 +472,14 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
             int lineLength = hasCarriageReturn ? lineFeedIndex - 1 : lineFeedIndex;
             int consumedBytes = lineLength + (hasCarriageReturn ? 2 : 1);
             if (lineLength == 0) {
+                if (++reqCtx.leadingEmptyLines > 8) {
+                    throw new HttpBadRequestException("too many empty lines before the request line");
+                }
+
                 reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);
                 continue;
             }
+            reqCtx.leadingEmptyLines = 0;
 
             if (lineLength > this.maxInitialLineLength) {
                 reqCtx.scanner.consumeFramingLine(accumulator, consumedBytes);

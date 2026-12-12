@@ -16,7 +16,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoConfig;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -171,7 +175,7 @@ public class Http1CloseDelimitedReuseInteropTest {
                         }
                         return ProtoStatus.Next;
                     });
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
                 this.socket = listen.accept();
                 this.socket.setSoTimeout(5000);
                 this.input = new BufferedReader(new InputStreamReader(this.socket.getInputStream(), StandardCharsets.US_ASCII));

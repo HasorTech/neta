@@ -13,6 +13,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
@@ -290,7 +291,7 @@ public class HttpExpectationClientInteropTest extends AbstractHttpTest {
                         }
                     });
                     ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> clientErrors.add(p.getError()));
-                }, SoConfig.TCP());
+                }, TcpProvider.newConfig());
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 this.server.stop();
