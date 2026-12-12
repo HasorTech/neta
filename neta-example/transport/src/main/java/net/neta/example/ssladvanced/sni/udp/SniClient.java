@@ -1,0 +1,79 @@
+/*
+ * Copyright 2008-2009 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * See the LICENSE.txt file for the full license.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+package net.neta.example.ssladvanced.sni.udp;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SubscribeMode;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
+import net.hasor.neta.channel.transport.udp.UdpSoConfig;
+import net.hasor.neta.codec.ssl.*;
+
+/** UDP SNI 客户端。 */
+public class SniClient {
+    public static void main(String[] args) throws Exception {
+        var address = new InetSocketAddress("127.0.0.1", 9213);
+        String[] serverNames = { "api.example.test", "www.example.test" };
+
+        //
+        try (NetManager neta = new NetManager()) {
+            neta.subscribeEvent(payload -> {
+                return payload.getEvent().getEventType() == SslHandshakeEvent.class;
+            }, SubscribeMode.SYNC, payload -> {
+                SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
+                if (handshake.isComplete()) {
+                    var ssl = handshake.context();
+                    try {
+                        X509Certificate peer = (X509Certificate) ssl.getPeerCertificates()[0];
+                        System.out.println("SNI sent = " + ssl.getSniHostName() + ", peer certificate = " + peer.getSubjectX500Principal().getName());
+                    } catch (SSLPeerUnverifiedException e) {
+                        System.err.println(e);
+                    }
+                }
+            });
+
+            for (String serverName : serverNames) {
+                SslConfig sslConfig = createSslConfig(serverName);
+                UdpSoConfig soConfig = UdpProvider.newConfig();
+                soConfig.setRcvPacketSize(65535);
+
+                //
+                ProtoInitializer initializer = ctx -> {
+                    ctx.addLast("ssl", new SslDuplex(sslConfig));
+                };
+
+                neta.connectSync(address, initializer, soConfig);
+            }
+
+            System.in.read();
+        }
+    }
+
+    private static SslConfig createSslConfig(String serverName) throws GeneralSecurityException, IOException {
+        SslConfig sslConfig = new SslConfig();
+
+        KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
+        trustStore.load(null, null);
+        try (InputStream certificate = ResourcesUtils.getResourceAsStream("ssl/san/ca.crt")) {
+            trustStore.setCertificateEntry("demo-ca", SslUtils.toX509Certificates(certificate)[0]);
+        }
+        sslConfig.setKeyStore(trustStore);
+        // UDP 使用 DTLS 1.2，SslDuplex 按数据报处理握手和加解密。
+        sslConfig.setProtocols(new String[] { SslProtocol.DTLS_v1_2 });
+        // 将本次请求的域名写入 ClientHello 的 SNI，连接的实际地址仍是 127.0.0.1。
+        sslConfig.setSniHostName(serverName);
+        return sslConfig;
+    }
+}
