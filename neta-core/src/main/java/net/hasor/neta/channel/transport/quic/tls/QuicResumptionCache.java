@@ -23,8 +23,11 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.X509KeyManager;
 import javax.security.auth.x500.X500Principal;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.transport.quic.QuicTicketDecision;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslCertConfig;
+import net.hasor.neta.codec.ssl.SslCertHelper;
 import net.hasor.neta.codec.ssl.SslConfig;
 
 /**
@@ -32,13 +35,12 @@ import net.hasor.neta.codec.ssl.SslConfig;
  * Cache entries own their secret arrays and are removed atomically on use.
  */
 public final class QuicResumptionCache implements AutoCloseable {
-    static final  QuicResumptionCache     CLIENT                      = new QuicResumptionCache(256, System::nanoTime, true);
-    static final  int                     MAX_APPLICATION_STATE_BYTES = 65535;
-    static final  long                    MAX_LIFETIME_SECONDS        = TimeUnit.DAYS.toSeconds(7);
+    static final  QuicResumptionCache     CLIENT               = new QuicResumptionCache(256, System::nanoTime, true);
+    static final  long                    MAX_LIFETIME_SECONDS = TimeUnit.DAYS.toSeconds(7);
     private final int                     capacity;
     private final boolean                 clientScoped;
     private final LongSupplier            nanoTime;
-    private final Map<TicketKey, Session> sessions                    = new LinkedHashMap<>();
+    private final Map<TicketKey, Session> sessions             = new LinkedHashMap<>();
     private       boolean                 closed;
     private       ScheduledFuture<?>      cleanup;
     private       long                    cleanupGeneration;
@@ -74,10 +76,18 @@ public final class QuicResumptionCache implements AutoCloseable {
     }
 
     boolean put(int version, byte[] ticket, byte[] psk, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters) {
-        return put(version, ticket, psk, lifetimeSeconds, ageAdd, sslConfig, peerHost, peerPort, alpn, peerChain, localChain, keyTypes, issuers, earlyDataParameters, null);
+        return put(version, ticket, psk, lifetimeSeconds, ageAdd, sslConfig, peerHost, peerPort, alpn, peerChain, localChain, keyTypes, issuers, earlyDataParameters, Optional.empty());
     }
 
-    boolean put(int version, byte[] ticket, byte[] psk, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, byte[] ticketState) {
+    boolean put(int version, byte[] ticket, byte[] psk, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, Optional<byte[]> ticketSnapshot) {
+        return put(version, ticket, psk, lifetimeSeconds, ageAdd, sslConfig, peerHost, peerPort, alpn, peerChain, localChain, keyTypes, issuers, earlyDataParameters, ticketSnapshot, QuicCipher.TLS_AES_128_GCM_SHA256);
+    }
+
+    boolean put(int version, byte[] ticket, byte[] psk, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, Optional<byte[]> ticketSnapshot, QuicCipher cipher) {
+        return put(version, ticket, psk, lifetimeSeconds, ageAdd, sslConfig, peerHost, this.clientScoped ? clientSni(sslConfig, peerHost) : null, peerPort, alpn, peerChain, localChain, keyTypes, issuers, earlyDataParameters, ticketSnapshot, cipher);
+    }
+
+    boolean put(int version, byte[] ticket, byte[] psk, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, String sniHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, Optional<byte[]> ticketSnapshot, QuicCipher cipher) {
         synchronized (this) {
             checkOpen();
         }
@@ -90,11 +100,10 @@ public final class QuicResumptionCache implements AutoCloseable {
         // Credential providers can perform I/O or call back into the listener during lookup.
         ConfigStamp credentials = lifetimeSeconds == 0 ? null : new ConfigStamp(sslConfig);
         Map<Integer, Long> parameters = earlyDataParameters == null ? null : Map.copyOf(earlyDataParameters);
-        if (ticketState != null && ticketState.length > MAX_APPLICATION_STATE_BYTES) {
-            throw new IllegalArgumentException("Application ticket state exceeds 65535 bytes");
+        if (ticketSnapshot.filter(bytes -> bytes.length == 0 || bytes.length > QuicTicketDecision.MAX_SNAPSHOT_BYTES).isPresent()) {
+            throw new IllegalArgumentException("Ticket snapshot must contain 1 to 65535 bytes");
         }
-
-        byte[] state = ticketState == null || lifetimeSeconds == 0 ? null : ticketState.clone();
+        Optional<byte[]> snapshot = lifetimeSeconds == 0 ? Optional.empty() : ticketSnapshot.map(byte[]::clone);
         synchronized (this) {
             checkOpen();
             long now = this.nanoTime.getAsLong();
@@ -105,7 +114,7 @@ public final class QuicResumptionCache implements AutoCloseable {
                 return false;
             }
 
-            TicketKey key = this.clientScoped ? new TicketKey(version, ticket, sslConfig, peerHost, peerPort, alpn) : new TicketKey(version, ticket);
+            TicketKey key = this.clientScoped ? new TicketKey(version, ticket, sslConfig, peerHost, sniHost, peerPort, alpn) : new TicketKey(version, ticket);
             discard(key);
             if (lifetimeSeconds == 0) {
                 scheduleCleanup(now);
@@ -119,7 +128,7 @@ public final class QuicResumptionCache implements AutoCloseable {
                 oldest.close();
             }
 
-            Session session = new Session(version, new Object(), credentials, ticket, psk, issuedAt, lifetimeSeconds, ageAdd, sslConfig, peerHost, peerPort, alpn, peerChain, localChain, keyTypes, issuers, parameters, state);
+            Session session = new Session(version, new Object(), credentials, ticket, psk, issuedAt, lifetimeSeconds, ageAdd, sslConfig, peerHost, sniHost, peerPort, alpn, peerChain, localChain, keyTypes, issuers, parameters, snapshot, cipher);
             this.sessions.put(key, session);
             scheduleCleanup(now);
             return true;
@@ -127,8 +136,12 @@ public final class QuicResumptionCache implements AutoCloseable {
     }
 
     synchronized void discardClientTicket(int version, byte[] ticket, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn) {
+        discardClientTicket(version, ticket, sslConfig, peerHost, clientSni(sslConfig, peerHost), peerPort, alpn);
+    }
+
+    synchronized void discardClientTicket(int version, byte[] ticket, SslCertConfig sslConfig, String peerHost, String sniHost, int peerPort, String alpn) {
         checkOpen();
-        discard(new TicketKey(version, ticket, sslConfig, peerHost, peerPort, alpn));
+        discard(new TicketKey(version, ticket, sslConfig, peerHost, sniHost, peerPort, alpn));
         cancelCleanupIfEmpty();
     }
 
@@ -205,12 +218,16 @@ public final class QuicResumptionCache implements AutoCloseable {
      * The caller must independently check the current trust and authentication policy.
      */
     synchronized Session takeClient(int version, SslCertConfig sslConfig, String peerHost, int peerPort, String[] offeredAlpn) {
+        return takeClient(version, sslConfig, peerHost, clientSni(sslConfig, peerHost), peerPort, offeredAlpn);
+    }
+
+    synchronized Session takeClient(int version, SslCertConfig sslConfig, String peerHost, String sniHost, int peerPort, String[] offeredAlpn) {
         checkOpen();
         removeExpired(this.nanoTime.getAsLong());
         TicketKey selected = null;
         for (Map.Entry<TicketKey, Session> entry : this.sessions.entrySet()) {
             Session session = entry.getValue();
-            if (session.version == version && session.sslConfig == sslConfig && Objects.equals(session.peerHost, peerHost) && session.peerPort == peerPort && contains(offeredAlpn, session.alpn)) {
+            if (session.version == version && session.sslConfig == sslConfig && Objects.equals(session.peerHost, peerHost) && (!this.clientScoped || Objects.equals(session.sniHost, sniHost)) && session.peerPort == peerPort && contains(offeredAlpn, session.alpn)) {
                 selected = entry.getKey();
             }
         }
@@ -235,7 +252,7 @@ public final class QuicResumptionCache implements AutoCloseable {
     }
 
     synchronized BooleanSupplier ticketErasureStatus(int version, byte[] ticket, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn) {
-        TicketKey key = this.clientScoped ? new TicketKey(version, ticket, sslConfig, peerHost, peerPort, alpn) : new TicketKey(version, ticket);
+        TicketKey key = this.clientScoped ? new TicketKey(version, ticket, sslConfig, peerHost, clientSni(sslConfig, peerHost), peerPort, alpn) : new TicketKey(version, ticket);
         Session session = this.sessions.get(key);
         return session == null ? null : session::isPskErased;
     }
@@ -353,27 +370,33 @@ public final class QuicResumptionCache implements AutoCloseable {
         return false;
     }
 
+    private static String clientSni(SslCertConfig config, String peerHost) {
+        return config == null ? null : SslCertHelper.resolveClientSni(config, peerHost);
+    }
+
     private static final class TicketKey {
         private final int           version;
         private final byte[]        bytes;
         private final int           hash;
         private final SslCertConfig config;
         private final String        host;
+        private final String        sniHost;
         private final int           port;
         private final String        alpn;
 
         TicketKey(int version, byte[] bytes) {
-            this(version, bytes, null, null, -1, null);
+            this(version, bytes, null, null, null, -1, null);
         }
 
-        TicketKey(int version, byte[] bytes, SslCertConfig config, String host, int port, String alpn) {
+        TicketKey(int version, byte[] bytes, SslCertConfig config, String host, String sniHost, int port, String alpn) {
             this.config = config;
             this.host = host;
+            this.sniHost = sniHost;
             this.port = port;
             this.alpn = alpn;
             this.version = version;
             this.bytes = bytes.clone();
-            this.hash = Objects.hash(version, Arrays.hashCode(this.bytes), System.identityHashCode(config), host, port, alpn);
+            this.hash = Objects.hash(version, Arrays.hashCode(this.bytes), System.identityHashCode(config), host, sniHost, port, alpn);
         }
 
         @Override
@@ -383,7 +406,7 @@ public final class QuicResumptionCache implements AutoCloseable {
 
         @Override
         public boolean equals(Object other) {
-            return other instanceof TicketKey key && this.version == key.version && this.config == key.config && this.port == key.port && Objects.equals(this.host, key.host) && Objects.equals(this.alpn, key.alpn) && MessageDigest.isEqual(this.bytes, key.bytes);
+            return other instanceof TicketKey key && this.version == key.version && this.config == key.config && this.port == key.port && Objects.equals(this.host, key.host) && Objects.equals(this.sniHost, key.sniHost) && Objects.equals(this.alpn, key.alpn) && MessageDigest.isEqual(this.bytes, key.bytes);
         }
     }
 
@@ -579,6 +602,7 @@ public final class QuicResumptionCache implements AutoCloseable {
         private final long               ageAdd;
         final         SslCertConfig      sslConfig;
         final         String             peerHost;
+        private final String             sniHost;
         final         int                peerPort;
         final         String             alpn;
         private final X509Certificate[]  peerChain;
@@ -586,10 +610,11 @@ public final class QuicResumptionCache implements AutoCloseable {
         private final String[]           keyTypes;
         private final X500Principal[]    issuers;
         final         Map<Integer, Long> earlyDataParameters;
-        final         byte[]             ticketState;
+        private final Optional<byte[]>   ticketSnapshot;
+        final         QuicCipher         cipher;
         private       boolean            closed;
 
-        private Session(int version, Object generation, ConfigStamp credentials, byte[] ticket, byte[] psk, long issuedAtNanos, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, byte[] ticketState) {
+        private Session(int version, Object generation, ConfigStamp credentials, byte[] ticket, byte[] psk, long issuedAtNanos, long lifetimeSeconds, long ageAdd, SslCertConfig sslConfig, String peerHost, String sniHost, int peerPort, String alpn, X509Certificate[] peerChain, X509Certificate[] localChain, String[] keyTypes, X500Principal[] issuers, Map<Integer, Long> earlyDataParameters, Optional<byte[]> ticketSnapshot, QuicCipher cipher) {
             this.version = version;
             this.generation = generation;
             this.credentials = credentials;
@@ -600,6 +625,7 @@ public final class QuicResumptionCache implements AutoCloseable {
             this.ageAdd = ageAdd;
             this.sslConfig = sslConfig;
             this.peerHost = peerHost;
+            this.sniHost = sniHost;
             this.peerPort = peerPort;
             this.alpn = alpn;
             this.peerChain = peerChain == null ? new X509Certificate[0] : peerChain.clone();
@@ -607,7 +633,12 @@ public final class QuicResumptionCache implements AutoCloseable {
             this.keyTypes = keyTypes == null ? null : keyTypes.clone();
             this.issuers = issuers == null ? null : issuers.clone();
             this.earlyDataParameters = earlyDataParameters;
-            this.ticketState = ticketState;
+            this.ticketSnapshot = ticketSnapshot;
+            this.cipher = cipher;
+        }
+
+        Optional<byte[]> ticketSnapshot() {
+            return this.ticketSnapshot.map(byte[]::clone);
         }
 
         synchronized byte[] ticket() {
@@ -680,7 +711,7 @@ public final class QuicResumptionCache implements AutoCloseable {
 
         private synchronized Session copy() {
             checkOpen();
-            return new Session(this.version, this.generation, this.credentials, this.ticket, this.psk, this.issuedAtNanos, TimeUnit.NANOSECONDS.toSeconds(this.lifetimeNanos), this.ageAdd, this.sslConfig, this.peerHost, this.peerPort, this.alpn, this.peerChain, this.localChain, this.keyTypes, this.issuers, this.earlyDataParameters, this.ticketState);
+            return new Session(this.version, this.generation, this.credentials, this.ticket, this.psk, this.issuedAtNanos, TimeUnit.NANOSECONDS.toSeconds(this.lifetimeNanos), this.ageAdd, this.sslConfig, this.peerHost, this.sniHost, this.peerPort, this.alpn, this.peerChain, this.localChain, this.keyTypes, this.issuers, this.earlyDataParameters, this.ticketSnapshot, this.cipher);
         }
 
         private void checkOpen() {

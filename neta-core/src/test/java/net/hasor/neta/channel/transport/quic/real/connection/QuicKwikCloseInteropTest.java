@@ -15,10 +15,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.*;
-import net.hasor.neta.channel.NetListen;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SoContextService;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.real.KwikEndpoints;
 import net.hasor.neta.channel.transport.quic.real.KwikTransportCloseTrace;
@@ -145,11 +146,64 @@ class QuicKwikCloseInteropTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = QuicVersion.class, names = { "V1", "V2" })
+    void peerCloseSkipsUnregisteredStreamAndNotifiesLiveStream(QuicVersion version) throws Exception {
+        exchange(true, version, false, (channel, manager, listener, client, socket, trace) -> {
+            QuicStreamChannel disposed = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
+            QuicStreamChannel live = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
+            SoContextService context = (SoContextService) channel.getContext();
+            disposed.closeNow();
+            assertNull(context.findChannel(disposed.getChannelId()));
+            assertTrue(channel.getOpenStreams().contains(disposed.getStreamId()));
+
+            var received = new CompletableFuture<Throwable>();
+            live.subscribe(SubscribeMode.SYNC, payload -> {
+                if (payload.isInbound() && !payload.isSuccess()) {
+                    received.complete(payload.getError());
+                }
+            });
+            var closed = new CountDownLatch(2);
+            channel.onClose(ignored -> closed.countDown());
+            live.onClose(ignored -> closed.countDown());
+
+            var staleNotification = new AtomicBoolean();
+            Logger logger = Logger.getLogger(SoContextService.class.getName());
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    if (record.getMessage().equals("channel not found. channelId : " + disposed.getChannelId()) && record.getThrown() instanceof QuicConnectionCloseException) {
+                        staleNotification.set(true);
+                    }
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+
+            logger.addHandler(handler);
+            try {
+                client.close();
+                var error = assertInstanceOf(QuicConnectionCloseException.class, received.get(4, TimeUnit.SECONDS));
+                assertEquals(QuicErrorCode.NO_ERROR, error.getErrorCode());
+                assertTrue(closed.await(4, TimeUnit.SECONDS));
+                assertFalse(staleNotification.get(), "connection close notified a stream that was already unregistered");
+            } finally {
+                logger.removeHandler(handler);
+            }
+        });
+    }
+
+    @ParameterizedTest
     @CsvSource({ "false,V1", "true,V1", "false,V2", "true,V2" })
     void executorShutdownClosesConnectionAndStreams(boolean netaServer, QuicVersion version) throws Exception {
         exchange(netaServer, version, false, (channel, manager, listener, client, socket, trace) -> {
-            QuicStreamChannel first = channel.newBidiStream().get(3, TimeUnit.SECONDS);
-            QuicStreamChannel second = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            QuicStreamChannel first = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
+            QuicStreamChannel second = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             CountDownLatch closed = new CountDownLatch(3);
             channel.onClose(ignored -> closed.countDown());
             first.onClose(ignored -> closed.countDown());

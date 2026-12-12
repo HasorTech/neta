@@ -984,7 +984,7 @@ public class QuicApplicationRecoveryTest {
     @Test
     public void sendOnlyStreamCannotAdvertiseReceiveCredit() throws Throwable {
         try (Fixture f = new Fixture(30000, WriteRetryTestHelper.createContextService(), true, ProtectionFailure.NONE)) {
-            QuicStreamChannel stream = f.channel.newUniStream().get(3, TimeUnit.SECONDS);
+            QuicStreamChannel stream = f.channel.newUniStreamAsync().get(3, TimeUnit.SECONDS);
             long packetNumber = f.handshake.getLastSndAppPacketNumber();
             assertThrows(IllegalStateException.class, () -> stream.sendMaxDataSize(2048));
             assertEquals(packetNumber, f.handshake.getLastSndAppPacketNumber());

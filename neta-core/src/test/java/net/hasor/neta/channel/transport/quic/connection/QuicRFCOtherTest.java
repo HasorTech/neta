@@ -61,9 +61,9 @@ public class QuicRFCOtherTest extends AbstractSoTest {
         // 尝试新建流 — 期望失败
         boolean failed = false;
         try {
-            Future<QuicStreamChannel> streamFuture = clientConn.newBidiStream();
+            Future<QuicStreamChannel> streamFuture = clientConn.newBidiStreamAsync();
             QuicStreamChannel stream = streamFuture.get();
-            // 即使 newBidiStream 返回了 future，get() 应抛异常
+            // 即使 newBidiStreamAsync 返回了 future，get() 应抛异常
             // 或者 stream 上的 write 应失败
             if (stream != null) {
                 try {
@@ -73,9 +73,9 @@ public class QuicRFCOtherTest extends AbstractSoTest {
                 }
             }
         } catch (Exception e) {
-            failed = true; // newBidiStream 直接抛异常
+            failed = true; // newBidiStreamAsync 直接抛异常
         }
-        assert failed : "newBidiStream() or write on closed connection must fail";
+        assert failed : "newBidiStreamAsync() or write on closed connection must fail";
 
         neta.shutdown();
     }

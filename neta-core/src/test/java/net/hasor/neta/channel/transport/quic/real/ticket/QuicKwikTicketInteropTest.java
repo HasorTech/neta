@@ -920,7 +920,7 @@ class QuicKwikTicketInteropTest {
             }
         }, settings).get(8, TimeUnit.SECONDS);
         try {
-            var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             stream.sendData("resumption-check\n").get(3, TimeUnit.SECONDS);
             try {
                 assertEquals("resumption-check", echoed.get(5, TimeUnit.SECONDS));

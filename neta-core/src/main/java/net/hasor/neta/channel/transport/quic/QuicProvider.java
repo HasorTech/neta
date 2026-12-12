@@ -22,6 +22,11 @@ import net.hasor.neta.codec.ssl.SslCertConfig;
 public class QuicProvider implements AsyncChannelProvider {
     public static final String NAME = "QUIC";
 
+    /** Create a QUIC channel configuration with the transport defaults. */
+    public static QuicSoConfig newConfig() {
+        return new QuicSoConfig();
+    }
+
     /**
      * Creates a QUIC provider.
      * @param neta the owning NetManager

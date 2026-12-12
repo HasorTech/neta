@@ -7,13 +7,24 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SimpleTask;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.channel.transport.udp.UdpChannel;
 import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
+import net.hasor.neta.codec.ssl.SslHandshakePhaseEnum;
 
 /**
  * Post-handshake QUIC connection channel exposed to the application layer.
@@ -59,6 +70,12 @@ public class QuicChannel extends UdpChannel {
 
         pipeline.configure(connCh.getInitializer(), this.sslContext);
         connCh.setQuicChannel(this);
+    }
+
+    void publishHandshakeComplete() {
+        if (this.sslContext != null && !this.isClose()) {
+            this.fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.COMPLETE, true));
+        }
     }
 
     boolean receiveAdmissionClosed() {
@@ -145,6 +162,19 @@ public class QuicChannel extends UdpChannel {
      */
     public Future<Long> ping(long timeoutMs) {
         return this.asyncChannel().sendPingRtt(timeoutMs);
+    }
+
+    /**
+     * Switches the next outgoing 1-RTT packet to new packet protection keys. The caller can
+     * send stream data or a PING to drive the exchange. This method does not wait for an ACK.
+     * @return true if the keys changed, or false if the handshake, ACK, or key retention rules
+     *         do not currently permit an update
+     * @throws UnsupportedOperationException if the connection is unencrypted
+     * @throws IllegalStateException if the connection is closing
+     * @throws IOException if derivation of the next keys fails
+     */
+    public boolean requestKeyUpdate() throws IOException {
+        return this.asyncChannel().requestKeyUpdate();
     }
 
     /**
@@ -242,14 +272,18 @@ public class QuicChannel extends UdpChannel {
         return this.asyncChannel().getPeerMaxStreamsBidi();
     }
 
-    /**
-     * Asynchronously creates a new bidirectional stream, with the stream ID assigned automatically by the framework.
-     */
-    public Future<QuicStreamChannel> newBidiStream() {
+    /** Opens a bidirectional stream within the configured stream connection timeout. */
+    public QuicStreamChannel newBidiStreamSync() throws IOException {
+        return this.openStreamSync(this::newBidiStreamAsync);
+    }
+
+    /** Returns a future for the new bidirectional stream. Its initializer runs on the calling thread. */
+    public Future<QuicStreamChannel> newBidiStreamAsync() {
         if (this.quicSoConfig.isMessageMuxMode()) {
-            return net.hasor.cobble.concurrent.future.Futures.buildFailed(new IllegalStateException("Stream channels are disabled in QUIC message mux mode."));
+            return Futures.buildFailed(new IllegalStateException("Stream channels are disabled in QUIC message mux mode."));
+        } else {
+            return this.asyncChannel().newStreamChannel(allocateBidiStreamId());
         }
-        return this.asyncChannel().newStreamChannel(allocateBidiStreamId());
     }
 
     /**
@@ -267,6 +301,15 @@ public class QuicChannel extends UdpChannel {
         return upgradeStreams(this.localMaxStreamsBidi, QuicFrameType.MAX_STREAMS_BIDI, upgradeIncr);
     }
 
+    /**
+     * Configures the default pipeline for this connection's new stream channels.
+     * Set it on connection activation, before opening streams. A null value restores
+     * the initializer supplied when binding or connecting. DATAGRAM channels are unaffected.
+     */
+    public void setStreamInitializer(ProtoInitializer initializer) {
+        this.asyncChannel().setStreamInitializer(initializer);
+    }
+
     // ── Uni Stream ────────────────────────────────────────────────
 
     /**
@@ -276,14 +319,26 @@ public class QuicChannel extends UdpChannel {
         return this.asyncChannel().getPeerMaxStreamsUni();
     }
 
+    /** Opens a unidirectional stream within the configured stream connection timeout. */
+    public QuicStreamChannel newUniStreamSync() throws IOException {
+        return this.openStreamSync(this::newUniStreamAsync);
+    }
+
+    /** Returns a future for the new unidirectional stream. Its initializer runs on the calling thread. */
+    public Future<QuicStreamChannel> newUniStreamAsync() {
+        return this.newUniStreamAsync(null);
+    }
+
     /**
-     * Asynchronously creates a new unidirectional stream, with the stream ID assigned automatically by the framework.
+     * Opens a unidirectional stream with a pipeline initializer specific to that stream.
+     * A null initializer uses the connection's default stream initializer.
      */
-    public Future<QuicStreamChannel> newUniStream() {
+    public Future<QuicStreamChannel> newUniStreamAsync(ProtoInitializer initializer) {
         if (this.quicSoConfig.isMessageMuxMode()) {
-            return net.hasor.cobble.concurrent.future.Futures.buildFailed(new IllegalStateException("Stream channels are disabled in QUIC message mux mode."));
+            return Futures.buildFailed(new IllegalStateException("Stream channels are disabled in QUIC message mux mode."));
+        } else {
+            return this.asyncChannel().newStreamChannel(allocateUniStreamId(), initializer);
         }
-        return this.asyncChannel().newStreamChannel(allocateUniStreamId());
     }
 
     /**
@@ -299,6 +354,57 @@ public class QuicChannel extends UdpChannel {
      */
     public Future<QuicChannel> upgradeUniStreams(long upgradeIncr) {
         return upgradeStreams(this.localMaxStreamsUni, QuicFrameType.MAX_STREAMS_UNI, upgradeIncr);
+    }
+
+    private QuicStreamChannel openStreamSync(Supplier<Future<QuicStreamChannel>> open) throws IOException {
+        int timeoutMs = this.quicSoConfig.getStreamConnectionTimeoutMs();
+        BasicFuture<QuicStreamChannel> result = new BasicFuture<>();
+        this.asyncChannel().getContext().submitSoTask(new SimpleTask(() -> {
+            if (result.isDone()) {
+                return;
+            }
+
+            open.get().onFinal(o -> {
+                QuicStreamChannel stream = o.getResult();
+                if (stream == null) {
+                    Throwable failure = o.getCause();
+                    result.failed(failure != null ? failure : new IOException("QUIC stream opening cancelled"));
+                } else if (!result.completed(stream)) {
+                    stream.closeNow();
+                }
+            });
+        }), null).onFailed(t -> {
+            result.failed(t.getCause());
+        }).onCancel(t -> {
+            result.failed(new IOException("QUIC stream opening task cancelled"));
+        });
+
+        try {
+            return result.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException failure) {
+            discardStreamOpen(result);
+            SocketTimeoutException timeout = new SocketTimeoutException("QUIC stream opening timed out after " + timeoutMs + " ms");
+            timeout.initCause(failure);
+            throw timeout;
+        } catch (InterruptedException failure) {
+            discardStreamOpen(result);
+            Thread.currentThread().interrupt();
+            InterruptedIOException interrupted = new InterruptedIOException("Interrupted while opening a QUIC stream");
+            interrupted.initCause(failure);
+            throw interrupted;
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof IOException ioFailure) {
+                throw ioFailure;
+            }
+            throw new IOException(cause);
+        }
+    }
+
+    private static void discardStreamOpen(BasicFuture<QuicStreamChannel> result) {
+        if (!result.cancel(false)) {
+            result.onCompleted(opened -> opened.getResult().closeNow());
+        }
     }
 
     private Future<QuicChannel> upgradeStreams(AtomicLong requested, int type, long increment) {

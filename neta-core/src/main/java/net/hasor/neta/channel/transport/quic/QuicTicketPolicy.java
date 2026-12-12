@@ -6,30 +6,34 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
-/** Server-side application policy for resumption tickets and replayable QUIC early data. */
-@FunctionalInterface
+import java.util.Optional;
+
+/** Application policy for using QUIC resumption tickets with replayable 0-RTT data. */
 public interface QuicTicketPolicy {
-    /** Accept eligible early data after the transport has checked the ticket. */
-    QuicTicketPolicy ACCEPT = (context, savedState) -> true;
+    QuicTicketPolicy ACCEPT = fixed(QuicTicketDecision.ALLOW);
+    QuicTicketPolicy REJECT = fixed(QuicTicketDecision.REJECT);
 
-    /** Issue resumption-only tickets and decline early data offered with an older ticket. */
-    QuicTicketPolicy REJECT = new QuicTicketPolicy() {
-        @Override
-        public byte[] snapshotForTicket(QuicTicketContext context) {
-            return null;
-        }
+    /** Decides whether to allow 0-RTT and supplies an optional snapshot for a ticket issued by the server. */
+    QuicTicketDecision decideTicket(QuicTicketContext context);
 
-        @Override
-        public boolean acceptEarlyData(QuicTicketContext context, byte[] savedState) {
-            return false;
-        }
-    };
+    /**
+     * Checks the peer's ticket for a 0-RTT attempt after the local decision allows it.
+     * A server receives its saved snapshot from the ticket presented by the client.
+     * A client receives an empty snapshot because TLS keeps the server's ticket contents opaque.
+     */
+    boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot);
 
-    /** Return up to 65535 bytes to remember, an empty snapshot, or null for resumption only. */
-    default byte[] snapshotForTicket(QuicTicketContext context) {
-        return new byte[0];
+    private static QuicTicketPolicy fixed(QuicTicketDecision decision) {
+        return new QuicTicketPolicy() {
+            @Override
+            public QuicTicketDecision decideTicket(QuicTicketContext context) {
+                return decision;
+            }
+
+            @Override
+            public boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot) {
+                return decision.isAllowed();
+            }
+        };
     }
-
-    /** savedState is an independent copy of the application snapshot associated with this ticket. */
-    boolean acceptEarlyData(QuicTicketContext context, byte[] savedState);
 }

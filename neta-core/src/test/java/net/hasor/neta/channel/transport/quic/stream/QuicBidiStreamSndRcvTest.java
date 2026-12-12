@@ -72,7 +72,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         }, quicCfg).get();
 
         // new stream and send data
-        QuicStreamChannel clientStream = client.newBidiStream().get();
+        QuicStreamChannel clientStream = client.newBidiStreamAsync().get();
         clientStream.subscribe(clientListener);
         clientStream.sendData("hello\n");
         waitFor(() -> !serverRcvData.isEmpty() && !clientRcvData.isEmpty(), 8000);
@@ -131,10 +131,10 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         }, quicCfg).get();
 
         // new stream and send data
-        QuicStreamChannel clientStream1 = client.newBidiStream().get();
+        QuicStreamChannel clientStream1 = client.newBidiStreamAsync().get();
         clientStream1.subscribe(client1Listener);
         clientStream1.sendData("hello stream 1\n");
-        QuicStreamChannel clientStream2 = client.newBidiStream().get();
+        QuicStreamChannel clientStream2 = client.newBidiStreamAsync().get();
         clientStream2.subscribe(client2Listener);
         clientStream2.sendData("hello stream 2\n");
 
@@ -190,7 +190,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
 
         // server opens one bidi stream and sends three messages in sequence
         waitFor(() -> serverConnRef.get() != null, 5000);
-        QuicStreamChannel serverStream = serverConnRef.get().newBidiStream().get();
+        QuicStreamChannel serverStream = serverConnRef.get().newBidiStreamAsync().get();
         serverStream.sendData("msg-1\n");
         serverStream.sendData("msg-2\n");
         serverStream.sendData("msg-3\n");
@@ -238,7 +238,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
             }
         }, quicCfg).get();
 
-        QuicStreamChannel clientStream = client.newBidiStream().get();
+        QuicStreamChannel clientStream = client.newBidiStreamAsync().get();
         clientStream.sendData("msg-1\n");
         clientStream.sendData("msg-2\n");
         clientStream.sendData("msg-3\n");

@@ -108,7 +108,7 @@ class QuicKwikEcnFeedbackInteropTest {
                 assertEquals(ect0Before, QuicTlsTestSupport.committedEct0Packets(channel), "the PING added no ECT(0) mark");
                 assertTrue(channel.getQuicMonitor().getCongestionWindow() >= before, "CE without validated marking decreased the window");
 
-                var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 stream.sendData(REQUEST).get(3, TimeUnit.SECONDS);
                 echoWritten.get(5, TimeUnit.SECONDS);
                 assertEquals(REQUEST.stripTrailing(), echoed.get(5, TimeUnit.SECONDS));

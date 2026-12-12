@@ -22,6 +22,7 @@ import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.SoContextService;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 import net.hasor.neta.channel.transport.quic.frame.QuicAckFrame;
 import net.hasor.neta.channel.transport.quic.frame.codec.QuicControlFrames;
@@ -34,6 +35,7 @@ import net.hasor.neta.channel.transport.quic.tls.QuicTlsAlertException;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsCredentials;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.codec.ssl.SslCertConfig;
+import net.hasor.neta.codec.ssl.SslCertHelper;
 
 /**
  * Shared QUIC handshake class used by both client and server.
@@ -152,7 +154,7 @@ class QuicAsyncChannelHandshake {
         }
 
         long pn = nextAppPacketNumber();
-        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_0RTT, this.remoteCid, this.localCid, null, pn, width, frame, keys[0], keys[1], keys[2], 0);
+        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, QuicPacket.TYPE_0RTT, this.remoteCid, this.localCid, null, pn, width, frame, keys[0], keys[1], keys[2], this.tlsEngine.clientEarlyCipher(), 0);
         int sent = sendPacket(packet);
         if (sent == 0) {
             return false;
@@ -203,14 +205,22 @@ class QuicAsyncChannelHandshake {
         }
 
         TerminalRoute(int version, SocketAddress remote, byte[] flight, long ptoMillis) {
+            this(version, null, remote, flight, ptoMillis);
+        }
+
+        TerminalRoute(int version, SocketAddress local, SocketAddress remote, byte[] flight, long ptoMillis) {
             this.version = version;
-            this.response = flight == null ? null : new QuicClosingResponse(remote, flight, ptoMillis);
+            this.response = flight == null ? null : new QuicClosingResponse(local, remote, flight, ptoMillis);
             this.deadline = this.response == null ? QuicCloseExpiry.deadlineAfter(ptoMillis) : this.response.deadline;
         }
     }
 
     boolean isHandshakeAddress(SocketAddress address) {
         return this.remoteAddress.equals(address);
+    }
+
+    boolean isHandshakePath(SocketAddress local, SocketAddress remote) {
+        return this.isHandshakeAddress(remote) && (this.localSourceAddress == null || this.localSourceAddress.equals(local));
     }
 
     synchronized long receivedHandshakeBytes() {
@@ -340,7 +350,8 @@ class QuicAsyncChannelHandshake {
     byte[] buildProtectedHandshakePacket(int level, long pn, byte[] payload, byte[][] keys, int minimumSize) throws Exception {
         boolean initial = level == LEVEL_INITIAL;
         int width = this.sentPacketTracker.encodedPacketNumberLength(level, pn);
-        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, initial ? QuicPacket.TYPE_INITIAL : QuicPacket.TYPE_HANDSHAKE, this.remoteCid, this.localCid, initial && this.clientMode ? this.initialToken : null, pn, width, payload, keys[0], keys[1], keys[2], minimumSize);
+        byte[] packet = QuicPacket.buildLongHeaderPacket(this.quicVersion, initial ? QuicPacket.TYPE_INITIAL : QuicPacket.TYPE_HANDSHAKE, this.remoteCid, this.localCid, initial && this.clientMode ? this.initialToken : null, pn, width, payload, keys[0], keys[1], keys[2],//
+                initial ? net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256 : negotiatedCipher(), minimumSize);
         this.encryptedHandshakePackets[level]++;
         return packet;
     }
@@ -413,7 +424,7 @@ class QuicAsyncChannelHandshake {
         this.earlyWrite = clientMode ? endpoint.earlyData : null;
         this.earlyFlight = this.earlyWrite == null ? null : new QuicEarlyFlight(this.earlyWrite.payload, this.earlyWrite.mode == QuicEarlyData.Mode.DATAGRAM, this.earlyWrite.streamId(), this.earlyWrite.fin);
         this.sslConfig = endpoint.sslConfig;
-        this.tokenSni = this.sslConfig == null ? null : this.sslConfig.getSniHostName();
+        this.tokenSni = clientMode && this.sslConfig != null && remoteAddress instanceof InetSocketAddress address ? SslCertHelper.resolveClientSni(this.sslConfig, SslCertHelper.resolvePeerHost(this.sslConfig, address.getHostString())) : null;
         this.localParameters = new QuicLocalTransportParameters(soConfig, endpoint.maxUdpPayloadSize);
         this.clientMode = clientMode;
         this.sentPacketTracker = new QuicSentPacketTracker(clientMode);
@@ -724,10 +735,15 @@ class QuicAsyncChannelHandshake {
             this.tlsEngine = null;
             return;
         }
+        logger.info("[QUIC-HS] TLS begin, provider=Neta QUIC TLS, peer=" + this.remoteAddress);
         String peerHost = this.clientMode && this.remoteAddress instanceof InetSocketAddress address ? address.getHostString() : null;
         this.tlsEngine = new QuicTlsEngine(this.sslConfig, this.localParameters, null, this.clientMode, peerHost, this.quicVersion, originalVersion, credentials);
         if (this.clientMode && this.remoteAddress instanceof InetSocketAddress peer) {
             this.tlsEngine.setResumptionPeerPort(peer.getPort());
+            QuicTicketPolicy policy = this.soConfig.getTicketPolicy();
+            if (policy != null) {
+                QuicTlsTicketPolicy.configure(this.tlsEngine, policy, peer);
+            }
         }
         if (!this.clientMode && this.udpChannel.getLocalAddress() instanceof InetSocketAddress local) {
             this.tlsEngine.setResumptionLocalPort(local.getPort());
@@ -1257,6 +1273,25 @@ class QuicAsyncChannelHandshake {
         return true;
     }
 
+    synchronized boolean requestKeyUpdate() throws IOException {
+        if (!isSslEnabled()) {
+            throw new UnsupportedOperationException("QUIC key updates require encryption");
+        }
+        if (this.applicationKeys == null) {
+            return false;
+        }
+
+        try {
+            boolean updated = this.applicationKeys.requestUpdate(this.sentPacketTracker.getApplicationProbeTimeout());
+            if (updated) {
+                logSendKeyUpdate();
+            }
+            return updated;
+        } catch (Exception failure) {
+            throw new IOException("Unable to derive the next QUIC packet protection keys", failure);
+        }
+    }
+
     // Internal helpers.
 
     /**
@@ -1275,7 +1310,12 @@ class QuicAsyncChannelHandshake {
 
             long pn = nextAppPacketNumber();
             int width = this.sentPacketTracker.encodedPacketNumberLength(QuicSentPacketTracker.APPLICATION, pn);
-            return this.applicationKeys.encrypt(destination, pn, width, payload, this.sentPacketTracker.getApplicationProbeTimeout());
+            long generation = this.applicationKeys.getWriteGeneration();
+            byte[] packet = this.applicationKeys.encrypt(destination, pn, width, payload, this.sentPacketTracker.getApplicationProbeTimeout());
+            if (generation != this.applicationKeys.getWriteGeneration()) {
+                logSendKeyUpdate();
+            }
+            return packet;
         } else {
             return buildRaw1RttPacket(payload, destination);
         }
@@ -1354,7 +1394,7 @@ class QuicAsyncChannelHandshake {
         }
 
         ByteBuffer buf = ByteBuffer.wrap(packet);
-        int sent = QuicDatagramWriter.send(socket, buf, target);
+        int sent = QuicDatagramWriter.send(socket, buf, target, localSource);
         if (sent > 0 && packet.length >= 6 && (packet[0] & 0x80) != 0 && (packet[5] & 255) == this.remoteCid.length && packet.length >= 6 + this.remoteCid.length && Arrays.equals(packet, 6, 6 + this.remoteCid.length, this.remoteCid, 0, this.remoteCid.length)) {
             this.lastSentHandshakeCid = this.remoteCid;
             this.lastSentHandshakeAddress = target == null ? this.remoteAddress : target;
@@ -1453,7 +1493,7 @@ class QuicAsyncChannelHandshake {
                 for (byte[] packet : flight) {
                     repeat = concat(repeat, packet);
                 }
-                this.terminalRoute = new TerminalRoute(this.quicVersion.getVersion(), this.remoteAddress, this.packetNumbersExhausted ? null : repeat, ptoMillis);
+                this.terminalRoute = new TerminalRoute(this.quicVersion.getVersion(), this.localSourceAddress, this.remoteAddress, this.packetNumbersExhausted ? null : repeat, ptoMillis);
             }
             stopRecovery();
         }
@@ -1541,7 +1581,8 @@ class QuicAsyncChannelHandshake {
 
     private boolean authenticateLongHeader(byte[] data, int offset, QuicPacket.ParsedPacket parsed, byte[][] recvKeys, long largestPn) throws QuicException {
         this.aeadUsage.check();
-        boolean ok = QuicPacket.decryptLongHeaderPacket(data, offset, parsed, recvKeys[0], recvKeys[1], recvKeys[2], Math.max(largestPn, 0));
+        QuicCipher cipher = parsed.packetType == QuicPacket.TYPE_INITIAL ? QuicCipher.TLS_AES_128_GCM_SHA256 : negotiatedCipher();
+        boolean ok = QuicPacket.decryptLongHeaderPacket(data, offset, parsed, recvKeys[0], recvKeys[1], recvKeys[2], cipher, Math.max(largestPn, 0));
         if (!ok) {
             this.aeadUsage.failed();
             logger.error("decryptLongHeaderPacket: AEAD failed for packet type=" + parsed.packetType + " offset=" + offset + " pn=" + parsed.packetNumber);
@@ -1596,7 +1637,15 @@ class QuicAsyncChannelHandshake {
             return null;
         }
 
+        long previousRead = this.applicationKeys.getReadGeneration();
+        long previousWrite = this.applicationKeys.getWriteGeneration();
         var packet = this.applicationKeys.decrypt(data, offset, length, this.localCid.length, this.packetNumbers.largestReceived(LEVEL_APP), this.sentPacketTracker.getApplicationProbeTimeout());
+        if (previousRead != this.applicationKeys.getReadGeneration()) {
+            logger.info("[QUIC] receive keys updated, peer=" + this.remoteAddress + ", generation=" + this.applicationKeys.getReadGeneration());
+        }
+        if (previousWrite != this.applicationKeys.getWriteGeneration()) {
+            logSendKeyUpdate();
+        }
         if (packet != null && this.tlsEngine != null) {
             this.tlsEngine.discardEarlyReadKeys();
         }
@@ -1681,10 +1730,15 @@ class QuicAsyncChannelHandshake {
         return this.peerParameters.getPeerStatelessResetToken();
     }
 
+    /** The negotiated AEAD; paths before the TLS engine exists always run on the AES-128 baseline. */
+    private net.hasor.neta.channel.transport.quic.crypto.QuicCipher negotiatedCipher() {
+        return this.tlsEngine != null ? this.tlsEngine.negotiatedCipher() : net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256;
+    }
+
     private void installApplicationKeys() throws Exception {
         byte[] client = this.tlsEngine.getClientAppTrafficSecret();
         byte[] server = this.tlsEngine.getServerAppTrafficSecret();
-        this.applicationKeys = new QuicApplicationKeys(this.quicVersion, this.clientMode ? server : client, this.clientMode ? client : server, System::nanoTime, this.aeadUsage);
+        this.applicationKeys = new QuicApplicationKeys(this.quicVersion, this.clientMode ? server : client, this.clientMode ? client : server, System::nanoTime, this.aeadUsage, negotiatedCipher());
         this.tlsEngine.discardApplicationKeys();
     }
 
@@ -1715,9 +1769,13 @@ class QuicAsyncChannelHandshake {
     }
 
     synchronized void applicationPacketAcknowledged(long pn) {
-        if (this.applicationKeys != null) {
-            this.applicationKeys.acknowledged(pn);
+        if (this.applicationKeys != null && this.applicationKeys.acknowledged(pn) && this.applicationKeys.getWriteGeneration() > 0) {
+            logger.info("[QUIC] send key update acknowledged, peer=" + this.remoteAddress + ", generation=" + this.applicationKeys.getWriteGeneration());
         }
+    }
+
+    private void logSendKeyUpdate() {
+        logger.info("[QUIC] send keys updated, peer=" + this.remoteAddress + ", generation=" + this.applicationKeys.getWriteGeneration());
     }
 
     QuicApplicationKeys applicationKeys() {
@@ -1750,8 +1808,8 @@ class QuicAsyncChannelHandshake {
         }
     }
 
-    synchronized byte[] issueNewSessionTicket(byte[] ticketState) throws Exception {
-        return this.tlsEngine == null ? null : this.tlsEngine.issueNewSessionTicket(ticketState);
+    synchronized byte[] issueNewSessionTicket(QuicTicketDecision ticketDecision) throws Exception {
+        return this.tlsEngine == null ? null : this.tlsEngine.issueNewSessionTicket(ticketDecision);
     }
 
     synchronized void acceptNewSessionTicket(byte[] body) throws Exception {

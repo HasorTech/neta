@@ -20,13 +20,11 @@ import net.hasor.neta.channel.transport.udp.UdpNetListen;
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicListen extends UdpNetListen {
-    private final    QuicAsyncServerChannel server;
-    private volatile InetSocketAddress      boundAddress;
+    private final QuicAsyncServerChannel server;
 
     QuicListen(long channelId, InetSocketAddress listenAddr, QuicAsyncServerChannel channel, ProtoInitializer initializer, SoContextService context, SoConfig soConfig) {
         super(channelId, listenAddr, listenAddr.getPort(), channel, initializer, context, soConfig);
         this.server = channel;
-        this.boundAddress = listenAddr;
     }
 
     byte[] addressTokenFrame(SocketAddress target, QuicVersion version) throws GeneralSecurityException {
@@ -39,19 +37,5 @@ class QuicListen extends UdpNetListen {
 
     int cachedTicketCount() {
         return this.server.cachedTicketCount();
-    }
-
-    void boundTo(InetSocketAddress address) {
-        this.boundAddress = address;
-    }
-
-    @Override
-    public SocketAddress getLocalAddr() {
-        return this.boundAddress;
-    }
-
-    @Override
-    public int getListenPort() {
-        return this.boundAddress.getPort();
     }
 }

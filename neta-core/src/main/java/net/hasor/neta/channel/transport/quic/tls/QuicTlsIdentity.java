@@ -6,9 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic.tls;
+import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.util.ArrayList;
@@ -35,6 +37,7 @@ final class QuicTlsIdentity {
     private final SslCertConfig     sslCertConfig;
     private final String            peerHost;
     private final X509KeyManager    serverKeyManager;
+    private final boolean           selectBySni;
     private final X509TrustManager  peerTrustManager;
     private final SslClientAuth     clientAuth;
     private       PrivateKey        privateKey;
@@ -49,6 +52,7 @@ final class QuicTlsIdentity {
         this.sslCertConfig = config;
         this.peerHost = peerHost;
         this.serverKeyManager = credentials == null ? null : credentials.manager;
+        this.selectBySni = credentials != null && credentials.selectBySni;
         this.certChain = credentials == null ? config.getCertChainDirect() : credentials.chain;
         this.privateKey = credentials == null ? config.getPrivateKeyDirect() : credentials.key;
         this.clientAuth = !clientMode && config instanceof SslConfig ssl && ssl.getClientAuth() != null ? ssl.getClientAuth() : SslClientAuth.NONE;
@@ -71,13 +75,9 @@ final class QuicTlsIdentity {
         return this.privateKey;
     }
 
-    int selectRequiredServerCredential(BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException, QuicTlsAlertException {
+    int selectRequiredServerCredential(String serverName, BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException, QuicTlsAlertException {
         if (this.serverKeyManager != null) {
-            int rank = selectServerCredential(offeredSignatures, certificateSignatures, SIG_ECDSA_SECP256R1_SHA256, "EC", 0);
-            if (rank < QuicCertificateSignatures.PREFERRED) {
-                rank = selectServerCredential(offeredSignatures, certificateSignatures, SIG_RSA_PSS_RSAE_SHA256, "RSA", rank);
-            }
-            if (rank == 0) {
+            if (!selectServerCredential(serverName, offeredSignatures, certificateSignatures)) {
                 throw new QuicTlsAlertException(40, "Key manager could not select a server credential for the offered signature schemes");
             }
         } else if (this.certChain != null && QuicCertificateSignatures.rank(this.certChain, certificateSignatures) == 0) {
@@ -177,11 +177,21 @@ final class QuicTlsIdentity {
         }
     }
 
-    boolean serverCredentialStillConfigured(X509Certificate[] previous, BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException {
+    private boolean serverCredentialStillConfigured(X509Certificate[] previous, String serverName, BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException {
         if (this.serverKeyManager == null) {
             return this.privateKey != null && Arrays.equals(previous, this.certChain) && matchesPrivateKey(this.privateKey, previous[0].getPublicKey());
         }
         if (offeredSignatures.isEmpty()) {
+            if (this.selectBySni && serverName != null) {
+                // A PSK-only ClientHello can omit signature_algorithms. Look up the name using the
+                // signing schemes supported by this server before falling back to the default alias.
+                BitSet serverSchemes = new BitSet();
+                serverSchemes.set(SIG_ECDSA_SECP256R1_SHA256);
+                serverSchemes.set(SIG_RSA_PSS_RSAE_SHA256);
+                if (rankServerCredential(serverName, serverSchemes, certificateSignatures) > 0) {
+                    return Arrays.equals(previous, this.certChain) && matchesPrivateKey(this.privateKey, previous[0].getPublicKey());
+                }
+            }
             String keyType = previous[0].getPublicKey() instanceof ECPublicKey ? "EC" : "RSA";
             String alias = this.serverKeyManager.chooseServerAlias(keyType, serverSelectionIssuers(), null);
             if (alias == null || !Arrays.equals(previous, this.serverKeyManager.getCertificateChain(alias))) {
@@ -190,11 +200,7 @@ final class QuicTlsIdentity {
             PrivateKey key = this.serverKeyManager.getPrivateKey(alias);
             return key != null && matchesPrivateKey(key, previous[0].getPublicKey());
         }
-        int rank = selectServerCredential(offeredSignatures, certificateSignatures, SIG_ECDSA_SECP256R1_SHA256, "EC", 0);
-        if (rank < QuicCertificateSignatures.PREFERRED) {
-            rank = selectServerCredential(offeredSignatures, certificateSignatures, SIG_RSA_PSS_RSAE_SHA256, "RSA", rank);
-        }
-        return rank > 0 && this.privateKey != null && Arrays.equals(previous, this.certChain) && matchesPrivateKey(this.privateKey, previous[0].getPublicKey());
+        return selectServerCredential(serverName, offeredSignatures, certificateSignatures) && Arrays.equals(previous, this.certChain) && matchesPrivateKey(this.privateKey, previous[0].getPublicKey());
     }
 
     byte[] buildCertificate() throws Exception {
@@ -202,6 +208,10 @@ final class QuicTlsIdentity {
         byte[] message = QuicTlsCertificate.encodeChain(sentChain);
         this.localCertChain = sentChain;
         return message;
+    }
+
+    boolean matchesServerCertificateName(String serverName) {
+        return this.selectBySni && serverName != null && this.certChain != null && this.certChain.length > 0 && matchesServerName(this.certChain[0], serverName);
     }
 
     X509Certificate[] getLocalCertChain() {
@@ -212,7 +222,23 @@ final class QuicTlsIdentity {
         return this.serverSelectionAuthorities == null ? null : this.serverSelectionAuthorities.clone();
     }
 
-    private int selectServerCredential(BitSet offered, BitSet certificateSignatures, int scheme, String keyType, int best) throws GeneralSecurityException {
+    private boolean selectServerCredential(String serverName, BitSet offered, BitSet certificateSignatures) throws GeneralSecurityException {
+        // Prefer a compatible certificate for the requested name, then use the key manager's default selection.
+        if (this.selectBySni && serverName != null && rankServerCredential(serverName, offered, certificateSignatures) > 0) {
+            return true;
+        }
+        return rankServerCredential(null, offered, certificateSignatures) > 0;
+    }
+
+    private int rankServerCredential(String serverName, BitSet offered, BitSet certificateSignatures) throws GeneralSecurityException {
+        int rank = rankServerAliases(serverName, offered, certificateSignatures, SIG_ECDSA_SECP256R1_SHA256, "EC", 0);
+        if (rank < QuicCertificateSignatures.PREFERRED) {
+            rank = rankServerAliases(serverName, offered, certificateSignatures, SIG_RSA_PSS_RSAE_SHA256, "RSA", rank);
+        }
+        return rank;
+    }
+
+    private int rankServerAliases(String serverName, BitSet offered, BitSet certificateSignatures, int scheme, String keyType, int best) throws GeneralSecurityException {
         if (!offered.get(scheme)) {
             return best;
         }
@@ -220,13 +246,13 @@ final class QuicTlsIdentity {
         if (preferred == null) {
             return best;
         }
-        best = considerServerAlias(preferred, certificateSignatures, scheme, best);
+        best = considerServerAlias(preferred, serverName, certificateSignatures, scheme, best);
         if (best < QuicCertificateSignatures.PREFERRED) {
             String[] aliases = this.serverKeyManager.getServerAliases(keyType, serverSelectionIssuers());
             if (aliases != null) {
                 for (String alias : aliases) {
                     if (!preferred.equals(alias)) {
-                        best = considerServerAlias(alias, certificateSignatures, scheme, best);
+                        best = considerServerAlias(alias, serverName, certificateSignatures, scheme, best);
                         if (best == QuicCertificateSignatures.PREFERRED) {
                             break;
                         }
@@ -237,13 +263,13 @@ final class QuicTlsIdentity {
         return best;
     }
 
-    private int considerServerAlias(String alias, BitSet certificateSignatures, int scheme, int best) throws GeneralSecurityException {
+    private int considerServerAlias(String alias, String serverName, BitSet certificateSignatures, int scheme, int best) throws GeneralSecurityException {
         X509Certificate[] chain = this.serverKeyManager.getCertificateChain(alias);
         if (credentialSignatureScheme(chain, SERVER_AUTH_PURPOSE) != scheme) {
             return best;
         }
         int rank = QuicCertificateSignatures.rank(chain, certificateSignatures);
-        if (rank > best) {
+        if (rank > best && (serverName == null || matchesServerName(chain[0], serverName))) {
             PrivateKey key = this.serverKeyManager.getPrivateKey(alias);
             if (key != null) {
                 this.certChain = chain.clone();
@@ -252,6 +278,14 @@ final class QuicTlsIdentity {
             }
         }
         return best;
+    }
+
+    private boolean matchesServerName(X509Certificate certificate, String serverName) {
+        try {
+            return JsseUtils.matchesCertificateIdentity(certificate, serverName);
+        } catch (IOException | CertificateParsingException invalidName) {
+            return false;
+        }
     }
 
     boolean hasOriginalClientIdentity(X509Certificate[] original, String[] types, X500Principal[] authorities) throws Exception {
@@ -321,8 +355,8 @@ final class QuicTlsIdentity {
         return scheme;
     }
 
-    boolean serverSessionMatches(X509Certificate[] previousServer, BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException {
-        if (previousServer.length == 0 || !serverCredentialStillConfigured(previousServer, offeredSignatures, certificateSignatures)) {
+    boolean serverSessionMatches(X509Certificate[] previousServer, String serverName, BitSet offeredSignatures, BitSet certificateSignatures) throws GeneralSecurityException {
+        if (previousServer.length == 0 || !serverCredentialStillConfigured(previousServer, serverName, offeredSignatures, certificateSignatures)) {
             return false;
         }
         try {

@@ -67,7 +67,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
 
         // wait for server to see the connection, then open a uni stream and push data
         waitFor(() -> serverConnRef.get() != null, 5000);
-        QuicStreamChannel serverStream = serverConnRef.get().newUniStream().get();
+        QuicStreamChannel serverStream = serverConnRef.get().newUniStreamAsync().get();
         serverStream.sendData("hello\n");
 
         //
@@ -118,8 +118,8 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
 
         // wait for server to see the connection, then open two independent uni streams
         waitFor(() -> serverConnRef.get() != null, 5000);
-        QuicStreamChannel serverStream1 = serverConnRef.get().newUniStream().get();
-        QuicStreamChannel serverStream2 = serverConnRef.get().newUniStream().get();
+        QuicStreamChannel serverStream1 = serverConnRef.get().newUniStreamAsync().get();
+        QuicStreamChannel serverStream2 = serverConnRef.get().newUniStreamAsync().get();
         serverStream1.sendData("msg from stream 1\n");
         serverStream2.sendData("msg from stream 2\n");
 
@@ -172,7 +172,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
 
         // server opens one uni stream and sends three messages in sequence
         waitFor(() -> serverConnRef.get() != null, 5000);
-        QuicStreamChannel serverStream = serverConnRef.get().newUniStream().get();
+        QuicStreamChannel serverStream = serverConnRef.get().newUniStreamAsync().get();
         serverStream.sendData("msg-1\n");
         serverStream.sendData("msg-2\n");
         serverStream.sendData("msg-3\n");
@@ -223,7 +223,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
             }
         }, quicCfg).get();
 
-        QuicStreamChannel clientStream = client.newUniStream().get();
+        QuicStreamChannel clientStream = client.newUniStreamAsync().get();
         clientStream.sendData("msg-1\n");
         clientStream.sendData("msg-2\n");
         clientStream.sendData("msg-3\n");

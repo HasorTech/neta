@@ -67,6 +67,7 @@ class QuicChannelAsync implements AsyncChannel {
     private final        DatagramChannel                 ownerUdp;
     private final        QuicListen                      forListen;
     private final        ProtoInitializer                initializer;
+    private volatile     ProtoInitializer                streamInitializer;
     private final        SoContextService                context;
     private final        QuicAsyncChannelHandshake       handshake;
     //
@@ -1114,14 +1115,22 @@ class QuicChannelAsync implements AsyncChannel {
         return this.datagrams.getChannel();
     }
 
+    void setStreamInitializer(ProtoInitializer initializer) {
+        this.streamInitializer = initializer;
+    }
+
     /**
      * Creates a new QUIC stream channel with the given stream ID.
      */
     public Future<QuicStreamChannel> newStreamChannel(long streamId) {
-        return newStreamChannel(streamId, 0);
+        return newStreamChannel(streamId, null);
     }
 
-    private Future<QuicStreamChannel> newStreamChannel(long streamId, int frameType) {
+    Future<QuicStreamChannel> newStreamChannel(long streamId, ProtoInitializer initializer) {
+        return newStreamChannel(streamId, 0, initializer);
+    }
+
+    private Future<QuicStreamChannel> newStreamChannel(long streamId, int frameType, ProtoInitializer initializer) {
         if (this.isMessageMuxMode()) {
             return Futures.buildFailed(new IllegalStateException("Stream channels are disabled in QUIC message mux mode."));
         }
@@ -1150,7 +1159,7 @@ class QuicChannelAsync implements AsyncChannel {
             }
             return Futures.buildFailed(failure);
         }
-        initializeStreamChannel(state, creation);
+        initializeStreamChannel(state, creation, initializer);
         return creation.future;
     }
 
@@ -1184,7 +1193,7 @@ class QuicChannelAsync implements AsyncChannel {
         }
 
         if (initialize) {
-            initializeStreamChannel(state, creation);
+            initializeStreamChannel(state, creation, null);
         }
         QuicStreamChannel result = creation.future.getResult();
         if (result == null && creation.future.isDone() && !this.closed.get()) {
@@ -1193,13 +1202,17 @@ class QuicChannelAsync implements AsyncChannel {
         return result;
     }
 
-    private void initializeStreamChannel(QuicStreamState state, StreamCreation creation) {
+    private void initializeStreamChannel(QuicStreamState state, StreamCreation creation, ProtoInitializer initializer) {
         QuicStreamChannel stream = null;
         QuicStreamResetException pendingReset;
         try {
             long channelId = this.context.nextID();
             QuicStreamChannelAsync async = new QuicStreamChannelAsync(channelId, state.streamId, this.quicChannel, this.context);
-            stream = new QuicStreamChannel(this.quicChannel, async, this.initializer, state.getMaxDataSize());
+            ProtoInitializer defaultInitializer = this.streamInitializer;
+            if (initializer == null) {
+                initializer = defaultInitializer != null ? defaultInitializer : this.initializer;
+            }
+            stream = new QuicStreamChannel(this.quicChannel, async, initializer, state.getMaxDataSize());
             if (stream.isClose()) {
                 throw new SoCloseException("Stream channel closed during initialization");
             }
@@ -2215,6 +2228,13 @@ class QuicChannelAsync implements AsyncChannel {
         return future;
     }
 
+    synchronized boolean requestKeyUpdate() throws IOException {
+        if (this.closed.get()) {
+            throw new IllegalStateException("The QUIC connection is closing");
+        }
+        return this.handshake.requestKeyUpdate();
+    }
+
     void recordPingSent(PendingPing ping) {
         this.pings.recordSent(this.handshake.getLastSndAppPacketNumber(), ping);
     }
@@ -2575,7 +2595,7 @@ class QuicChannelAsync implements AsyncChannel {
             if (!locallyInitiated || this.handshake.isSslEnabled() && localStreamWasOpened(streamId)) {
                 try {
                     if (!this.handshake.isSslEnabled() && this.isStreamChannelMode()) {
-                        Future<QuicStreamChannel> f = newStreamChannel(streamId, frameType);
+                        Future<QuicStreamChannel> f = newStreamChannel(streamId, frameType, null);
                         stream = f.getResult();
                         if (stream == null) {
                             logger.error("Failed to auto-create stream " + streamId + ": " + (f.getCause() != null ? f.getCause().getMessage() : "unknown"));
@@ -2766,18 +2786,15 @@ class QuicChannelAsync implements AsyncChannel {
      * including stream and datagram channels, so the application can observe it.
      */
     void notifyAllChannelsException(SoException ex) {
-        // Notify connection-level channel
         if (this.quicChannel != null) {
-            this.context.notifyRcvChannelException(this.quicChannel.getChannelId(), false, ex);
+            this.context.notifyRcvChannelException(this.quicChannel, ex);
         }
-        // Notify all stream channels
         for (QuicStreamChannel stream : this.streamMap.values()) {
-            this.context.notifyRcvChannelException(stream.getChannelId(), false, ex);
+            this.context.notifyRcvChannelException(stream, ex);
         }
-        // Notify datagram channel
-        QuicDatagramChannel dg = this.datagrams.getChannel();
-        if (dg != null) {
-            this.context.notifyRcvChannelException(dg.getChannelId(), false, ex);
+        QuicDatagramChannel datagram = this.datagrams.getChannel();
+        if (datagram != null) {
+            this.context.notifyRcvChannelException(datagram, ex);
         }
     }
 

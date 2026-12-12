@@ -134,7 +134,7 @@ class QuicKwikResumedPreferredInteropTest {
             Thread.sleep(5);
         }
         assertEquals(expected, channel.getRemoteAddr());
-        channel.newBidiStream().get(3, TimeUnit.SECONDS).sendData(TEXT + "\n").get(3, TimeUnit.SECONDS);
+        channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS).sendData(TEXT + "\n").get(3, TimeUnit.SECONDS);
         assertEquals(TEXT, reply.get(3, TimeUnit.SECONDS));
         channel.ping(2000).get(3, TimeUnit.SECONDS);
         return channel;

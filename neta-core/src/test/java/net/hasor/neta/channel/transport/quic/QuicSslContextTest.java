@@ -51,7 +51,7 @@ public class QuicSslContextTest {
             SslContext ssl = client.getSslContext();
             assertNotNull(ssl);
             assertSame(ssl, client.findProtoContext(SslContext.class));
-            assertSame(ssl, client.newBidiStream().get(5, TimeUnit.SECONDS).findProtoContext(SslContext.class));
+            assertSame(ssl, client.newBidiStreamAsync().get(5, TimeUnit.SECONDS).findProtoContext(SslContext.class));
             assertSame(ssl, client.openDatagramChannel().get(5, TimeUnit.SECONDS).findProtoContext(SslContext.class));
         } finally {
             manager.shutdown();

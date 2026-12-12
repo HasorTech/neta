@@ -81,13 +81,12 @@ class QuicKwikPreviousPathInteropTest {
                 trace.capture = true;
                 peer.addLocalAddress(null);
                 int current = sockets.second.getLocalPort();
-                peer.changeAddress(current);
-                peer.addLocalAddress(previous);
                 boolean drops = mode == Mode.DROP || mode == Mode.FIRST;
                 trace.dropOld = drops;
                 trace.dropFirst = mode == Mode.FIRST;
                 trace.crossOld = mode == Mode.CROSS || mode == Mode.FIRST;
                 trace.observe = true;
+                sockets.rebind(peer, current, previous);
                 echo(peer, "after-rebinding");
                 assertEquals(current, ((InetSocketAddress) channel.getRemoteAddr()).getPort());
 
@@ -100,7 +99,7 @@ class QuicKwikPreviousPathInteropTest {
                 assertEquals(drops, first.dropped);
                 if (mode == Mode.FIRST) {
                     Observation retry = trace.previousResponses.poll(4, TimeUnit.SECONDS);
-                    assertNotNull(retry);
+                    assertNotNull(retry, trace.history::toString);
                     assertFalse(retry.dropped);
                     assertNotEquals(first.token, retry.token);
                     assertTrue(trace.challenges.contains(retry.token));
@@ -124,8 +123,7 @@ class QuicKwikPreviousPathInteropTest {
                 if (mode == Mode.DROP) {
                     trace.dropOld = false;
                     trace.previousResponses.clear();
-                    peer.changeAddress(previous);
-                    peer.addLocalAddress(current);
+                    sockets.rebind(peer, previous, current);
                     echo(peer, "return-to-previous-port" + ".".repeat(1200));
                     assertEquals(previous, ((InetSocketAddress) channel.getRemoteAddr()).getPort());
                     channel.ping(3000).get(4, TimeUnit.SECONDS);
@@ -357,10 +355,10 @@ class QuicKwikPreviousPathInteropTest {
     private record Observation(boolean previous, int sourcePort, boolean dropped, String token) {
 
         @Override
-            public String toString() {
-                return "Observation[previous=" + this.previous + ", sourcePort=" + this.sourcePort + ", dropped=" + this.dropped + ", token=" + this.token + "]";
-            }
+        public String toString() {
+            return "Observation[previous=" + this.previous + ", sourcePort=" + this.sourcePort + ", dropped=" + this.dropped + ", token=" + this.token + "]";
         }
+    }
 
     private static final class PathTrace extends NullLogger {
         final    Set<String>                            challenges        = ConcurrentHashMap.newKeySet();
@@ -501,6 +499,13 @@ class QuicKwikPreviousPathInteropTest {
             return socket;
         }
 
+        synchronized void rebind(QuicClientConnectionImpl peer, int activePort, int previousPort) throws SocketException {
+            // Kwik can send from the new port as soon as it becomes active. Keep sends paused
+            // until the previous port can receive the first PATH_CHALLENGE.
+            peer.changeAddress(activePort);
+            peer.addLocalAddress(previousPort);
+        }
+
         @Override
         public void close() {
             opened.forEach(DatagramSocket::close);
@@ -523,13 +528,20 @@ class QuicKwikPreviousPathInteropTest {
                     super.send(packet);
                     return;
                 }
-                boolean previous = getLocalPort() == firstPort;
-                boolean usePolicy = trace.observe;
-                var source = usePolicy && previous && trace.crossOld ? second : this;
-                boolean dropped = usePolicy && previous && trace.dropOld;
-                if (!dropped)
-                    source.sendDirect(packet);
-                trace.outgoing.set(new Observation(previous, source.getLocalPort(), dropped, null));
+                synchronized (RebindingSockets.this) {
+                    // A send assembled on the old socket may reach this method after it closes.
+                    if (isClosed()) {
+                        return;
+                    }
+                    boolean previous = getLocalPort() == firstPort;
+                    boolean usePolicy = trace.observe;
+                    var source = usePolicy && previous && trace.crossOld ? second : this;
+                    boolean dropped = usePolicy && previous && trace.dropOld;
+                    if (!dropped) {
+                        source.sendDirect(packet);
+                    }
+                    trace.outgoing.set(new Observation(previous, source.getLocalPort(), dropped, null));
+                }
             }
 
             private void sendDirect(DatagramPacket packet) throws IOException {

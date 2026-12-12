@@ -85,7 +85,7 @@ class QuicDeliverySchedulingTest {
             QuicChannelAsync transport = new QuicChannelAsync(handshake.buildInitConfigData(local.getLocalAddress(), peer.getLocalAddress()), local, config, context, initializer, null, handshake);
             try {
                 QuicChannel channel = new QuicChannel(transport);
-                assertNotNull(channel.newBidiStream().get(3, TimeUnit.SECONDS));
+                assertNotNull(channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS));
 
                 assertBarrier(context);
                 byte[] firstFrame = QuicDataFrames.encodeStream(0, 0, new byte[] { 1 }, 0, 1, false);

@@ -437,6 +437,7 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
             this.connAsync.reserveEarlyStream();
             this.userChannel = new QuicChannel(this.connAsync);
             this.connAsync.getContext().initChannel(this.userChannel, true);
+            this.userChannel.publishHandshakeComplete();
             this.connAsync.startRecovery();
             this.connAsync.publishEarlyWrite();
             if (this.endpoint.sslConfig != null) {

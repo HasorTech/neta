@@ -14,35 +14,41 @@ import net.hasor.neta.channel.transport.quic.frame.codec.QuicAckFrames;
 
 /** Connection-owned application protection state; guarded by the handshake monitor. */
 final class QuicApplicationKeys {
-    static final  long          CONFIDENTIALITY_LIMIT = 1L << 23;
-    static final  long          INTEGRITY_LIMIT       = 1L << 52;
-    private final QuicVersion   version;
-    private final LongSupplier  clock;
-    private final QuicAeadUsage usage;
-    private final byte[]        readHp;
-    private final byte[]        writeHp;
-    private final Material      dummy;
-    private       Material      read;
-    private       Material      next;
-    private       Material      previous;
-    private       Material      write;
-    private       long          readGeneration;
-    private       long          writeGeneration;
-    private       long          firstRead             = Long.MAX_VALUE;
-    private       long          largestRead           = -1;
-    private       long          previousLargest       = -1;
-    private       long          firstWrite            = Long.MAX_VALUE;
-    private       long          oldKeysSince;
-    private       long          oldKeysLifetime;
-    private       long          writeAcknowledgedAt;
-    private       long          encrypted;
-    private       boolean       writeAcknowledged;
-    private       boolean       readAcknowledged;
-    private       boolean       confirmed;
-    private       boolean       destroyed;
+    static final  long                                                    CONFIDENTIALITY_LIMIT = 1L << 23;
+    static final  long                                                    INTEGRITY_LIMIT       = 1L << 52;
+    private final QuicVersion                                             version;
+    private final LongSupplier                                            clock;
+    private final QuicAeadUsage                                           usage;
+    private final byte[]                                                  readHp;
+    private final byte[]                                                  writeHp;
+    private final Material                                                dummy;
+    private       net.hasor.neta.channel.transport.quic.crypto.QuicCipher cipher                = net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256;
+    private       Material                                                read;
+    private       Material                                                next;
+    private       Material                                                previous;
+    private       Material                                                write;
+    private       long                                                    readGeneration;
+    private       long                                                    writeGeneration;
+    private       long                                                    firstRead             = Long.MAX_VALUE;
+    private       long                                                    largestRead           = -1;
+    private       long                                                    previousLargest       = -1;
+    private       long                                                    firstWrite            = Long.MAX_VALUE;
+    private       long                                                    oldKeysSince;
+    private       long                                                    oldKeysLifetime;
+    private       long                                                    writeAcknowledgedAt;
+    private       long                                                    encrypted;
+    private       boolean                                                 writeAcknowledged;
+    private       boolean                                                 readAcknowledged;
+    private       boolean                                                 confirmed;
+    private       boolean                                                 destroyed;
 
     QuicApplicationKeys(QuicVersion version, byte[] readSecret, byte[] writeSecret, LongSupplier clock, QuicAeadUsage usage) throws Exception {
+        this(version, readSecret, writeSecret, clock, usage, net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256);
+    }
+
+    QuicApplicationKeys(QuicVersion version, byte[] readSecret, byte[] writeSecret, LongSupplier clock, QuicAeadUsage usage, net.hasor.neta.channel.transport.quic.crypto.QuicCipher cipher) throws Exception {
         this.version = version;
+        this.cipher = cipher;
         this.clock = clock;
         this.usage = usage;
         Material newRead = null;
@@ -57,8 +63,8 @@ final class QuicApplicationKeys {
             newRead = material(readSecret);
             newNext = advance(newRead);
             newWrite = material(writeSecret);
-            newReadHp = QuicCrypto.tlsExpandLabel(readSecret, version.getKeyLabelPrefix() + " hp", new byte[0], 16);
-            newWriteHp = QuicCrypto.tlsExpandLabel(writeSecret, version.getKeyLabelPrefix() + " hp", new byte[0], 16);
+            newReadHp = QuicCrypto.tlsExpandLabel(readSecret, version.getKeyLabelPrefix() + " hp", new byte[0], this.cipher.hpLength);
+            newWriteHp = QuicCrypto.tlsExpandLabel(writeSecret, version.getKeyLabelPrefix() + " hp", new byte[0], this.cipher.hpLength);
 
             random = new byte[32];
             new SecureRandom().nextBytes(random);
@@ -98,8 +104,8 @@ final class QuicApplicationKeys {
         boolean installed = false;
         try {
             ownedSecret = secret.clone();
-            key = QuicCrypto.tlsExpandLabel(secret, label + " key", new byte[0], 16);
-            iv = QuicCrypto.tlsExpandLabel(secret, label + " iv", new byte[0], 12);
+            key = QuicCrypto.tlsExpandLabel(secret, label + " key", new byte[0], this.cipher.keyLength);
+            iv = QuicCrypto.tlsExpandLabel(secret, label + " iv", new byte[0], this.cipher.ivLength);
             Material result = new Material(ownedSecret, key, iv);
             installed = true;
             return result;
@@ -206,7 +212,7 @@ final class QuicApplicationKeys {
             throw new QuicException(QuicErrorCode.AEAD_LIMIT_REACHED, "Application encryption limit exhausted");
         }
 
-        byte[] result = QuicPacket.buildShortHeaderPacket(cid, pn, pnLength, payload, this.write.key, this.write.iv, this.writeHp, (int) (this.writeGeneration & 1));
+        byte[] result = QuicPacket.buildShortHeaderPacket(cid, pn, pnLength, payload, this.write.key, this.write.iv, this.writeHp, this.cipher, (int) (this.writeGeneration & 1));
         this.encrypted++;
         return result;
     }
@@ -224,17 +230,19 @@ final class QuicApplicationKeys {
         }
     }
 
-    void acknowledged(long largestNewlyAcknowledged) {
+    boolean acknowledged(long largestNewlyAcknowledged) {
         if (!this.writeAcknowledged && largestNewlyAcknowledged >= this.firstWrite) {
             this.writeAcknowledged = true;
             this.writeAcknowledgedAt = this.clock.getAsLong();
+            return true;
         }
+        return false;
     }
 
     QuicPacket.ParsedPacket decrypt(byte[] wire, int offset, int length, int cidLength, long largestPn, long ptoMillis) throws Exception {
         checkActive();
         expire();
-        QuicPacket.ParsedPacket packet = QuicPacket.unprotectShortHeader(wire, offset, length, cidLength, this.readHp, largestPn);
+        QuicPacket.ParsedPacket packet = QuicPacket.unprotectShortHeader(wire, offset, length, cidLength, this.readHp, this.cipher, largestPn);
         if (packet == null) {
             return null;
         }
@@ -247,8 +255,8 @@ final class QuicApplicationKeys {
 
         // Both phase choices perform the same number of AEAD attempts; unauthenticated
         // phase bits never trigger HKDF or reveal whether an old key is retained.
-        byte[] plaintext = QuicPacket.decryptShortPayload(packet, primary.key, primary.iv);
-        byte[] older = QuicPacket.decryptShortPayload(packet, secondary.key, secondary.iv);
+        byte[] plaintext = QuicPacket.decryptShortPayload(packet, primary.key, primary.iv, this.cipher);
+        byte[] older = QuicPacket.decryptShortPayload(packet, secondary.key, secondary.iv, this.cipher);
         if (plaintext == null && (current || this.previous == null || older == null)) {
             this.usage.failed();
             return null;
@@ -332,13 +340,13 @@ final class QuicApplicationKeys {
     private record Material(byte[] secret, byte[] key, byte[] iv) {
 
         private boolean isErased() {
-                return isZero(this.secret) && isZero(this.key) && isZero(this.iv);
-            }
-
-            private void destroy() {
-                Arrays.fill(this.secret, (byte) 0);
-                Arrays.fill(this.key, (byte) 0);
-                Arrays.fill(this.iv, (byte) 0);
-            }
+            return isZero(this.secret) && isZero(this.key) && isZero(this.iv);
         }
+
+        private void destroy() {
+            Arrays.fill(this.secret, (byte) 0);
+            Arrays.fill(this.key, (byte) 0);
+            Arrays.fill(this.iv, (byte) 0);
+        }
+    }
 }

@@ -100,8 +100,8 @@ class QuicKwikStreamCountInteropTest {
                 assertEquals(0, channel.getUniMaxStreams());
                 assertThrows(IllegalStateException.class, channel::allocateBidiStreamId);
                 assertThrows(IllegalStateException.class, channel::allocateUniStreamId);
-                assertThrows(IllegalStateException.class, channel::newBidiStream);
-                assertThrows(IllegalStateException.class, channel::newUniStream);
+                assertThrows(IllegalStateException.class, channel::newBidiStreamAsync);
+                assertThrows(IllegalStateException.class, channel::newUniStreamAsync);
                 channel.ping(2000).get(3, TimeUnit.SECONDS);
                 channel.upgradeBidiStreams(1).get(3, TimeUnit.SECONDS);
                 channel.upgradeUniStreams(1).get(3, TimeUnit.SECONDS);
@@ -117,8 +117,8 @@ class QuicKwikStreamCountInteropTest {
                 assertTrue(received.computeIfAbsent("peer-uni", k -> new CompletableFuture<>()).get(3, TimeUnit.SECONDS).isUni());
                 assertEquals(1, channel.getBidiMaxStreams());
                 assertEquals(1, channel.getUniMaxStreams());
-                var bidi = channel.newBidiStream().get(3, TimeUnit.SECONDS);
-                var uni = channel.newUniStream().get(3, TimeUnit.SECONDS);
+                var bidi = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
+                var uni = channel.newUniStreamAsync().get(3, TimeUnit.SECONDS);
                 assertEquals(netaServer ? 1 : 0, bidi.getStreamId());
                 assertEquals(netaServer ? 3 : 2, uni.getStreamId());
                 var firstWrite = bidi.sendRawData("neta-bidi".getBytes(US_ASCII));
@@ -147,7 +147,7 @@ class QuicKwikStreamCountInteropTest {
                 verifyData(incoming.computeIfAbsent((int) uni.getStreamId(), k -> new CompletableFuture<>()).get(3, TimeUnit.SECONDS), "neta-uni");
                 trace.sendAndAwaitAck(peer, new MaxStreamsFrame(3, true));
                 long lower = channel.allocateBidiStreamId();
-                var higher = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var higher = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 assertEquals(lower + 4, higher.getStreamId());
                 var write = higher.sendRawData("higher-id".getBytes(US_ASCII));
                 if (!loss) {

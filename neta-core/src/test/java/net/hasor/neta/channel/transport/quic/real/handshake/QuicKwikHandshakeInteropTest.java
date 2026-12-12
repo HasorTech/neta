@@ -2166,7 +2166,7 @@ class QuicKwikHandshakeInteropTest {
             server.start();
             var config = config(version, false);
             if (wrongIdentity) {
-                config.getSslConfig().setSniHostName("wrong.example");
+                config.getSslConfig().setPeerHost("wrong.example");
             } else {
                 config.getSslConfig().setTrustManagers(null);
             }

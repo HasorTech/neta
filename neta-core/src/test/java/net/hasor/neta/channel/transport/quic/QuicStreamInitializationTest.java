@@ -4,6 +4,7 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Arrays;
@@ -30,6 +31,44 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuicStreamInitializationTest {
+    @Test
+    void opensBothStreamDirectionsSynchronously() throws Throwable {
+        try (Fixture fixture = new Fixture(context -> {
+        })) {
+            assertEquals(0, fixture.channel.newBidiStreamSync().getStreamId());
+            assertEquals(2, fixture.channel.newUniStreamSync().getStreamId());
+        }
+    }
+
+    @Test
+    void synchronousOpenTimesOutWhileInitializingAndClosesLateStream() throws Throwable {
+        var started = new CompletableFuture<QuicStreamChannel>();
+        var release = new CountDownLatch(1);
+        try (Fixture fixture = new Fixture(context -> {
+            if (context.getChannel() instanceof QuicStreamChannel stream && stream.getStreamId() == 0) {
+                started.complete(stream);
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            }
+        })) {
+            fixture.transport.getSoConfig().setStreamConnectionTimeoutMs(1000);
+            var opening = CompletableFuture.runAsync(() -> assertThrows(SocketTimeoutException.class, fixture.channel::newBidiStreamSync));
+            var closed = new CompletableFuture<Void>();
+            try {
+                started.get(3, TimeUnit.SECONDS).onClose(stream -> closed.complete(null));
+                opening.get(3, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            closed.get(3, TimeUnit.SECONDS);
+            assertEquals(4, fixture.channel.newBidiStreamSync().getStreamId());
+        }
+    }
+
     @Test
     void anotherStreamCanOpenWhileInitializerIsWaiting() throws Throwable {
         CountDownLatch entered = new CountDownLatch(1);
@@ -175,7 +214,7 @@ class QuicStreamInitializationTest {
             }
         };
         try (Fixture f = new Fixture(initializer, true)) {
-            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStream());
+            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStreamAsync());
             try {
                 assertTrue(entered.await(3, TimeUnit.SECONDS));
                 byte[] payload = action.equals("overflow") ? new byte[65] : action.equals("boundary") ? new byte[64] : new byte[] { 7, 8, 9 };
@@ -242,7 +281,7 @@ class QuicStreamInitializationTest {
             }
         };
         try (Fixture f = new Fixture(initializer, true)) {
-            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStream());
+            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStreamAsync());
             try {
                 assertTrue(entered.await(3, TimeUnit.SECONDS));
                 byte[] tail = QuicDataFrames.encodeStream(0, 2, new byte[] { 3, 4, 5 }, 0, 3, true);
@@ -282,7 +321,7 @@ class QuicStreamInitializationTest {
             }
         };
         try (Fixture f = new Fixture(initializer, true)) {
-            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStream());
+            CompletableFuture<Future<QuicStreamChannel>> opening = CompletableFuture.supplyAsync(() -> f.channel.newBidiStreamAsync());
             try {
                 assertTrue(entered.await(3, TimeUnit.SECONDS));
                 byte[] data = QuicDataFrames.encodeStream(0, 0, new byte[] { 1 }, 0, 1, false);

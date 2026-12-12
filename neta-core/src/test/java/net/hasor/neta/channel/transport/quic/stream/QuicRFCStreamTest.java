@@ -112,19 +112,19 @@ public class QuicRFCStreamTest extends AbstractSoTest {
 
         // ── client 创建流 ─────────────────────────────────────────────
         // 首条 client-bidi → ID 应为 0
-        QuicStreamChannel clientBidi1 = client.newBidiStream().get();
+        QuicStreamChannel clientBidi1 = client.newBidiStreamAsync().get();
         long clientBidi1Id = clientBidi1.getStreamId();
         assert clientBidi1Id == 0 : "First client-bidi stream ID should be 0, got: " + clientBidi1Id;
         assert (clientBidi1Id & 0x01) == 0 : "bit0 should be 0 (client-initiated)";
         assert (clientBidi1Id & 0x02) == 0 : "bit1 should be 0 (bidirectional)";
 
         // 第二条 client-bidi → ID 应为 4
-        QuicStreamChannel clientBidi2 = client.newBidiStream().get();
+        QuicStreamChannel clientBidi2 = client.newBidiStreamAsync().get();
         long clientBidi2Id = clientBidi2.getStreamId();
         assert clientBidi2Id == 4 : "Second client-bidi stream ID should be 4, got: " + clientBidi2Id;
 
         // 首条 client-uni → ID 应为 2
-        QuicStreamChannel clientUni1 = client.newUniStream().get();
+        QuicStreamChannel clientUni1 = client.newUniStreamAsync().get();
         long clientUni1Id = clientUni1.getStreamId();
         assert clientUni1Id == 2 : "First client-uni stream ID should be 2, got: " + clientUni1Id;
         assert (clientUni1Id & 0x01) == 0 : "bit0 should be 0 (client-initiated)";
@@ -135,14 +135,14 @@ public class QuicRFCStreamTest extends AbstractSoTest {
         QuicChannel serverConn = serverConnRef.get();
 
         // 首条 server-bidi → ID 应为 1
-        QuicStreamChannel serverBidi1 = serverConn.newBidiStream().get();
+        QuicStreamChannel serverBidi1 = serverConn.newBidiStreamAsync().get();
         long serverBidi1Id = serverBidi1.getStreamId();
         assert serverBidi1Id == 1 : "First server-bidi stream ID should be 1, got: " + serverBidi1Id;
         assert (serverBidi1Id & 0x01) != 0 : "bit0 should be 1 (server-initiated)";
         assert (serverBidi1Id & 0x02) == 0 : "bit1 should be 0 (bidirectional)";
 
         // 首条 server-uni → ID 应为 3
-        QuicStreamChannel serverUni1 = serverConn.newUniStream().get();
+        QuicStreamChannel serverUni1 = serverConn.newUniStreamAsync().get();
         long serverUni1Id = serverUni1.getStreamId();
         assert serverUni1Id == 3 : "First server-uni stream ID should be 3, got: " + serverUni1Id;
         assert (serverUni1Id & 0x01) != 0 : "bit0 should be 1 (server-initiated)";
@@ -150,19 +150,19 @@ public class QuicRFCStreamTest extends AbstractSoTest {
 
         // ── 额外：验证 ID 步长和连续性 ───────────────────────────────
         // 第三条 client-bidi → 8
-        QuicStreamChannel clientBidi3 = client.newBidiStream().get();
+        QuicStreamChannel clientBidi3 = client.newBidiStreamAsync().get();
         assert clientBidi3.getStreamId() == 8 : "Third client-bidi stream ID should be 8, got: " + clientBidi3.getStreamId();
 
         // 第二条 client-uni → 6
-        QuicStreamChannel clientUni2 = client.newUniStream().get();
+        QuicStreamChannel clientUni2 = client.newUniStreamAsync().get();
         assert clientUni2.getStreamId() == 6 : "Second client-uni stream ID should be 6, got: " + clientUni2.getStreamId();
 
         // 第二条 server-bidi → 5
-        QuicStreamChannel serverBidi2 = serverConn.newBidiStream().get();
+        QuicStreamChannel serverBidi2 = serverConn.newBidiStreamAsync().get();
         assert serverBidi2.getStreamId() == 5 : "Second server-bidi stream ID should be 5, got: " + serverBidi2.getStreamId();
 
         // 第二条 server-uni → 7
-        QuicStreamChannel serverUni2 = serverConn.newUniStream().get();
+        QuicStreamChannel serverUni2 = serverConn.newUniStreamAsync().get();
         assert serverUni2.getStreamId() == 7 : "Second server-uni stream ID should be 7, got: " + serverUni2.getStreamId();
 
         neta.shutdown();
@@ -340,7 +340,7 @@ public class QuicRFCStreamTest extends AbstractSoTest {
         QuicChannel client = (QuicChannel) rawConn;
 
         // 进一步验证：连接已建立后能成功创建流并发送数据
-        QuicStreamChannel stream = client.newBidiStream().get();
+        QuicStreamChannel stream = client.newBidiStreamAsync().get();
         stream.sendData("established-check\n");
 
         waitFor(() -> !serverRcvData.isEmpty(), 5000);
@@ -786,7 +786,7 @@ public class QuicRFCStreamTest extends AbstractSoTest {
 
         // 验证 TLS 握手后能正常收发数据
         QuicChannel client = (QuicChannel) rawConn;
-        QuicStreamChannel stream = client.newBidiStream().get();
+        QuicStreamChannel stream = client.newBidiStreamAsync().get();
         stream.sendData("tls-established\n");
 
         waitFor(() -> !serverRcvData.isEmpty(), 5000);

@@ -166,7 +166,7 @@ final class QuicStreamInput {
                     }
                 }
                 if (notified) {
-                    if (connection.getHandshake().isSslEnabled()) {
+                    if (stream != null || connection.getHandshake().isSslEnabled()) {
                         finishStreamInput(state, stream);
                     }
                     if (this.streamReassemblers.remove(streamId, reassembler)) {

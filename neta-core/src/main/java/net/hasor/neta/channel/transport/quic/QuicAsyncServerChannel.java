@@ -7,7 +7,6 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
@@ -235,16 +234,11 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 throw new IOException("QUIC server bind requires an explicit ticketPolicy");
             }
 
-            QuicTlsEngine.checkSslContext(this.endpoint.sslConfig);
-            if (this.endpoint.sslConfig != null && this.listenAddr.getAddress().isAnyLocalAddress()) {
-                throw new IOException("Encrypted QUIC requires an explicit local IP address; wildcard listeners cannot identify the received network path");
-            }
+            QuicTlsEngine.checkSslConfig(this.endpoint.sslConfig);
 
             QuicTlsCredentials loaded = QuicTlsCredentials.load(this.endpoint.sslConfig);
             this.context.initChannel(listen, false);
-            this.transport.bind(this.listenAddr);
-            SocketAddress localAddr = this.transport.getLocalAddress();
-            listen.boundTo((InetSocketAddress) localAddr);
+            SocketAddress localAddr = this.bindTransport(this.endpoint.sslConfig != null);
 
             synchronized (this.routes) {
                 if (!this.transport.isOpen()) {
@@ -254,7 +248,9 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 published = true;
             }
 
-            startReceiveLoop(listen, localAddr);
+            String security = this.endpoint.sslConfig == null ? "security=plaintext" : "security=TLSv1.3, provider=Neta QUIC TLS, configured ALPN=" + Arrays.toString(this.endpoint.sslConfig.getAppProtocol());
+            logger.info("[QUIC] listener ready, local=" + localAddr + ", transport=UDP, QUIC versions=[v1, v2], " + security);
+            startReceiveLoop(listen);
             return listen;
         } catch (Throwable e) {
             if (published) {
@@ -267,9 +263,9 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         }
     }
 
-    private void startReceiveLoop(QuicListen listen, SocketAddress localAddr) {
-        this.transport.startReceiveLoop(//
-                (remoteAddr, data) -> this.onQuicDatagram(listen, localAddr, remoteAddr, data), //
+    private void startReceiveLoop(QuicListen listen) {
+        this.transport.startAddressedReceiveLoop(//
+                (localAddr, remoteAddr, data) -> this.onQuicDatagram(listen, localAddr, remoteAddr, data), //
                 listen::isClose,// Exit when the listen handle closes, consistent with UdpAsyncServerChannel.
                 () -> {
                     if (this.context.getConfig().isPrintLog()) {
@@ -304,14 +300,14 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 return;
             }
 
-            QuicAsyncChannelHandshake credited = creditLongHeaderDatagram(remoteAddr, rawData);
+            QuicAsyncChannelHandshake credited = creditLongHeaderDatagram(localAddr, remoteAddr, rawData);
             processLongHeaderPacket(listen, localAddr, remoteAddr, rawData, credited, receivedAt);
         } else {
             processShortHeaderPacket(localAddr, remoteAddr, rawData, receivedAt);
         }
     }
 
-    private QuicAsyncChannelHandshake creditLongHeaderDatagram(SocketAddress remote, byte[] data) {
+    private QuicAsyncChannelHandshake creditLongHeaderDatagram(SocketAddress local, SocketAddress remote, byte[] data) {
         if (data.length < 6) {
             return null;
         }
@@ -323,7 +319,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
 
         CidKey key = new CidKey(Arrays.copyOfRange(data, 6, 6 + length));
         QuicAsyncChannelHandshake handshake = this.routes.findHandshake(key);
-        if (handshake != null && handshake.isHandshakeAddress(remote)) {
+        if (handshake != null && handshake.isHandshakePath(local, remote)) {
             // RFC 9000 8.1 includes attributed datagrams whose packets are all discarded.
             handshake.recordReceivedDatagram(data.length);
             return handshake;
@@ -332,7 +328,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         QuicChannelAsync connection = this.routes.findConnection(key);
         if (connection != null) {
             synchronized (connection) {
-                if (remote.equals(connection.getRemoteAddress())) {
+                if (local.equals(connection.getLocalAddress()) && remote.equals(connection.getRemoteAddress())) {
                     connection.getPathValidator().recordIncoming(data.length);
                 }
             }
@@ -396,7 +392,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 datagramDcid = parsed.dcid;
                 datagramKey = new CidKey(datagramDcid);
                 QuicChannelAsync existing = this.routes.findConnection(datagramKey);
-                connectionCredited = creditedHandshake == null && existing != null && remoteAddr.equals(existing.getRemoteAddress());
+                connectionCredited = creditedHandshake == null && existing != null && localAddr.equals(existing.getLocalAddress()) && remoteAddr.equals(existing.getRemoteAddress());
             }
 
             if (parsed.discardLongHeader || !Arrays.equals(datagramDcid, parsed.dcid)) {
@@ -418,7 +414,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                     }
 
                     if (terminal.response != null && (parsed.packetType != QuicPacket.TYPE_INITIAL || datagramLength >= 1200)) {
-                        terminal.response.reply(this.transport.getChannel(), remoteAddr, nextOffset - datagramOffset);
+                        terminal.response.reply(this.transport.getChannel(), localAddr, remoteAddr, nextOffset - datagramOffset);
                     }
                     datagramOffset = nextOffset;
                     continue;
@@ -457,14 +453,14 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                     return;
                 }
 
-                this.statelessResponses.sendVersionNegotiation(remoteAddr, parsed.dcid, parsed.scid);
+                this.statelessResponses.sendVersionNegotiation(localAddr, remoteAddr, parsed.dcid, parsed.scid);
                 return;
             }
 
             // 1. Check whether the DCID matches an established connection.
             QuicChannelAsync established = this.routes.findConnection(datagramKey);
             if (established != null) {
-                if (parsed.packetType == QuicPacket.TYPE_0RTT && established.getHandshake().isHandshakeAddress(remoteAddr)) {
+                if (parsed.packetType == QuicPacket.TYPE_0RTT && established.getHandshake().isHandshakePath(localAddr, remoteAddr)) {
                     try {
                         if (established.getHandshake().decryptEarlyPacket(rawData, datagramOffset, parsed)) {
                             dispatchEarlyPacket(established, parsed, localAddr, remoteAddr);
@@ -502,13 +498,13 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                             QuicRetryTokens.Validation validation = this.retryTokens.validate(parsed.token, remoteAddr, parsed.version, parsed.dcid, parsed.scid);
                             if (!validation.recognized) {
                                 // Erratum 7861: unreadable foreign tokens do not authorize INVALID_TOKEN.
-                                this.statelessResponses.sendRetry(remoteAddr, parsed.dcid, parsed.scid, QuicVersion.fromVersion(parsed.version));
+                                this.statelessResponses.sendRetry(localAddr, remoteAddr, parsed.dcid, parsed.scid, QuicVersion.fromVersion(parsed.version));
                                 return;
                             }
 
                             originalCid = validation.originalCid;
                             if (originalCid == null) {
-                                rejectInvalidRetryToken(rawData, datagramOffset, parsed, remoteAddr);
+                                rejectInvalidRetryToken(rawData, datagramOffset, parsed, localAddr, remoteAddr);
                                 return;
                             }
                         }
@@ -536,7 +532,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
             }
 
             // Handshake peers must keep a stable address. Do not transfer another path's credit.
-            if (!handshake.isHandshakeAddress(remoteAddr) || !handshake.acceptsServerHandshakePacket(parsed)) {
+            if (!handshake.isHandshakePath(localAddr, remoteAddr) || !handshake.acceptsServerHandshakePacket(parsed)) {
                 datagramOffset = nextOffset;
                 continue;
             }
@@ -736,16 +732,17 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 }
 
                 connAsync.startRecovery();
-                byte[] ticketState = null;
+                QuicTicketDecision ticketDecision = QuicTicketDecision.REJECT;
                 if (this.endpoint.sslConfig != null) {
                     connAsync.sendInitialAddressToken();
-                    ticketState = handshake.getTlsEngine().snapshotTicketApplicationState();
+                    ticketDecision = handshake.getTlsEngine().decideNewSessionTicket();
                 }
 
                 // initChannel publishes onAccept. Its callbacks may write, close or change application settings.
                 connAsync.getContext().initChannel(quicChannel, true);
+                quicChannel.publishHandshakeComplete();
                 if (this.endpoint.sslConfig != null && !quicChannel.isClose()) {
-                    byte[] ticket = handshake.issueNewSessionTicket(ticketState);
+                    byte[] ticket = handshake.issueNewSessionTicket(ticketDecision);
                     if (ticket != null) {
                         connAsync.sendPostHandshakeCrypto(ticket);
                     }
@@ -825,14 +822,14 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
             QuicAsyncChannelHandshake pending = this.routes.findHandshake(key);
             if (this.endpoint.sslConfig != null && pending != null) {
                 // RFC 9001 §5.7 allows dropping 1-RTT until TLS completes.
-                if (pending.isHandshakeAddress(remoteAddr)) {
+                if (pending.isHandshakePath(localAddr, remoteAddr)) {
                     pending.recordReceivedDatagram(rawData.length);
                 }
                 return;
             }
 
             if (dcid.length != 0 && (rawData[0] & 0x40) != 0) {
-                sendStatelessReset(remoteAddr, dcid, rawData.length);
+                sendStatelessReset(localAddr, remoteAddr, dcid, rawData.length);
             }
             return;
         }
@@ -856,8 +853,8 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         return true;
     }
 
-    void sendStatelessReset(SocketAddress remoteAddr, byte[] dcid, int triggerLength) {
-        this.statelessResponses.sendReset(remoteAddr, dcid, triggerLength);
+    void sendStatelessReset(SocketAddress localAddr, SocketAddress remoteAddr, byte[] dcid, int triggerLength) {
+        this.statelessResponses.sendReset(localAddr, remoteAddr, dcid, triggerLength);
     }
 
     // Token validation and Retry (RFC 9000 §8.1).
@@ -907,7 +904,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
             boolean duplicate = parsed != null && parsed.payload != null && this.endpoint.sslConfig != null && !conn.getAckTracker().admit(parsed.packetNumber);
             if (parsed == null || parsed.payload == null || duplicate) {
                 synchronized (conn) {
-                    if (remoteAddr.equals(conn.getRemoteAddress())) {
+                    if (localAddr.equals(conn.getLocalAddress()) && remoteAddr.equals(conn.getRemoteAddress())) {
                         conn.getPathValidator().recordIncoming(bytesToCredit);
                     }
                 }
@@ -966,8 +963,9 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         }
     }
 
-    private void rejectInvalidRetryToken(byte[] data, int offset, QuicPacket.ParsedPacket parsed, SocketAddress remote) throws Exception {
+    private void rejectInvalidRetryToken(byte[] data, int offset, QuicPacket.ParsedPacket parsed, SocketAddress local, SocketAddress remote) throws Exception {
         QuicAsyncChannelHandshake rejected = new QuicAsyncChannelHandshake(false, quicSoConfig(), this.endpoint, QuicVersion.fromVersion(parsed.version), this.transport.getChannel(), remote, false);
+        rejected.setLocalSourceAddress(local);
         try {
             rejected.deriveInitialKeys(parsed.dcid);
             if (this.endpoint.sslConfig != null && !rejected.decryptLongHeaderPacket(data, offset, parsed, QuicAsyncChannelHandshake.LEVEL_INITIAL)) {

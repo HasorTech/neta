@@ -126,7 +126,7 @@ class QuicKwikStreamExchangeInteropTest {
                 assertEquals("TLSv1.3", channel.getSslContext().getProtocol());
                 assertEquals(ALPN, channel.getSslContext().getApplicationProtocol());
                 loss.install((QuicConnectionImpl) peer.get(5, TimeUnit.SECONDS));
-                var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 stream.sendData(new String(line, StandardCharsets.US_ASCII)).get(3, TimeUnit.SECONDS);
                 assertArrayEquals(line, observed.get(5, TimeUnit.SECONDS));
                 assertEquals(new String(line, 0, line.length - 1, StandardCharsets.US_ASCII), reply.get(5, TimeUnit.SECONDS));

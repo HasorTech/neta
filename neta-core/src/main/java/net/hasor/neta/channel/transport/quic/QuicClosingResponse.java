@@ -59,7 +59,7 @@ final class QuicClosingResponse {
             return false;
         }
         try {
-            if (QuicDatagramWriter.send(udp, ByteBuffer.wrap(this.packet), source) == 0) {
+            if (QuicDatagramWriter.send(udp, ByteBuffer.wrap(this.packet), source, local) == 0) {
                 return false;
             }
         } catch (IOException failure) {

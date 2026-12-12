@@ -69,7 +69,7 @@ public class QuicUniStreamSndRcvBadTest extends AbstractSoTest {
 
         // server opens a uni stream and pushes "hello\n" to client
         waitFor(() -> serverConnRef.get() != null, 5000);
-        QuicStreamChannel serverStream = serverConnRef.get().newUniStream().get();
+        QuicStreamChannel serverStream = serverConnRef.get().newUniStreamAsync().get();
         serverStream.subscribe(data -> {
             if (data.getError() != null) {
                 serverError.compareAndSet(null, data.getError());
@@ -153,7 +153,7 @@ public class QuicUniStreamSndRcvBadTest extends AbstractSoTest {
         clientConnRef.compareAndSet(null, clientConn);
 
         // client opens a uni stream and sends "hello\n" to server
-        QuicStreamChannel clientStream = clientConn.newUniStream().get();
+        QuicStreamChannel clientStream = clientConn.newUniStreamAsync().get();
         clientStream.subscribe(data -> {
             if (data.getError() != null) {
                 clientError.compareAndSet(null, data.getError());

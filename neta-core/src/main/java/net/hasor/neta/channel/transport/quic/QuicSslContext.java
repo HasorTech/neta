@@ -33,6 +33,7 @@ public class QuicSslContext implements SslContext {
     private final    String        negotiatedAlpn;
     private final    String        peerHost;
     private final    int           peerPort;
+    private final    String        cipherSuite;
     private final    String        sniHostName;    // SNI server_name extracted during the TLS handshake phase
     private final    Certificate[] peerCertificates;
     private final    Certificate[] localCertificates;
@@ -46,10 +47,11 @@ public class QuicSslContext implements SslContext {
         this.certConfig = certConfig;
         this.clientMode = clientMode;
         this.negotiatedAlpn = tlsEngine.getNegotiatedAlpn();
+        this.cipherSuite = tlsEngine.negotiatedCipher().name();
         this.sniHostName = tlsEngine.getPeerSniHost();
 
-        // Preserve the TLS name when present and use the transport address as its fallback.
-        String host = StringUtils.defaultIfEmpty(this.sniHostName, null);
+        // The client's verified reference name can differ from the name sent in SNI.
+        String host = clientMode ? tlsEngine.getPeerHost() : null;
         if (remote instanceof InetSocketAddress inet) {
             this.peerHost = host != null ? host : inet.getHostString();
             this.peerPort = inet.getPort();
@@ -109,6 +111,11 @@ public class QuicSslContext implements SslContext {
     @Override
     public String getProtocol() {
         return SslProtocol.TLS_v1_3;
+    }
+
+    @Override
+    public String getCipherSuite() {
+        return this.cipherSuite;
     }
 
     @Override
@@ -172,5 +179,10 @@ public class QuicSslContext implements SslContext {
     @Override
     public void openSSL() {
         this.ready = true;
+    }
+
+    @Override
+    public void renegotiate() {
+        throw new UnsupportedOperationException("QUIC does not support TLS renegotiation");
     }
 }

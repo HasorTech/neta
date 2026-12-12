@@ -131,7 +131,7 @@ class QuicKwikPreferredPmtuInteropTest {
                 });
             }
         }, (channel, relay, trace) -> {
-            var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             stream.sendData("before-probe\n").get(3, TimeUnit.SECONDS);
             assertEquals("before-probe", echo.get(3, TimeUnit.SECONDS));
             assertEquals(1200, relay.firstPreferredPacket.get(2, TimeUnit.SECONDS));
@@ -269,7 +269,7 @@ class QuicKwikPreferredPmtuInteropTest {
                 stream.subscribe(event -> echoes.add((String) event.getData()));
             }
         }, (channel, relay, trace) -> {
-            var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             stream.sendData("original\n").get(3, TimeUnit.SECONDS);
             assertEquals("original", echoes.poll(3, TimeUnit.SECONDS));
             assertEquals(relay.original.getLocalSocketAddress(), channel.getRemoteAddr());

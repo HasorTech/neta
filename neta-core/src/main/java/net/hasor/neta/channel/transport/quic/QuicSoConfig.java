@@ -33,6 +33,7 @@ public class QuicSoConfig extends UdpSoConfig {
     LongSupplier                      ticketClock = System::nanoTime;
     // ── Connection-level configuration ────────────────────────────────
     private          int             connectionIdLength               = 8;        // Connection ID length in bytes, range 0-20 (RFC 9000 §17.2)
+    private volatile int             streamConnectionTimeoutMs        = 10_000;
     // ── Transport parameters (RFC 9000 §18.2) ────────────────────────
     private          long            tpMaxIdleTimeout                 = 30000;    // Connection idle timeout in milliseconds; 0 means disabled
     private          long            streamIdleTimeoutMs              = 0;        // Stream idle timeout in milliseconds; 0 means disabled (application policy, not a transport parameter)
@@ -88,7 +89,7 @@ public class QuicSoConfig extends UdpSoConfig {
         this.sslConfig = sslConfig;
     }
 
-    /** Server ticket policy. Initially null; bind requires an explicit policy. */
+    /** Ticket policy. Servers require an explicit policy at bind time. Clients can optionally configure one. */
     public QuicTicketPolicy getTicketPolicy() {
         return this.ticketPolicy;
     }
@@ -322,6 +323,20 @@ public class QuicSoConfig extends UdpSoConfig {
         }
 
         this.quicVersion = quicVersion;
+        return this;
+    }
+
+    /** Returns the maximum wait for a synchronous local stream open, in milliseconds. */
+    public int getStreamConnectionTimeoutMs() {
+        return this.streamConnectionTimeoutMs;
+    }
+
+    /** Sets a positive timeout for synchronous local stream creation. */
+    public QuicSoConfig setStreamConnectionTimeoutMs(int streamConnectionTimeoutMs) {
+        if (streamConnectionTimeoutMs <= 0) {
+            throw new IllegalArgumentException("streamConnectionTimeoutMs must be positive: " + streamConnectionTimeoutMs);
+        }
+        this.streamConnectionTimeoutMs = streamConnectionTimeoutMs;
         return this;
     }
 

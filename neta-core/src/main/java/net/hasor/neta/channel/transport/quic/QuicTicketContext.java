@@ -8,28 +8,12 @@
 package net.hasor.neta.channel.transport.quic;
 import java.net.SocketAddress;
 
-/** Immutable connection metadata for a server-side ticket operation. */
-public final class QuicTicketContext {
-    private final QuicVersion       version;
-    private final SocketAddress     remoteAddress;
-    private final QuicTicketTlsInfo tls;
-
-    QuicTicketContext(QuicVersion version, SocketAddress remoteAddress, QuicTicketTlsInfo tls) {
-        this.version = version;
-        this.remoteAddress = remoteAddress;
-        this.tls = tls;
-    }
-
-    public QuicVersion getVersion() {
-        return this.version;
-    }
-
-    public SocketAddress getRemoteAddress() {
-        return this.remoteAddress;
-    }
+/** Immutable connection metadata for a local or remote ticket operation. */
+public record QuicTicketContext(QuicVersion version, SocketAddress remoteAddress, QuicTicketTlsInfo tls) {
 
     /** TLS metadata when available. Private plaintext QUIC currently issues no tickets. */
-    public QuicTicketTlsInfo getTls() {
+    @Override
+    public QuicTicketTlsInfo tls() {
         return this.tls;
     }
 }

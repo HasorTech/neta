@@ -114,7 +114,7 @@ public class QuicAlpnTest {
     public void selectionMustMatchOriginalOfferNotMutatedConfiguration() throws Exception {
         SslCertConfig config = QuicTlsTestSupport.clientConfig();
         config.setAppProtocol(new String[] { "first" });
-        QuicTlsEngine client = QuicTlsTestSupport.engine(config, new QuicSoConfig(), null, true);
+        QuicTlsEngine client = QuicTlsTestSupport.engine(config, new QuicSoConfig(), null, true, "localhost");
         byte[] clientHello = client.generateClientHello();
         config.setAppProtocol(new String[] { "second" });
         rejectSelection(client, clientHello, ALERT_NO_APPLICATION_PROTOCOL, extensions(alpn("second")));
@@ -217,7 +217,7 @@ public class QuicAlpnTest {
     private QuicTlsEngine client(String... protocols) throws Exception {
         SslCertConfig config = QuicTlsTestSupport.clientConfig();
         config.setAppProtocol(protocols);
-        return QuicTlsTestSupport.engine(config, new QuicSoConfig(), null, true);
+        return QuicTlsTestSupport.engine(config, new QuicSoConfig(), null, true, "localhost");
     }
 
     private void rejectSelection(int alertCode, byte[] replacementExtensions, String... offered) throws Exception {

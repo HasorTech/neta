@@ -116,7 +116,7 @@ class QuicCreditBackpressureInteropTest {
                 });
                 server.start();
                 var channel = (QuicChannel) manager.connectAsync(socket.getLocalSocketAddress(), init, config).get(8, TimeUnit.SECONDS);
-                channel.newBidiStream().get(5, TimeUnit.SECONDS).sendRawData(new byte[] { 1 }).get(5, TimeUnit.SECONDS);
+                channel.newBidiStreamAsync().get(5, TimeUnit.SECONDS).sendRawData(new byte[] { 1 }).get(5, TimeUnit.SECONDS);
             }
             QuicStream remote = peerStream.get(5, TimeUnit.SECONDS);
             var output = remote.getOutputStream();

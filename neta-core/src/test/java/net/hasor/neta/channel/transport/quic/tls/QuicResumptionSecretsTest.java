@@ -6,10 +6,7 @@ package net.hasor.neta.channel.transport.quic.tls;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HexFormat;
-import net.hasor.neta.channel.transport.quic.QuicEarlyData;
-import net.hasor.neta.channel.transport.quic.QuicSoConfig;
-import net.hasor.neta.channel.transport.quic.QuicTlsTestSupport;
-import net.hasor.neta.channel.transport.quic.QuicVersion;
+import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.parameter.QuicLocalTransportParameters;
 import net.hasor.neta.channel.transport.quic.parameter.QuicTransportParameterReader;
 import org.junit.jupiter.api.Test;
@@ -79,10 +76,33 @@ class QuicResumptionSecretsTest {
             assertTrue(client.processServerHello(server.getServerHelloBytes()));
             assertTrue(client.processServerHandshakeMessages(server.getHandshakeBytes()));
             server.verifyClientFinished(client.clientHandshakeFlight());
-            assertNotNull(server.issueNewSessionTicket(server.snapshotTicketApplicationState()));
+            assertNotNull(server.issueNewSessionTicket(server.decideNewSessionTicket()));
             assertEquals(1, cache.size());
             assertThrows(IllegalStateException.class, () -> server.deriveTicketPsk(new byte[] { 1 }));
-            assertNull(server.issueNewSessionTicket(server.snapshotTicketApplicationState()));
+            assertNull(server.issueNewSessionTicket(server.decideNewSessionTicket()));
+        } finally {
+            client.destroyResumptionSecret();
+            server.destroyResumptionSecret();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void explicitDecisionControlsTicketEarlyData(boolean allowEarlyData) throws Exception {
+        QuicTlsEngine client = QuicTlsTestSupport.engine(QuicTlsTestSupport.clientConfig(), new QuicSoConfig(), null, true, "localhost");
+        QuicTlsEngine server = QuicTlsTestSupport.engine(QuicTlsTestSupport.serverConfig(), new QuicSoConfig(), null);
+        QuicTicketPolicy policy = allowEarlyData ? QuicTicketPolicy.ACCEPT : QuicTicketPolicy.REJECT;
+        try (var cache = new QuicResumptionCache(4)) {
+            server.setServerResumptionCache(cache);
+            QuicTlsTestSupport.configureTicketPolicy(server, policy, null);
+            assertTrue(server.processClientHello(client.generateClientHello()));
+            assertTrue(client.processServerHello(server.getServerHelloBytes()));
+            assertTrue(client.processServerHandshakeMessages(server.getHandshakeBytes()));
+            server.verifyClientFinished(client.clientHandshakeFlight());
+            byte[] ticket = server.issueNewSessionTicket(server.decideNewSessionTicket());
+            assertNotNull(ticket);
+            assertEquals(allowEarlyData, QuicTlsSessionTicket.validateNewSessionTicket(Arrays.copyOfRange(ticket, 4, ticket.length)));
+            assertEquals(1, cache.size());
         } finally {
             client.destroyResumptionSecret();
             server.destroyResumptionSecret();
@@ -163,7 +183,7 @@ class QuicResumptionSecretsTest {
             assertTrue(client.processServerHandshakeMessages(server.getHandshakeBytes()));
             server.verifyClientFinished(client.clientHandshakeFlight());
 
-            byte[] ticket = server.issueNewSessionTicket(server.snapshotTicketApplicationState());
+            byte[] ticket = server.issueNewSessionTicket(server.decideNewSessionTicket());
             assertNotNull(ticket);
             byte[] ticketBody = Arrays.copyOfRange(ticket, 4, ticket.length);
             ByteBuffer fields = ByteBuffer.wrap(ticketBody);
@@ -208,12 +228,16 @@ class QuicResumptionSecretsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "accept", "settings", "transport", "stale" })
+    @ValueSource(strings = { "accept", "settings", "transport", "stale", "chacha", "cipher-changed" })
     void serverNegotiatesEarlyReadKeysOnlyForCompatibleFirstTicket(String scenario) throws Exception {
         var clientSsl = QuicTlsTestSupport.clientConfig();
         var serverSsl = QuicTlsTestSupport.serverConfig();
         clientSsl.setAppProtocol(new String[] { "h3" });
         serverSsl.setAppProtocol(new String[] { "h3" });
+        boolean chachaTicket = "chacha".equals(scenario) || "cipher-changed".equals(scenario);
+        if (chachaTicket) {
+            serverSsl.setCiphers(new String[] { "TLS_CHACHA20_POLY1305_SHA256" });
+        }
         var config = new QuicSoConfig().setTpInitialFrameMaxData(2048);
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var state = new byte[] { 1 };
@@ -229,7 +253,7 @@ class QuicResumptionSecretsTest {
             assertTrue(client.processServerHello(server.getServerHelloBytes()));
             assertTrue(client.processServerHandshakeMessages(server.getHandshakeBytes()));
             server.verifyClientFinished(client.clientHandshakeFlight());
-            byte[] ticket = server.issueNewSessionTicket(server.snapshotTicketApplicationState());
+            byte[] ticket = server.issueNewSessionTicket(server.decideNewSessionTicket());
             byte[] body = Arrays.copyOfRange(ticket, 4, ticket.length);
             assertTrue(QuicTlsSessionTicket.validateNewSessionTicket(body));
             client.acceptNewSessionTicket(body, port);
@@ -241,8 +265,9 @@ class QuicResumptionSecretsTest {
             byte[] hello = resumedClient.generateClientHello();
             byte[][] clientKeys = resumedClient.clientEarlyWriteKeys(hello);
             assertNotNull(clientKeys, "the request must carry an early_data offer");
-            for (byte[] key : clientKeys) {
-                Arrays.fill(key, (byte) 0);
+            assertEquals(chachaTicket ? 32 : 16, clientKeys[0].length);
+            if ("cipher-changed".equals(scenario)) {
+                serverSsl.setCiphers(new String[] { "TLS_AES_128_GCM_SHA256" });
             }
             var resumedServer = QuicTlsTestSupport.engine(serverSsl, "transport".equals(scenario) ? new QuicSoConfig().setTpInitialFrameMaxData(2047) : config, null);
             resumedServer.setServerResumptionCache(cache);
@@ -257,7 +282,13 @@ class QuicResumptionSecretsTest {
             assertTrue(resumedServer.processClientHello(hello));
             assertTrue(resumedServer.isSessionResumed());
             byte[][] keys = resumedServer.earlyReadKeys();
-            assertEquals("accept".equals(scenario), keys != null);
+            assertEquals("accept".equals(scenario) || "chacha".equals(scenario), keys != null);
+            if (keys != null) {
+                assertArrayEquals(clientKeys, keys);
+            }
+            for (byte[] key : clientKeys) {
+                Arrays.fill(key, (byte) 0);
+            }
             // A second connection receiving the same authenticated ClientHello cannot reclaim its ticket.
             var repeat = QuicTlsTestSupport.engine(serverSsl, config, null);
             repeat.setServerResumptionCache(cache);

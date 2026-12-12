@@ -43,7 +43,7 @@ final class QuicStatelessServerResponses {
      * Sends a Stateless Reset packet (RFC 9000 §10.3) to a peer carrying an unknown Connection ID,
      * with a 16-byte token at the end of the packet.
      */
-    void sendReset(SocketAddress remoteAddr, byte[] dcid, int triggerLength) {
+    void sendReset(SocketAddress localAddr, SocketAddress remoteAddr, byte[] dcid, int triggerLength) {
         // Minimum Stateless Reset size: at least 21 bytes (RFC 9000 §10.3.1)
         // and must be shorter than the triggering packet
         int maxLen = Math.min(triggerLength - 1, 43);
@@ -77,7 +77,8 @@ final class QuicStatelessServerResponses {
                 if (!this.transport.isOpen() || this.routes.hasRoute(key)) {
                     return;
                 }
-                QuicDatagramWriter.send(this.transport.getChannel(), ByteBuffer.wrap(resetPacket), remoteAddr);
+
+                this.transport.send(ByteBuffer.wrap(resetPacket), localAddr, remoteAddr);
             }
 
             if (this.printLog.getAsBoolean()) {
@@ -92,13 +93,13 @@ final class QuicStatelessServerResponses {
      * Sends a Version Negotiation packet (RFC 9000 §17.2.1) to the remote address, advertising
      * the QUIC versions currently supported.
      */
-    void sendVersionNegotiation(SocketAddress remoteAddr, byte[] clientDcid, byte[] clientScid) {
+    void sendVersionNegotiation(SocketAddress localAddr, SocketAddress remoteAddr, byte[] clientDcid, byte[] clientScid) {
         int[] supportedVersions = new int[] { QuicVersion.VERSION_1, QuicVersion.VERSION_2 };
         byte[] packet = QuicVersionNegotiation.encode(clientDcid, clientScid, supportedVersions);
 
         try {
             ByteBuffer buf = ByteBuffer.wrap(packet);
-            QuicDatagramWriter.send(this.transport.getChannel(), buf, remoteAddr);
+            this.transport.send(buf, localAddr, remoteAddr);
             if (this.printLog.getAsBoolean()) {
                 logger.info("[QUIC] sent VersionNegotiation to " + remoteAddr);
             }
@@ -111,7 +112,7 @@ final class QuicStatelessServerResponses {
      * Sends a Retry packet (RFC 9000 §17.2.5) to the client, containing a new CID chosen by the
      * server and an address-validation token.
      */
-    void sendRetry(SocketAddress remoteAddr, byte[] clientDcid, byte[] clientScid, QuicVersion version) {
+    void sendRetry(SocketAddress localAddr, SocketAddress remoteAddr, byte[] clientDcid, byte[] clientScid, QuicVersion version) {
         // Generate a new server CID.
         int cidLen = Math.max(8, this.cidLength);
         byte[] newServerCid = new byte[cidLen];
@@ -139,7 +140,7 @@ final class QuicStatelessServerResponses {
 
         try {
             ByteBuffer buf = ByteBuffer.wrap(packet);
-            QuicDatagramWriter.send(this.transport.getChannel(), buf, remoteAddr);
+            this.transport.send(buf, localAddr, remoteAddr);
             if (this.printLog.getAsBoolean()) {
                 logger.info("[QUIC] sent Retry to " + remoteAddr);
             }

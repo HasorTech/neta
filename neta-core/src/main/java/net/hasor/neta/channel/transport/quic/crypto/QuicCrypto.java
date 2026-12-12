@@ -209,15 +209,23 @@ public final class QuicCrypto {
      * @return returns the key, iv, and hp results
      */
     public static byte[][] derivePacketKeys(byte[] secret, QuicVersion version) throws Exception {
+        return derivePacketKeys(secret, version, QuicCipher.TLS_AES_128_GCM_SHA256);
+    }
+
+    /**
+     * RFC 9001 Section 5.1: derives the packet protection key, IV and header protection key for
+     * the negotiated AEAD; the key and HP lengths follow the cipher.
+     */
+    public static byte[][] derivePacketKeys(byte[] secret, QuicVersion version, QuicCipher cipher) throws Exception {
         String prefix = version.getKeyLabelPrefix();
         byte[] key = null;
         byte[] iv = null;
         byte[] hp = null;
         boolean complete = false;
         try {
-            key = tlsExpandLabel(secret, prefix + " key", new byte[0], 16);
-            iv = tlsExpandLabel(secret, prefix + " iv", new byte[0], 12);
-            hp = tlsExpandLabel(secret, prefix + " hp", new byte[0], 16);
+            key = tlsExpandLabel(secret, prefix + " key", new byte[0], cipher.keyLength);
+            iv = tlsExpandLabel(secret, prefix + " iv", new byte[0], cipher.ivLength);
+            hp = tlsExpandLabel(secret, prefix + " hp", new byte[0], cipher.hpLength);
             byte[][] keys = new byte[][] { key, iv, hp };
             complete = true;
             return keys;
@@ -236,7 +244,7 @@ public final class QuicCrypto {
         }
     }
 
-    // ── AEAD (AES-128-GCM) ────────────────────────────────────────────
+    // ── AEAD (AES-128-GCM baseline) ───────────────────────────────────
 
     /**
      * Encrypts data with AES-128-GCM.
@@ -250,6 +258,16 @@ public final class QuicCrypto {
      */
     public static byte[] aesGcmDecrypt(byte[] key, byte[] nonce, byte[] ciphertext, byte[] aad) throws Exception {
         return aesGcm(Cipher.DECRYPT_MODE, key, nonce, ciphertext, aad);
+    }
+
+    /** AEAD seal with the negotiated cipher. */
+    public static byte[] aeadEncrypt(QuicCipher cipher, byte[] key, byte[] nonce, byte[] plaintext, byte[] aad) throws Exception {
+        return cipher.aeadEncrypt(key, nonce, plaintext, aad);
+    }
+
+    /** AEAD open with the negotiated cipher. */
+    public static byte[] aeadDecrypt(QuicCipher cipher, byte[] key, byte[] nonce, byte[] ciphertext, byte[] aad) throws Exception {
+        return cipher.aeadDecrypt(key, nonce, ciphertext, aad);
     }
 
     private static byte[] aesGcm(int mode, byte[] key, byte[] nonce, byte[] input, byte[] aad) throws Exception {
@@ -283,12 +301,23 @@ public final class QuicCrypto {
         return cipher.doFinal(packet, offset, 16);
     }
 
+    /** Header protection mask for the negotiated cipher, see {@link QuicCipher#headerProtectionMask}. */
+    static byte[] headerProtectionBlock(QuicCipher cipher, byte[] hpKey, byte[] packet, int offset) throws GeneralSecurityException {
+        byte[] sample = new byte[16];
+        System.arraycopy(packet, offset, sample, 0, 16);
+        return cipher.headerProtectionMask(hpKey, sample);
+    }
+
     public static int removeHeaderProtection(byte[] packet, int packetOffset, int packetEnd, int pnOffset, byte[] hpKey, boolean isLongHeader) throws Exception {
+        return removeHeaderProtection(packet, packetOffset, packetEnd, pnOffset, hpKey, QuicCipher.TLS_AES_128_GCM_SHA256, isLongHeader);
+    }
+
+    public static int removeHeaderProtection(byte[] packet, int packetOffset, int packetEnd, int pnOffset, byte[] hpKey, QuicCipher cipher, boolean isLongHeader) throws Exception {
         if (packetOffset < 0 || packetEnd > packet.length || pnOffset <= packetOffset || pnOffset > packetEnd - 20) {
             throw new IllegalArgumentException("Packet too short for header protection sample");
         }
 
-        byte[] mask = headerProtectionBlock(hpKey, packet, pnOffset + 4);
+        byte[] mask = headerProtectionBlock(cipher, hpKey, packet, pnOffset + 4);
         packet[packetOffset] ^= mask[0] & (isLongHeader ? 0x0f : 0x1f);
         int pnLength = (packet[packetOffset] & 0x03) + 1;
         for (int i = 0; i < pnLength; i++) {
@@ -302,7 +331,11 @@ public final class QuicCrypto {
      * Apply header protection to the packet in place.
      */
     public static void applyHeaderProtection(byte[] packet, int pnOffset, int pnLength, byte[] hpKey, boolean isLongHeader) throws Exception {
-        byte[] mask = headerProtectionBlock(hpKey, packet, pnOffset + 4);
+        applyHeaderProtection(packet, pnOffset, pnLength, hpKey, QuicCipher.TLS_AES_128_GCM_SHA256, isLongHeader);
+    }
+
+    public static void applyHeaderProtection(byte[] packet, int pnOffset, int pnLength, byte[] hpKey, QuicCipher cipher, boolean isLongHeader) throws Exception {
+        byte[] mask = headerProtectionBlock(cipher, hpKey, packet, pnOffset + 4);
         packet[0] ^= mask[0] & (isLongHeader ? 0x0f : 0x1f);
         for (int i = 0; i < pnLength; i++) {
             packet[pnOffset + i] ^= mask[1 + i];

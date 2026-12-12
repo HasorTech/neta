@@ -74,7 +74,7 @@ public final class KwikTicketExchange {
                 stream.subscribe(event -> received.complete((String) event.getData()));
             }
         }, settings).get(6, TimeUnit.SECONDS);
-        channel.newBidiStream().get(3, TimeUnit.SECONDS).sendData(PAYLOAD + "\n").get(3, TimeUnit.SECONDS);
+        channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS).sendData(PAYLOAD + "\n").get(3, TimeUnit.SECONDS);
         assertEquals(PAYLOAD, received.get(3, TimeUnit.SECONDS));
         channel.ping(2000).get(3, TimeUnit.SECONDS);
         return channel;

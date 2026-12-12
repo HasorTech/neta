@@ -19,11 +19,13 @@ public final class QuicTlsCredentials {
     final X509Certificate[] chain;
     final PrivateKey        key;
     final X509KeyManager    manager;
+    final boolean           selectBySni;
 
-    private QuicTlsCredentials(X509Certificate[] chain, PrivateKey key, X509KeyManager manager) {
+    private QuicTlsCredentials(X509Certificate[] chain, PrivateKey key, X509KeyManager manager, boolean selectBySni) {
         this.chain = chain == null ? null : chain.clone();
         this.key = key;
         this.manager = manager;
+        this.selectBySni = selectBySni;
     }
 
     public static QuicTlsCredentials load(SslCertConfig config) throws GeneralSecurityException, IOException {
@@ -33,17 +35,19 @@ public final class QuicTlsCredentials {
         KeyManagerFactory factory = config.getKeyManagerFactory();
         if (factory != null) {
             try {
-                return new QuicTlsCredentials(null, null, x509Manager(factory));
+                return new QuicTlsCredentials(null, null, x509Manager(factory), false);
             } catch (IllegalStateException uninitialized) {
                 // The shared configuration also accepts a factory to initialize from its key store.
             }
         }
         if (usesDirectCredentials(config)) {
             Object[] pair = SslCertHelper.loadCertificateAndKey(config);
-            return new QuicTlsCredentials((X509Certificate[]) pair[0], (PrivateKey) pair[1], null);
+            return new QuicTlsCredentials((X509Certificate[]) pair[0], (PrivateKey) pair[1], null, false);
         }
         KeyStore store = SslCertHelper.createKeyStore(config);
-        return new QuicTlsCredentials(null, null, x509Manager(SslCertHelper.createKeyManagerFactory(config, store)));
+        X509KeyManager manager = x509Manager(SslCertHelper.createKeyManagerFactory(config, store));
+        boolean selectBySni = factory == null && SslCertHelper.hasMultiplePrivateKeyEntries(store);
+        return new QuicTlsCredentials(null, null, manager, selectBySni);
     }
 
     static boolean usesDirectCredentials(SslCertConfig config) {

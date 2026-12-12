@@ -187,7 +187,7 @@ class QuicKwikTransportParametersInteropTest {
                         stream.getOutputStream().flush();
                         assertArrayEquals(request, stream.getInputStream().readNBytes(request.length));
                     } else {
-                        var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                        var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                         stream.sendData("idle-limit\n").get(3, TimeUnit.SECONDS);
                         assertEquals("idle-limit", echo.get(5, TimeUnit.SECONDS));
                     }

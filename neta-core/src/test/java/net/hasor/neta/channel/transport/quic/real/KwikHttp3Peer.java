@@ -85,7 +85,7 @@ public final class KwikHttp3Peer {
         }
     }
 
-    static EarlyTicket awaitEarlyTicket(QuicClientConnection peer) throws InterruptedException {
+    public static EarlyTicket awaitEarlyTicket(QuicClientConnection peer) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (peer.getNewSessionTickets().isEmpty() && System.nanoTime() < deadline) {
             Thread.sleep(10);
@@ -96,26 +96,26 @@ public final class KwikHttp3Peer {
         return new EarlyTicket(ticket);
     }
 
-    static final class EarlyTicket {
+    public static final class EarlyTicket {
         // Agent15 computes the wire age from the wall clock. Leave 1 second for a host clock step
         // between the rebase and ClientHello serialization, within Neta's 10-second freshness window.
         private static final long CLIENT_CLOCK_MARGIN_MS = 1_000;
 
-        final         QuicSessionTicket sessionTicket;
+        public final  QuicSessionTicket sessionTicket;
         private final long              receivedAtNanos = System.nanoTime();
 
         private EarlyTicket(QuicSessionTicket ticket) {
             this.sessionTicket = ticket;
         }
 
-        List<QuicStream> connect(QuicClientConnection peer, byte[] request) throws Exception {
+        public List<QuicStream> connect(QuicClientConnection peer, byte[] request) throws Exception {
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - this.receivedAtNanos);
             this.sessionTicket.getTlsSessionTicket().getTicketCreationDate().setTime(System.currentTimeMillis() - elapsed - CLIENT_CLOCK_MARGIN_MS);
             return peer.connect(List.of(new QuicClientConnection.StreamEarlyData(request, true)));
         }
     }
 
-    static byte[] request(String target, String path) {
+    public static byte[] request(String target, String path) {
         var encoded = Encoder.newBuilder().build().compressHeaders(List.of(Map.entry(":method", "GET"), Map.entry(":scheme", "https"), Map.entry(":authority", "localhost"), Map.entry(":path", target)));
         encoded.flip();
         byte[] headers = new byte[encoded.remaining()];
@@ -145,14 +145,14 @@ public final class KwikHttp3Peer {
         assertEquals(-1, stream.read());
     }
 
-    static final class EarlyStreamLog extends NullLogger {
+    public static final class EarlyStreamLog extends NullLogger {
         private final byte[]                  observed;
         private final byte[]                  expected;
         private final BitSet                  covered       = new BitSet();
         private final BitSet                  retransmitted = new BitSet();
         private final CompletableFuture<Long> earlyFin      = new CompletableFuture<>();
 
-        EarlyStreamLog(byte[] request) {
+        public EarlyStreamLog(byte[] request) {
             expected = request;
             observed = new byte[request.length];
         }
@@ -183,11 +183,11 @@ public final class KwikHttp3Peer {
             }
         }
 
-        synchronized void verifyRetransmission() {
+        public synchronized void verifyRetransmission() {
             assertTrue(retransmitted.nextClearBit(0) >= expected.length, "Kwik resent the rejected request at 1-RTT");
         }
 
-        void verify() throws Exception {
+        public void verify() throws Exception {
             long finOffset;
             try {
                 finOffset = earlyFin.get(2, TimeUnit.SECONDS);

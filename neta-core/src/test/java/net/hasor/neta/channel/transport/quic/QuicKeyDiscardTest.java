@@ -393,7 +393,7 @@ public class QuicKeyDiscardTest {
                 byte[] cid = endpoint.handshake.getLocalCid();
                 // Model the route being published between the initial lookup and the reset write.
                 assertTrue(server.registerHandshake(endpoint.handshake, cid));
-                server.sendStatelessReset(endpoint.peer.getLocalAddress(), cid, 48);
+                server.sendStatelessReset(endpoint.local.getLocalAddress(), endpoint.peer.getLocalAddress(), cid, 48);
                 assertNull(endpoint.poll(50), "newly published route owns this CID");
             }
         } finally {
@@ -1585,7 +1585,7 @@ public class QuicKeyDiscardTest {
                 assertTrue(firstClient.processServerHello(issuer.getServerHelloBytes()));
                 assertTrue(firstClient.processServerHandshakeMessages(issuer.getHandshakeBytes()));
                 issuer.verifyClientFinished(firstClient.clientHandshakeFlight());
-                byte[] ticket = issuer.issueNewSessionTicket(issuer.snapshotTicketApplicationState());
+                byte[] ticket = issuer.issueNewSessionTicket(issuer.decideNewSessionTicket());
                 assertNotNull(ticket);
                 firstClient.acceptNewSessionTicket(Arrays.copyOfRange(ticket, 4, ticket.length), port);
             } finally {

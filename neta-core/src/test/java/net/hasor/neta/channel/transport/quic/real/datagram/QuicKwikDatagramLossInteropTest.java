@@ -208,7 +208,7 @@ class QuicKwikDatagramLossInteropTest {
             }, (channel, peer) -> {
                 var datagram = channel.openDatagramChannel().get(3, TimeUnit.SECONDS);
                 if (scenario == PriorityCase.BLOCKED) {
-                    var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                    var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                     stream.setPriority(0);
                     var blocked = stream.sendRawData(new byte[] { 'S' });
                     datagram.setPriority(7);
@@ -218,7 +218,7 @@ class QuicKwikDatagramLossInteropTest {
                     return;
                 }
                 boolean mixed = scenario == PriorityCase.STREAM_HIGH || scenario == PriorityCase.DATAGRAM_HIGH;
-                var stream = mixed ? channel.newBidiStream().get(3, TimeUnit.SECONDS) : null;
+                var stream = mixed ? channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS) : null;
                 assertThrows(IllegalArgumentException.class, () -> datagram.setPriority(-1));
                 assertThrows(IllegalArgumentException.class, () -> datagram.setPriority(8));
                 // Use a different priority from all contenders so the last filler cannot satisfy the readiness check.

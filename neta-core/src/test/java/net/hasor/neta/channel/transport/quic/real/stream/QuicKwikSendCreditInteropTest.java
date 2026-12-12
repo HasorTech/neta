@@ -129,7 +129,7 @@ class QuicKwikSendCreditInteropTest {
     private void exercise(QuicChannel channel, QuicConnectionImpl peer, CompletableFuture<QuicStream> incoming, WireStream trace, Mode mode) throws Exception {
         long window = channel.getQuicMonitor().getCongestionWindow();
         assertEquals(12_000, window);
-        var child = mode == Mode.MESSAGE ? null : channel.newBidiStream().get(3, TimeUnit.SECONDS);
+        var child = mode == Mode.MESSAGE ? null : channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
         byte[] payload = "x".repeat(mode == Mode.CLOSE ? 16_384 : 64).getBytes(US_ASCII);
         Future<?> write = child == null ? channel.sendData(QuicMessage.of(channel.allocateBidiStreamId(), ByteBuf.wrap(payload), true)) : child.sendData(ByteBuf.wrap(payload));
         var stream = incoming.get(3, TimeUnit.SECONDS);

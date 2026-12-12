@@ -82,7 +82,7 @@ class QuicKwikCongestionInteropTest {
                     incoming.complete(request);
                     stream = opened.get(3, TimeUnit.SECONDS);
                 } else {
-                    stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                    stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 }
                 channel.ping(2000).get(3, TimeUnit.SECONDS);
                 var monitor = channel.getQuicMonitor();

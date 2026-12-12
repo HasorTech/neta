@@ -183,7 +183,7 @@ class QuicKwikPeerOpenedStreamInteropTest {
             } else {
                 var incoming = new CompletableFuture<QuicStream>();
                 peer.setPeerInitiatedStreamCallback(incoming::complete);
-                var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 var pending = stream.sendRawData("x".repeat(64).getBytes(US_ASCII));
                 peerStream = incoming.get(3, TimeUnit.SECONDS);
                 assertEquals(id, peerStream.getStreamId());

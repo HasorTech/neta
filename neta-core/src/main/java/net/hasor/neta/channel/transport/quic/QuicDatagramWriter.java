@@ -10,12 +10,11 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import net.hasor.neta.channel.transport.udp.UdpTransport;
 
-/** Serializes UDP writes with temporary ECN marking on the same socket. */
+/** Writes QUIC packets from the local address of their path. */
 final class QuicDatagramWriter {
-    static int send(DatagramChannel socket, ByteBuffer packet, SocketAddress target) throws IOException {
-        synchronized (socket) {
-            return target == null ? socket.write(packet) : socket.send(packet, target);
-        }
+    static int send(DatagramChannel socket, ByteBuffer packet, SocketAddress target, SocketAddress local) throws IOException {
+        return UdpTransport.send(socket, packet, local, target);
     }
 }

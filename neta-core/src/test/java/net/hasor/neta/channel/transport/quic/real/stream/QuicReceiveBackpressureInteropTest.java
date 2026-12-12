@@ -166,7 +166,7 @@ class QuicReceiveBackpressureInteropTest {
                     pipeline.config(context);
                 }
             }, config).get(5, TimeUnit.SECONDS);
-            channel.newBidiStream().get(3, TimeUnit.SECONDS).sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
+            channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS).sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
             NetChannel stream = filled.get(5, TimeUnit.SECONDS);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (!stream.isReadBackpressured() && System.nanoTime() < deadline) {

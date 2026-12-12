@@ -130,7 +130,7 @@ class QuicKwikResumedCreditInteropTest {
                             var peer = peers.poll(3, TimeUnit.SECONDS);
                             assertNotNull(peer);
                             checkDatagram(channel, peer, limit);
-                            var local = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                            var local = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                             var write = local.sendRawData(PAYLOAD);
                             grantRemainingCredit(peer, trace, limit);
                             write.get(3, TimeUnit.SECONDS);

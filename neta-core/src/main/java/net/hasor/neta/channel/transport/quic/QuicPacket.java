@@ -6,8 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+
 import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 
 /**
@@ -170,9 +172,14 @@ final class QuicPacket {
      * on success.
      */
     public static boolean decryptLongHeaderPacket(byte[] data, int offset, ParsedPacket parsed, byte[] key, byte[] iv, byte[] hp, long largestPn) {
+        return decryptLongHeaderPacket(data, offset, parsed, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, largestPn);
+    }
+
+    /** Decrypts a Long Header packet with the negotiated cipher. */
+    public static boolean decryptLongHeaderPacket(byte[] data, int offset, ParsedPacket parsed, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, long largestPn) {
         try {
             int pnOffset = parsed.headerLength;
-            parsed.pnLength = QuicCrypto.removeHeaderProtection(data, offset, pnOffset + parsed.payloadLength, pnOffset, hp, true);
+            parsed.pnLength = QuicCrypto.removeHeaderProtection(data, offset, pnOffset + parsed.payloadLength, pnOffset, hp, cipher, true);
             long truncatedPn = 0;
             for (int i = 0; i < parsed.pnLength; i++) {
                 truncatedPn = (truncatedPn << 8) | (data[pnOffset + i] & 0xFF);
@@ -186,7 +193,7 @@ final class QuicPacket {
             byte[] encrypted = new byte[encLength];
             System.arraycopy(data, encStart, encrypted, 0, encLength);
             byte[] nonce = QuicCrypto.createNonce(iv, parsed.packetNumber);
-            parsed.payload = QuicCrypto.aesGcmDecrypt(key, nonce, encrypted, aad);
+            parsed.payload = QuicCrypto.aeadDecrypt(cipher, key, nonce, encrypted, aad);
             return true;
         } catch (Exception e) {
             return false;
@@ -197,12 +204,17 @@ final class QuicPacket {
      * Parses and decrypts a Short Header (1-RTT) packet; returns null on failure.
      */
     public static ParsedPacket decryptShortHeaderPacket(byte[] data, int offset, int length, int dcidLen, byte[] key, byte[] iv, byte[] hp, long largestPn) {
-        ParsedPacket pkt = unprotectShortHeader(data, offset, length, dcidLen, hp, largestPn);
+        return decryptShortHeaderPacket(data, offset, length, dcidLen, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, largestPn);
+    }
+
+    /** Decrypts a Short Header packet with the negotiated cipher. */
+    public static ParsedPacket decryptShortHeaderPacket(byte[] data, int offset, int length, int dcidLen, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, long largestPn) {
+        ParsedPacket pkt = unprotectShortHeader(data, offset, length, dcidLen, hp, cipher, largestPn);
         if (pkt == null) {
             return null;
         }
 
-        byte[] plaintext = decryptShortPayload(pkt, key, iv);
+        byte[] plaintext = decryptShortPayload(pkt, key, iv, cipher);
         if (plaintext == null) {
             return null;
         }
@@ -212,6 +224,10 @@ final class QuicPacket {
     }
 
     static ParsedPacket unprotectShortHeader(byte[] data, int offset, int length, int dcidLen, byte[] hp, long largestPn) {
+        return unprotectShortHeader(data, offset, length, dcidLen, hp, QuicCipher.TLS_AES_128_GCM_SHA256, largestPn);
+    }
+
+    static ParsedPacket unprotectShortHeader(byte[] data, int offset, int length, int dcidLen, byte[] hp, QuicCipher cipher, long largestPn) {
         try {
             boolean invalidPacketRange = offset < 0 || length > data.length - offset;
             if (invalidPacketRange || dcidLen < 0 || dcidLen > 20 || length < 1 + dcidLen + 4 + 16 || (data[offset] & 0xc0) != 0x40) {
@@ -228,7 +244,7 @@ final class QuicPacket {
             System.arraycopy(data, pos, pkt.dcid, 0, dcidLen);
             pos += dcidLen;
             int pnOffset = pos;
-            pkt.pnLength = QuicCrypto.removeHeaderProtection(data, offset, offset + length, pnOffset, hp, false);
+            pkt.pnLength = QuicCrypto.removeHeaderProtection(data, offset, offset + length, pnOffset, hp, cipher, false);
             long truncatedPn = 0;
             for (int i = 0; i < pkt.pnLength; i++) {
                 truncatedPn = (truncatedPn << 8) | (data[pnOffset + i] & 0xFF);
@@ -251,8 +267,12 @@ final class QuicPacket {
     }
 
     static byte[] decryptShortPayload(ParsedPacket pkt, byte[] key, byte[] iv) {
+        return decryptShortPayload(pkt, key, iv, QuicCipher.TLS_AES_128_GCM_SHA256);
+    }
+
+    static byte[] decryptShortPayload(ParsedPacket pkt, byte[] key, byte[] iv, QuicCipher cipher) {
         try {
-            return QuicCrypto.aesGcmDecrypt(key, QuicCrypto.createNonce(iv, pkt.packetNumber), pkt.payload, pkt.headerBytes);
+            return QuicCrypto.aeadDecrypt(cipher, key, QuicCrypto.createNonce(iv, pkt.packetNumber), pkt.payload, pkt.headerBytes);
         } catch (Exception failure) {
             return null;
         }
@@ -309,6 +329,10 @@ final class QuicPacket {
     }
 
     private static byte[] buildLongHeaderPacket(int packetType, int wireType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
+        return buildLongHeaderPacket(packetType, wireType, version, dcid, scid, token, packetNumber, pnLength, payload, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, minSize);
+    }
+
+    private static byte[] buildLongHeaderPacket(int packetType, int wireType, int version, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, int minSize) throws Exception {
         if (packetType == TYPE_0RTT) {
             payload = padApplicationPayload(payload, pnLength);
         } else if (payload.length < 4 - pnLength) {
@@ -338,9 +362,9 @@ final class QuicPacket {
         byte[] aad = new byte[pnOffset + pnLength];
         System.arraycopy(packet, 0, aad, 0, aad.length);
         byte[] nonce = QuicCrypto.createNonce(iv, packetNumber);
-        byte[] encrypted = QuicCrypto.aesGcmEncrypt(key, nonce, payload, aad);
+        byte[] encrypted = QuicCrypto.aeadEncrypt(cipher, key, nonce, payload, aad);
         System.arraycopy(encrypted, 0, packet, pos, encrypted.length);
-        QuicCrypto.applyHeaderProtection(packet, pnOffset, pnLength, hp, true);
+        QuicCrypto.applyHeaderProtection(packet, pnOffset, pnLength, hp, cipher, true);
         return packet;
     }
 
@@ -349,11 +373,20 @@ final class QuicPacket {
      * encoding for the given QUIC version.
      */
     public static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
-        return buildLongHeaderPacket(version, packetType, dcid, scid, token, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, minSize);
+        return buildLongHeaderPacket(version, packetType, dcid, scid, token, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, minSize);
+    }
+
+    /** Builds an encrypted Long Header packet with the negotiated cipher. */
+    public static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, byte[] payload, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, int minSize) throws Exception {
+        return buildLongHeaderPacket(version, packetType, dcid, scid, token, packetNumber, packetNumberLength(packetNumber), payload, key, iv, hp, cipher, minSize);
     }
 
     static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int minSize) throws Exception {
-        return buildLongHeaderPacket(packetType, version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, pnLength, payload, key, iv, hp, minSize);
+        return buildLongHeaderPacket(packetType, version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, pnLength, payload, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, minSize);
+    }
+
+    static byte[] buildLongHeaderPacket(QuicVersion version, int packetType, byte[] dcid, byte[] scid, byte[] token, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, int minSize) throws Exception {
+        return buildLongHeaderPacket(packetType, version.logicalToWireType(packetType), version.getVersion(), dcid, scid, token, packetNumber, pnLength, payload, key, iv, hp, cipher, minSize);
     }
 
     // ── Building Packets ───────────────────────────────────────────────
@@ -370,6 +403,10 @@ final class QuicPacket {
     }
 
     static byte[] buildShortHeaderPacket(byte[] dcid, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, int phase) throws Exception {
+        return buildShortHeaderPacket(dcid, packetNumber, pnLength, payload, key, iv, hp, QuicCipher.TLS_AES_128_GCM_SHA256, phase);
+    }
+
+    static byte[] buildShortHeaderPacket(byte[] dcid, long packetNumber, int pnLength, byte[] payload, byte[] key, byte[] iv, byte[] hp, QuicCipher cipher, int phase) throws Exception {
         int headerSize = 1 + dcid.length + pnLength;
 
         byte[] actualPayload = padApplicationPayload(payload, pnLength);
@@ -387,9 +424,9 @@ final class QuicPacket {
         byte[] aad = new byte[headerSize];
         System.arraycopy(packet, 0, aad, 0, headerSize);
         byte[] nonce = QuicCrypto.createNonce(iv, packetNumber);
-        byte[] encrypted = QuicCrypto.aesGcmEncrypt(key, nonce, actualPayload, aad);
+        byte[] encrypted = QuicCrypto.aeadEncrypt(cipher, key, nonce, actualPayload, aad);
         System.arraycopy(encrypted, 0, packet, pos, encrypted.length);
-        QuicCrypto.applyHeaderProtection(packet, pnOffset, pnLength, hp, false);
+        QuicCrypto.applyHeaderProtection(packet, pnOffset, pnLength, hp, cipher, false);
         return packet;
     }
 

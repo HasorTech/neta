@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -81,7 +82,7 @@ class QuicKwikSingleUseTicketInteropTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "V1,constant", "V2,constant", "V1,accept", "V2,accept", "V1,reject", "V2,reject" })
+    @CsvSource({ "V1,constant", "V2,constant", "V1,accept", "V2,accept", "V1,reject", "V2,reject", "V1,snapshot", "V2,snapshot" })
     void earlyDataUsesListenerDecision(QuicVersion version, String mode) throws Exception {
         var manager = new NetManager();
         var settings = KwikEndpoints.config(version, true).setStreamMode(QuicChannelMode.STREAM);
@@ -89,15 +90,28 @@ class QuicKwikSingleUseTicketInteropTest {
         var decisions = new AtomicInteger();
         boolean accept = !mode.equals("reject");
         if (!mode.equals("constant")) {
-            settings.setTicketPolicy((context, state) -> {
-                assertEquals(KwikEndpoints.ALPN, context.getTls().getApplicationProtocol());
-                assertEquals("localhost", context.getTls().getServerName());
-                assertEquals("TLS_AES_128_GCM_SHA256", context.getTls().getCipherSuite());
-                assertTrue(((InetSocketAddress) context.getRemoteAddress()).getAddress().isLoopbackAddress());
-                assertSame(version == QuicVersion.V1 ? net.hasor.neta.channel.transport.quic.QuicVersion.V1 : net.hasor.neta.channel.transport.quic.QuicVersion.V2, context.getVersion());
-                assertEquals(0, state.length);
-                decisions.incrementAndGet();
-                return accept;
+            boolean save = "snapshot".equals(mode);
+            settings.setTicketPolicy(new QuicTicketPolicy() {
+                @Override
+                public QuicTicketDecision decideTicket(QuicTicketContext context) {
+                    return save ? QuicTicketDecision.allow(new byte[] { 42 }) : QuicTicketDecision.ALLOW;
+                }
+
+                @Override
+                public boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot) {
+                    assertEquals(KwikEndpoints.ALPN, context.tls().applicationProtocol());
+                    assertEquals("localhost", context.tls().serverName());
+                    assertEquals("TLS_AES_128_GCM_SHA256", context.tls().cipherSuite());
+                    assertTrue(((InetSocketAddress) context.remoteAddress()).getAddress().isLoopbackAddress());
+                    assertSame(version == QuicVersion.V1 ? net.hasor.neta.channel.transport.quic.QuicVersion.V1 : net.hasor.neta.channel.transport.quic.QuicVersion.V2, context.version());
+                    if (save) {
+                        assertArrayEquals(new byte[] { 42 }, savedSnapshot.orElseThrow());
+                    } else {
+                        assertTrue(savedSnapshot.isEmpty());
+                    }
+                    decisions.incrementAndGet();
+                    return accept;
+                }
             });
         }
         try {

@@ -314,14 +314,14 @@ public class QuicMessageModeTest extends AbstractSoTest {
             assertInstanceOf(QuicSoConfig.class, client.getConfig());
 
             try {
-                client.newBidiStream().get();
+                client.newBidiStreamAsync().get();
                 fail("message mode should disable bidirectional stream channels");
             } catch (Throwable e) {
                 assertTrue(hasIllegalState(e));
             }
 
             try {
-                client.newUniStream().get();
+                client.newUniStreamAsync().get();
                 fail("message mode should disable unidirectional stream channels");
             } catch (Throwable e) {
                 assertTrue(hasIllegalState(e));

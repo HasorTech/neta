@@ -13,6 +13,7 @@ import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.BiConsumer;
@@ -101,8 +102,8 @@ class QuicLoopbackTlsTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "false,false", "false,true", "true,false", "true,true" })
-    void streamSurvivesKeyUpdate(boolean v2, boolean serverInitiates) throws Exception {
+    @CsvSource({ "false,false,false", "false,true,false", "true,false,false", "true,true,false", "false,false,true", "false,true,true", "true,false,true", "true,true,true" })
+    void streamSurvivesKeyUpdate(boolean v2, boolean serverInitiates, boolean manual) throws Exception {
         var version = v2 ? QuicVersion.V2 : QuicVersion.V1;
         var manager = new NetManager();
         try {
@@ -116,7 +117,12 @@ class QuicLoopbackTlsTest {
             client.ping(5000).get(5, SECONDS);
             server.ping(5000).get(5, SECONDS);
             var initiator = serverInitiates ? server : client;
-            QuicKeyUpdateTestSupport.reachUpdateThreshold(initiator);
+            if (manual) {
+                assertTrue(initiator.requestKeyUpdate());
+                assertFalse(initiator.requestKeyUpdate());
+            } else {
+                QuicKeyUpdateTestSupport.reachUpdateThreshold(initiator);
+            }
             initiator.ping(5000).get(5, SECONDS);
             client.sendData(QuicMessage.of(0, ByteBuf.wrap(new byte[] { 22 }), true)).get(5, SECONDS);
             assertArrayEquals(new byte[] { 11, 22 }, reply.get(5, SECONDS));
@@ -133,13 +139,30 @@ class QuicLoopbackTlsTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "false,false", "false,true", "true,false", "true,true" })
-    void resumedStreamReportsActualProtection(boolean v2, boolean accept) throws Exception {
+    @CsvSource({ "false,false,default", "false,true,default", "true,false,default", "true,true,default", "false,true,allow", "false,true,decline-local", "true,true,decline-remote" })
+    void resumedStreamReportsActualProtection(boolean v2, boolean accept, String clientMode) throws Exception {
         var version = v2 ? QuicVersion.V2 : QuicVersion.V1;
         var settings = config(version, QuicTlsTestSupport.clientConfig());
         var manager = new NetManager();
         var source = new CompletableFuture<Boolean>();
         var decisions = new java.util.concurrent.atomic.AtomicInteger();
+        var clientCalls = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        if (!"default".equals(clientMode)) {
+            settings.setTicketPolicy(new QuicTicketPolicy() {
+                @Override
+                public QuicTicketDecision decideTicket(QuicTicketContext context) {
+                    clientCalls.add("decide");
+                    return "decline-local".equals(clientMode) ? QuicTicketDecision.REJECT : QuicTicketDecision.ALLOW;
+                }
+
+                @Override
+                public boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot) {
+                    assertTrue(savedSnapshot.isEmpty());
+                    clientCalls.add("accept");
+                    return "allow".equals(clientMode);
+                }
+            });
+        }
         try {
             var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 var channel = (QuicChannel) ctx.getChannel();
@@ -153,9 +176,17 @@ class QuicLoopbackTlsTest {
                         }
                     }
                 });
-            }, config(version, QuicTlsTestSupport.serverConfig()).setTicketPolicy((ctx, saved) -> {
-                decisions.incrementAndGet();
-                return accept;
+            }, config(version, QuicTlsTestSupport.serverConfig()).setTicketPolicy(new QuicTicketPolicy() {
+                @Override
+                public QuicTicketDecision decideTicket(QuicTicketContext context) {
+                    return QuicTicketDecision.ALLOW;
+                }
+
+                @Override
+                public boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot) {
+                    decisions.incrementAndGet();
+                    return accept;
+                }
             }));
             var addr = new InetSocketAddress("127.0.0.1", listener.getListenPort());
             var first = (QuicChannel) manager.connectAsync(addr, ctx -> {
@@ -167,8 +198,15 @@ class QuicLoopbackTlsTest {
             var reply = new CompletableFuture<byte[]>();
             var resumed = (QuicChannel) manager.connectAsync(addr, receiver((id, bytes) -> reply.complete(bytes)), settings).get(5, SECONDS);
             assertTrue(resumed.asyncChannel().getHandshake().getTlsEngine().isSessionResumed());
-            assertEquals(1, decisions.get());
-            assertEquals(accept, source.get(5, SECONDS));
+            boolean offeredEarly = "default".equals(clientMode) || "allow".equals(clientMode);
+            assertEquals(offeredEarly && accept, source.get(5, SECONDS));
+            assertEquals(offeredEarly ? 1 : 0, decisions.get());
+            var expectedCalls = switch (clientMode) {
+                case "default" -> java.util.List.of();
+                case "decline-local" -> java.util.List.of("decide");
+                default -> java.util.List.of("decide", "accept");
+            };
+            assertEquals(expectedCalls, clientCalls);
             assertArrayEquals(data, reply.get(5, SECONDS));
         } finally {
             manager.shutdown();

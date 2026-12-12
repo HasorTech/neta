@@ -104,7 +104,7 @@ class QuicKwikConnectionIdleInteropTest {
                     stream.getOutputStream().flush();
                     assertArrayEquals(message, stream.getInputStream().readNBytes(message.length));
                 } else {
-                    channel.newBidiStream().get(3, TimeUnit.SECONDS).sendData("idle-check\n").get(3, TimeUnit.SECONDS);
+                    channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS).sendData("idle-check\n").get(3, TimeUnit.SECONDS);
                     assertEquals("idle-check", receivedEcho.get(3, TimeUnit.SECONDS));
                 }
                 var closed = new CompletableFuture<Void>();

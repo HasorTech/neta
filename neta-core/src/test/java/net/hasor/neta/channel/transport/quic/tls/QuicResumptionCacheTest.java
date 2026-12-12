@@ -3,10 +3,12 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel.transport.quic.tls;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import net.hasor.neta.channel.transport.quic.QuicTicketDecision;
 import net.hasor.neta.channel.transport.quic.QuicTlsTestSupport;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
 import net.hasor.neta.codec.ssl.SslCertConfig;
@@ -71,12 +73,14 @@ class QuicResumptionCacheTest {
         }
     }
 
-    @Test
-    void oversizedApplicationStateDoesNotEvictAnExistingTicket() {
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 65536 })
+    void invalidApplicationSnapshotDoesNotEvictAnExistingTicket(int size) {
         try (QuicResumptionCache cache = new QuicResumptionCache(1)) {
             assertTrue(put(cache, 1, 60));
-            var state = new byte[65536];
-            assertThrows(IllegalArgumentException.class, () -> cache.put(QuicVersion.VERSION_1, new byte[] { 2 }, SECRET, 60, 0, null, "localhost", 443, "h3", null, null, null, null, null, state));
+            var state = new byte[size];
+            assertThrows(IllegalArgumentException.class, () -> QuicTicketDecision.allow(state));
+            assertThrows(IllegalArgumentException.class, () -> cache.put(QuicVersion.VERSION_1, new byte[] { 2 }, SECRET, 60, 0, null, "localhost", 443, "h3", null, null, null, null, null, Optional.of(state)));
             try (var live = cache.take(QuicVersion.VERSION_1, new byte[] { 1 })) {
                 assertNotNull(live);
             }

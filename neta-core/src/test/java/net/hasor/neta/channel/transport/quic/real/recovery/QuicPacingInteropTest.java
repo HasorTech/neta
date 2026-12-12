@@ -93,7 +93,7 @@ class QuicPacingInteropTest {
                     }, config).get(8, TimeUnit.SECONDS);
                 }
                 connection.ping(3000).get(4, TimeUnit.SECONDS);
-                QuicStreamChannel stream = connection.newBidiStream().get(3, TimeUnit.SECONDS);
+                QuicStreamChannel stream = connection.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 // Seed the recovery inputs after handshake so the real UDP flight
                 // starts with a grown window and a fractional RTT estimate.
                 QuicPacketNumberTestSupport.prepareSlowStartPacing(connection, WINDOW, FIRST_RTT_MILLIS, SECOND_RTT_MILLIS);

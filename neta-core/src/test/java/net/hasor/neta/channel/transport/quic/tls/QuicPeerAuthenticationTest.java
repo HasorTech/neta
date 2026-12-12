@@ -235,8 +235,13 @@ public class QuicPeerAuthenticationTest {
         QuicTlsEngine client = QuicTlsTestSupport.engine(QuicTlsTestSupport.clientConfig(), new QuicSoConfig(), null, true, "localhost");
         QuicTlsEngine server = QuicTlsTestSupport.engine(QuicTlsTestSupport.serverConfig(), new QuicSoConfig(), null);
         byte[] hello = client.generateClientHello();
-        int firstSuite = 4 + 2 + 32 + 1 + 2;
-        hello[firstSuite + 1] = 2; // TLS_AES_256_GCM_SHA384
+        // The ClientHello now offers AES-128-GCM and ChaCha20-Poly1305; rewrite the list to
+        // contain only TLS_AES_256_GCM_SHA384, which this stack does not implement.
+        int listLength = 4 + 2 + 32 + 1;
+        for (int i = 0; i < 2; i++) {
+            hello[listLength + 2 + i * 2] = 0x13;
+            hello[listLength + 3 + i * 2] = 0x02;
+        }
         QuicTlsAlertException alert = assertThrows(QuicTlsAlertException.class, () -> server.processClientHello(hello));
         assertEquals(40, QuicTlsAlertException.forHandshakeFailure(alert));
     }
@@ -705,7 +710,7 @@ public class QuicPeerAuthenticationTest {
     @Test
     public void wrongDnsNameCannotProduceApplicationKeys() throws Exception {
         SslCertConfig config = QuicTlsTestSupport.clientConfig();
-        config.setSniHostName("wrong.example");
+        config.setPeerHost("wrong.example");
         reject(config, "127.0.0.1");
     }
 

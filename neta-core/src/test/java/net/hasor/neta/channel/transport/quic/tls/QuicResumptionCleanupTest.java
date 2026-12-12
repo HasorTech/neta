@@ -6,9 +6,11 @@ package net.hasor.neta.channel.transport.quic.tls;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Optional;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.quic.QuicTlsTestSupport;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +19,27 @@ import static org.junit.jupiter.api.Assertions.*;
 class QuicResumptionCleanupTest {
     @TempDir
     Path directory;
+
+    @Test
+    void clientTicketMatchesBothSniAndReferenceIdentity() throws Exception {
+        var config = new SslCertConfig();
+        byte[] ticket = new byte[32];
+        new SecureRandom().nextBytes(ticket);
+        int version = QuicVersion.VERSION_1;
+        String alpn = "neta-quic-test";
+        String[] offered = { alpn };
+        var cache = QuicResumptionCache.CLIENT;
+        assertTrue(cache.put(version, ticket, new byte[32], 30, 0, config, "localhost", "routing.example", 443, alpn, QuicTlsTestSupport.certificate(), null, null, null, null, Optional.empty(), QuicCipher.TLS_AES_128_GCM_SHA256));
+        try {
+            assertNull(cache.takeClient(version, config, "other.example", "routing.example", 443, offered));
+            assertNull(cache.takeClient(version, config, "localhost", "other.example", 443, offered));
+            try (var session = cache.takeClient(version, config, "localhost", "routing.example", 443, offered)) {
+                assertNotNull(session);
+            }
+        } finally {
+            cache.discardClientTicket(version, ticket, config, "localhost", "routing.example", 443, alpn);
+        }
+    }
 
     @Test
     void missingCredentialDuringReloadClearsConsumedTicketSecret() throws Exception {

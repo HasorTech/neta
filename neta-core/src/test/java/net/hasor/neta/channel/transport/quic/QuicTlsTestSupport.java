@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
+import java.util.Optional;
 import java.util.function.LongSupplier;
 import javax.net.ssl.TrustManagerFactory;
 import net.hasor.neta.channel.NetListen;
@@ -41,7 +42,14 @@ public final class QuicTlsTestSupport {
      * false means server.
      */
     public static QuicTlsEngine engine(SslCertConfig certConfig, QuicSoConfig soConfig, SoChannel<?> channel, boolean clientMode) throws GeneralSecurityException {
-        return engine(certConfig, soConfig, channel, clientMode, channel != null && channel.getRemoteAddr() instanceof InetSocketAddress address ? address.getHostString() : null);
+        String peerHost = null;
+        if (clientMode && channel == null) {
+            // Engine-only handshakes have no socket address. Use the identity of the fixture certificate.
+            peerHost = "localhost";
+        } else if (clientMode && channel.getRemoteAddr() instanceof InetSocketAddress address) {
+            peerHost = address.getHostString();
+        }
+        return engine(certConfig, soConfig, channel, clientMode, peerHost);
     }
 
     public static QuicTlsEngine engine(SslCertConfig certConfig, QuicSoConfig soConfig, SoChannel<?> channel, boolean clientMode, String peerHost) throws GeneralSecurityException {
@@ -87,12 +95,14 @@ public final class QuicTlsTestSupport {
 
     public static QuicTicketPolicy withEarlyDataState(java.util.function.Supplier<byte[]> state) {
         return new QuicTicketPolicy() {
-            public byte[] snapshotForTicket(QuicTicketContext context) {
-                return state.get();
+            @Override
+            public QuicTicketDecision decideTicket(QuicTicketContext context) {
+                return QuicTicketDecision.allow(state.get());
             }
 
-            public boolean acceptEarlyData(QuicTicketContext context, byte[] savedState) {
-                return java.util.Arrays.equals(state.get(), savedState);
+            @Override
+            public boolean acceptRemoteTicket(QuicTicketContext context, Optional<byte[]> savedSnapshot) {
+                return savedSnapshot.filter(saved -> java.util.Arrays.equals(state.get(), saved)).isPresent();
             }
         };
     }

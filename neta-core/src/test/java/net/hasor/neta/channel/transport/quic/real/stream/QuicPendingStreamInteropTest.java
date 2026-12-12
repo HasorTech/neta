@@ -182,9 +182,9 @@ class QuicPendingStreamInteropTest {
                 connector.start();
                 channel = (QuicChannel) manager.connectAsync(socket.getLocalSocketAddress(), initializer, config).get(5, TimeUnit.SECONDS);
             }
-            CompletableFuture<Future<QuicStreamChannel>> first = CompletableFuture.supplyAsync(channel::newBidiStream);
+            CompletableFuture<Future<QuicStreamChannel>> first = CompletableFuture.supplyAsync(channel::newBidiStreamAsync);
             assertTrue(entered.await(4, TimeUnit.SECONDS), "First stream initializer was not called");
-            QuicStreamChannel higher = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            QuicStreamChannel higher = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             higher.sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
             assertEquals(1, higherStream.get(3, TimeUnit.SECONDS).getInputStream().read());
             var lower = lowerStream.get(3, TimeUnit.SECONDS);

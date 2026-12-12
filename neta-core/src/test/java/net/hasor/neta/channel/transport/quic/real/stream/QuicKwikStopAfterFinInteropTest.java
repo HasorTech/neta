@@ -94,7 +94,7 @@ class QuicKwikStopAfterFinInteropTest {
                     return false;
                 });
                 if (mode == Mode.CHILD) {
-                    var child = connection.newBidiStream().get(3, TimeUnit.SECONDS);
+                    var child = connection.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                     var writing = child.sendRawData(new byte[2300]);
                     child.shutdownOutput().get(3, TimeUnit.SECONDS);
                     writing.get(3, TimeUnit.SECONDS);

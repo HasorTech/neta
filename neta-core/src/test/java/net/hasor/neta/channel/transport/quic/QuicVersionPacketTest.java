@@ -5,6 +5,7 @@
 package net.hasor.neta.channel.transport.quic;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 import net.hasor.neta.channel.transport.quic.frame.codec.QuicControlFrames;
 import net.hasor.neta.channel.transport.quic.packet.QuicVersionNegotiation;
@@ -14,6 +15,19 @@ import static org.junit.jupiter.api.Assertions.*;
 public class QuicVersionPacketTest {
     private static byte[] hex(String value) {
         return QuicCrypto.hexToBytes(value);
+    }
+
+    @Test
+    public void decryptsRfc9001AppendixA5ChaChaPacket() throws Exception {
+        byte[] packet = hex("4cfe4189655e5cd55c41f69080575d7999c25a5bfb");
+        byte[] secret = hex("9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b");
+        QuicCipher cipher = QuicCipher.TLS_CHACHA20_POLY1305_SHA256;
+        byte[][] keys = QuicCrypto.derivePacketKeys(secret, QuicVersion.V1, cipher);
+        var parsed = QuicPacket.decryptShortHeaderPacket(packet, 0, packet.length, 0, keys[0], keys[1], keys[2], cipher, 654360563);
+
+        assertNotNull(parsed);
+        assertEquals(654360564, parsed.packetNumber);
+        assertArrayEquals(new byte[] { QuicFrameType.PING }, parsed.payload);
     }
 
     @Test

@@ -128,7 +128,7 @@ class QuicStreamChannelAsync implements AsyncChannel {
     @Override
     public boolean supportsOutputShutdown() {
         QuicChannelAsync connection = this.quicChannel.asyncChannel();
-        return connection.getHandshake().isSslEnabled() && !connection.isReceiveOnlyStream(this.streamId);
+        return !connection.isReceiveOnlyStream(this.streamId);
     }
 
     @Override
@@ -147,12 +147,15 @@ class QuicStreamChannelAsync implements AsyncChannel {
      */
     @Override
     public void close() throws IOException {
-        if (this.closed.compareAndSet(false, true)) {
-            if (!this.writing.get()) {
-                sendFin();
-            } else {
-                this.quicChannel.asyncChannel().wakeClosedStreamWriter(this.streamId);
-            }
+        if (!this.closed.compareAndSet(false, true)) {
+            return;
+        }
+
+        var connection = this.quicChannel.asyncChannel();
+        if (this.writing.get()) {
+            connection.wakeClosedStreamWriter(this.streamId);
+        } else if (connection.isOpen()) {
+            sendFin();
         }
     }
 

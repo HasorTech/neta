@@ -290,7 +290,9 @@ public class QuicVersionNegotiationTest {
             QuicSoConfig config = new QuicSoConfig();
             config.setSslConfig(QuicTlsTestSupport.clientConfig());
             if (ticketKey != null) {
-                assertTrue(QuicTicketTestSupport.rememberClientTicket(QuicVersion.VERSION_1, new byte[] { 1 }, ticketKey, 60, 0, config.getSslConfig(), "localhost", peer.getLocalPort(), "neta-quic-test", QuicTlsTestSupport.certificate(), null));
+                // The cached ticket and the connection must use the same certificate verification name.
+                config.getSslConfig().setPeerHost("localhost");
+                assertTrue(QuicTicketTestSupport.rememberClientTicket(QuicVersion.VERSION_1, new byte[] { 1 }, ticketKey, 60, 0, config.getSslConfig(), config.getSslConfig().getPeerHost(), peer.getLocalPort(), "neta-quic-test", QuicTlsTestSupport.certificate(), null));
             }
             client = new QuicAsyncClientChannel(1, local, context, peer.getLocalSocketAddress(), config);
             client.connectTo(c -> {

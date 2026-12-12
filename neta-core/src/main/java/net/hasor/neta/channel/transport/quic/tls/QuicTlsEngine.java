@@ -17,16 +17,18 @@ import java.security.cert.X509Certificate;
 import java.util.*;
 import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.CollectionUtils;
-import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.SoChannel;
 import net.hasor.neta.channel.transport.quic.*;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 import net.hasor.neta.channel.transport.quic.parameter.QuicLocalTransportParameters;
 import net.hasor.neta.channel.transport.quic.parameter.QuicTransportParameterReader;
 import net.hasor.neta.channel.transport.quic.parameter.QuicVersionInformation;
 import net.hasor.neta.codec.ssl.SslCertConfig;
+import net.hasor.neta.codec.ssl.SslCertHelper;
+import net.hasor.neta.codec.ssl.SslProtocol;
 import static net.hasor.neta.channel.transport.quic.tls.QuicTlsCertificate.*;
 import static net.hasor.neta.channel.transport.quic.tls.QuicTlsHandshakeEncoding.*;
 import static net.hasor.neta.channel.transport.quic.tls.QuicTlsHelloExtensions.*;
@@ -37,15 +39,13 @@ import static net.hasor.neta.channel.transport.quic.tls.QuicTlsKeySchedule.erase
 
 /**
  * Minimal pure-Java TLS 1.3 engine for QUIC, following RFC 8446 and RFC 9001, supporting both
- * client and server roles and providing X25519/P-256 key exchange plus AES-128-GCM encryption.
+ * client and server roles with X25519/P-256 key exchange and AES-128-GCM or ChaCha20-Poly1305 protection.
  * @author 赵永春 (zyc@hasor.net)
  */
 public class QuicTlsEngine {
     private static final Logger                       logger                         = Logger.getLogger(QuicTlsEngine.class);
     // ── TLS Constants ──────────────────────────────────────────────────
     private static final int                          TLS_VERSION_12                 = 0x0303; // legacy
-    // Cipher suite
-    private static final int                          TLS_AES_128_GCM_SHA256         = 0x1301;
     // Handshake types
     private static final int                          HT_SERVER_HELLO                = 0x02;
     private static final int                          HT_FINISHED                    = 0x14;
@@ -55,6 +55,8 @@ public class QuicTlsEngine {
     private static final int                          SIG_RSA_PKCS1_SHA256           = 0x0401; // Certificate signatures only.
     private static final byte[]                       SIGNATURE_ALGORITHMS_EXTENSION = { (byte) (EXT_SIGNATURE_ALGORITHMS >> 8), (byte) EXT_SIGNATURE_ALGORITHMS, 0, 8, 0, 6, (byte) (SIG_RSA_PSS_RSAE_SHA256 >> 8), (byte) SIG_RSA_PSS_RSAE_SHA256, (byte) (SIG_ECDSA_SECP256R1_SHA256 >> 8), (byte) SIG_ECDSA_SECP256R1_SHA256, (byte) (SIG_RSA_PKCS1_SHA256 >> 8), (byte) SIG_RSA_PKCS1_SHA256 };
     // ── State ──────────────────────────────────────────────────────────
+    private final        List<QuicCipher>             enabledCiphers;
+    private              QuicCipher                   negotiatedCipher               = QuicCipher.TLS_AES_128_GCM_SHA256;
     private final        QuicTlsIdentity              identity;
     private final        QuicLocalTransportParameters localParameters;
     private final        SslCertConfig                sslCertConfig;
@@ -108,23 +110,59 @@ public class QuicTlsEngine {
     private              byte[]                       clientFinishedMsg;        // client mode: the generated client Finished
     private              byte[]                       certificateRequestMsg;
     private final        String                       peerHost;
+    private final        String                       clientSniHost;
 
     public QuicTlsEngine(SslCertConfig certConfig, QuicLocalTransportParameters localParameters, SoChannel<?> channel, boolean clientMode, String peerHost, QuicVersion version, int originalVersion, QuicTlsCredentials credentials) throws GeneralSecurityException {
-        checkSslContext(certConfig);
+        checkSslConfig(certConfig);
         this.sslCertConfig = (certConfig != null) ? certConfig : new SslCertConfig();
+        this.enabledCiphers = enabledCiphers(this.sslCertConfig.getCiphers());
         this.localParameters = localParameters;
         this.channel = channel;
         this.quicVersion = version;
         this.originalVersion = originalVersion;
         this.firstFlightVersion = version.getVersion();
         this.clientMode = clientMode;
-        this.peerHost = StringUtils.defaultIfEmpty(this.sslCertConfig.getSniHostName(), peerHost);
+        this.peerHost = clientMode ? SslCertHelper.resolvePeerHost(this.sslCertConfig, peerHost) : null;
+        this.clientSniHost = clientMode ? SslCertHelper.resolveClientSni(this.sslCertConfig, this.peerHost) : null;
         this.identity = new QuicTlsIdentity(this.sslCertConfig, credentials, clientMode, this.peerHost);
+    }
+
+    private static List<QuicCipher> enabledCiphers(String[] configured) throws GeneralSecurityException {
+        if (configured == null || configured.length == 0) {
+            return List.of(QuicCipher.values());
+        }
+
+        List<QuicCipher> enabled = new ArrayList<>();
+        for (String name : configured) {
+            QuicCipher match = null;
+            for (QuicCipher cipher : QuicCipher.values()) {
+                if (StringUtils.equalsIgnoreCase(cipher.name(), name)) {
+                    match = cipher;
+                    break;
+                }
+            }
+            if (match == null) {
+                throw new GeneralSecurityException("Unsupported QUIC cipher suite: " + name);
+            }
+            if (!enabled.contains(match)) {
+                enabled.add(match);
+            }
+        }
+        return List.copyOf(enabled);
     }
 
     public static void checkSslContext(SslCertConfig config) throws GeneralSecurityException {
         if (config != null && config.getSslContext() != null) {
             throw new GeneralSecurityException("The configured SSLContext does not expose QUIC traffic secrets. " + "Configure QUIC with the key and trust material on SslCertConfig.");
+        }
+    }
+
+    /** Validates the TLS settings before starting a QUIC listener or handshake. */
+    public static void checkSslConfig(SslCertConfig config) throws GeneralSecurityException {
+        checkSslContext(config);
+        String[] protocols = config == null ? null : config.getProtocols();
+        if (protocols != null && Arrays.stream(protocols).noneMatch(protocol -> StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol))) {
+            throw new GeneralSecurityException("QUIC requires TLSv1.3 in the enabled TLS protocols");
         }
     }
 
@@ -186,7 +224,7 @@ public class QuicTlsEngine {
         if (!this.sessionResumed && offeredSignatures.isEmpty()) {
             throw new QuicTlsAlertException(109, "Certificate authentication requires signature_algorithms");
         }
-        int signatureScheme = this.sessionResumed ? -1 : this.identity.selectRequiredServerCredential(offeredSignatures, certificateSignatures);
+        int signatureScheme = this.sessionResumed ? -1 : this.identity.selectRequiredServerCredential(this.peerSniHost, offeredSignatures, certificateSignatures);
 
         // Add ClientHello to the transcript.
         transcriptHash.update(clientHello);
@@ -312,6 +350,11 @@ public class QuicTlsEngine {
         return flight.put(this.serverFinishedMsg).array();
     }
 
+    /** RFC 8446 Section 2: the AEAD selected in the handshake; drives packet protection. */
+    public QuicCipher negotiatedCipher() {
+        return this.negotiatedCipher;
+    }
+
     public byte[][] getClientHandshakeKeys() {
         return this.keySchedule.clientHandshakeKeys();
     }
@@ -354,36 +397,34 @@ public class QuicTlsEngine {
 
     private boolean acceptsEarlyData(QuicResumptionCache.Session session) {
         try {
-            return this.ticketPolicy != null && this.ticketPolicy.acceptEarlyData(ticketContext(session.alpn), session.ticketState.clone());
+            if (this.ticketPolicy == null) {
+                return this.clientMode;
+            }
+            QuicTicketContext context = ticketContext(session.alpn);
+            return this.ticketPolicy.decideTicket(context).isAllowed() && this.ticketPolicy.acceptRemoteTicket(context, session.ticketSnapshot());
         } catch (RuntimeException failure) {
             logger.warn("Early data policy failed; declining early data", failure);
             return false;
         }
     }
 
-    public byte[] snapshotTicketApplicationState() {
-        if (this.clientMode || !this.keySchedule.hasResumptionSecret() || this.serverResumptionCache == null || !this.peerOffersPskDhe) {
-            return null;
-        }
-        if (this.ticketPolicy == null) {
-            return null;
+    /** Captures the application policy before accept callbacks can change the connection. */
+    public QuicTicketDecision decideNewSessionTicket() {
+        if (this.clientMode || !this.keySchedule.hasResumptionSecret() || this.serverResumptionCache == null || !this.peerOffersPskDhe || this.ticketPolicy == null) {
+            return QuicTicketDecision.REJECT;
         }
 
         try {
-            byte[] state = this.ticketPolicy.snapshotForTicket(ticketContext(this.negotiatedAlpn));
-            if (state != null && state.length > QuicResumptionCache.MAX_APPLICATION_STATE_BYTES) {
-                logger.warn("Application ticket state exceeds 65535 bytes; disabling early data for this ticket");
-                return null;
-            }
-            return state == null ? null : state.clone();
+            return Objects.requireNonNull(this.ticketPolicy.decideTicket(ticketContext(this.negotiatedAlpn)), "ticket decision");
         } catch (RuntimeException failure) {
-            logger.warn("Could not capture application state; issuing a resumption-only ticket", failure);
-            return null;
+            logger.warn("Could not decide early data policy; issuing a resumption-only ticket", failure);
+            return QuicTicketDecision.REJECT;
         }
     }
 
     private java.util.function.Predicate<java.util.Map<Integer, Long>> clientEarlyData;
     private String                                                     offeredEarlyAlpn;
+    private QuicCipher                                                 offeredEarlyCipher;
     private java.util.Map<Integer, Long>                               offeredEarlyLimits;
     private boolean                                                    acceptedClientEarlyData;
 
@@ -395,13 +436,17 @@ public class QuicTlsEngine {
         return this.acceptedClientEarlyData;
     }
 
+    public QuicCipher clientEarlyCipher() {
+        return this.offeredEarlyCipher;
+    }
+
     public byte[][] clientEarlyWriteKeys(byte[] hello) throws Exception {
         if (this.offeredEarlyAlpn == null) {
             return null;
         }
         byte[] traffic = QuicResumptionSecrets.clientEarlyTraffic(this.resumptionPsk, QuicCrypto.sha256(hello));
         try {
-            return QuicCrypto.derivePacketKeys(traffic, this.quicVersion);
+            return QuicCrypto.derivePacketKeys(traffic, this.quicVersion, this.offeredEarlyCipher);
         } finally {
             eraseSecret(traffic);
         }
@@ -493,6 +538,11 @@ public class QuicTlsEngine {
         return peerSniHost;
     }
 
+    /** Returns the reference identity used by the client to verify the server. */
+    public String getPeerHost() {
+        return this.peerHost;
+    }
+
     private boolean parseClientHello(byte[] msg, BitSet offeredSignatures, BitSet certificateSignatures) throws QuicTlsAlertException, QuicException {
         if (msg.length < 4) {
             return false;
@@ -536,24 +586,32 @@ public class QuicTlsEngine {
         if (csLen < 2 || (csLen & 1) != 0 || csLen >= end - pos) {
             throw new QuicTlsAlertException(50, "Invalid ClientHello cipher suite list length");
         }
-        boolean foundAes128 = false;
+        Set<QuicCipher> offeredCiphers = EnumSet.noneOf(QuicCipher.class);
         for (int i = 0; i < csLen; i += 2) {
-            int cs = ((msg[pos + i] & 0xFF) << 8) | (msg[pos + i + 1] & 0xFF);
-            if (cs == TLS_AES_128_GCM_SHA256) {
-                foundAes128 = true;
-                break;
+            int suite = ((msg[pos + i] & 0xFF) << 8) | (msg[pos + i + 1] & 0xFF);
+            QuicCipher cipher = QuicCipher.fromSuite(suite);
+            if (cipher != null) {
+                offeredCiphers.add(cipher);
             }
         }
+
+        QuicCipher selectedCipher = this.enabledCiphers.stream().filter(offeredCiphers::contains).findFirst().orElse(null);
         pos += csLen;
         int compLen = msg[pos++] & 255;
         if (compLen > end - pos) {
             throw new QuicTlsAlertException(50, "Truncated ClientHello compression methods");
         }
+
         boolean nullCompression = compLen == 1 && msg[pos] == 0;
         pos = checkHelloVersion(msg, pos + compLen, end, true);
-        if (!foundAes128) {
+        if (selectedCipher == null) {
             throw new QuicTlsAlertException(40, "No mutually supported cipher suite");
         }
+        if (this.helloRetried && selectedCipher != this.negotiatedCipher) {
+            throw new QuicTlsAlertException(47, "ClientHello changed the selected cipher after HelloRetryRequest");
+        }
+        this.negotiatedCipher = selectedCipher;
+
         if (!nullCompression) {
             throw new QuicTlsAlertException(47, "TLS 1.3 requires exactly one null compression method");
         }
@@ -750,7 +808,7 @@ public class QuicTlsEngine {
                                 throw new QuicTlsAlertException(51, "Invalid PSK binder");
                             }
                             QuicResumptionCache.Session claimed = null;
-                            if (candidate.credentialsUnchanged() && this.identity.serverSessionMatches(candidate.localChain(), offeredSignatures, certificateSignatures) && this.identity.previousClientMatches(candidate.peerChain())) {
+                            if (candidate.credentialsUnchanged() && this.identity.serverSessionMatches(candidate.localChain(), this.peerSniHost, offeredSignatures, certificateSignatures) && this.identity.previousClientMatches(candidate.peerChain())) {
                                 if (owned) {
                                     claimed = this.serverResumptionCache.takeIfUnchanged(candidate);
                                 } else if (this.serverResumptionCache.canResumeClaimed(candidate)) {
@@ -767,10 +825,10 @@ public class QuicTlsEngine {
                                 this.resumptionPsk = secret.clone();
                                 this.sessionResumed = true;
                                 this.selectedPskIdentity = index;
-                                if (offeredEarlyData && index == 0 && !this.helloRetried && this.keyExchange.hasPeerShare() && this.firstFlightVersion == this.quicVersion.getVersion() && claimed.ticketState != null && this.serverResumptionCache.freshForEarlyData(claimed, obfuscatedAge) && QuicTransportParameterReader.permitsRememberedLimits(claimed.earlyDataParameters, QuicTransportParameterReader.rememberForEarlyData(encodeTransportParams())) && acceptsEarlyData(claimed)) {
+                                if (offeredEarlyData && claimed.cipher == this.negotiatedCipher && index == 0 && !this.helloRetried && this.keyExchange.hasPeerShare() && this.firstFlightVersion == this.quicVersion.getVersion() && this.serverResumptionCache.freshForEarlyData(claimed, obfuscatedAge) && QuicTransportParameterReader.permitsRememberedLimits(claimed.earlyDataParameters, QuicTransportParameterReader.rememberForEarlyData(encodeTransportParams())) && acceptsEarlyData(claimed)) {
                                     byte[] traffic = QuicResumptionSecrets.clientEarlyTraffic(secret, QuicCrypto.sha256(hello));
                                     try {
-                                        this.earlyReadKeys = QuicCrypto.derivePacketKeys(traffic, this.quicVersion);
+                                        this.earlyReadKeys = QuicCrypto.derivePacketKeys(traffic, this.quicVersion, this.negotiatedCipher);
                                     } finally {
                                         eraseSecret(traffic);
                                     }
@@ -819,7 +877,7 @@ public class QuicTlsEngine {
         out.write(0);
 
         // cipher_suite
-        writeUint16(out, TLS_AES_128_GCM_SHA256);
+        writeUint16(out, this.negotiatedCipher.suite);
 
         // legacy_compression_method
         out.write(0x00);
@@ -876,7 +934,9 @@ public class QuicTlsEngine {
 
     private byte[] buildEncryptedExtensions() throws Exception {
         String selected = selectServerAlpn();
-        boolean acknowledgeSni = this.peerSniHost != null && StringUtils.isNotEmpty(this.sslCertConfig.getSniHostName());
+        boolean matchedConfiguredName = this.peerSniHost != null && StringUtils.isNotEmpty(this.sslCertConfig.getSniHostName());
+        boolean matchedCertificateName = !this.sessionResumed && this.identity.matchesServerCertificateName(this.peerSniHost);
+        boolean acknowledgeSni = matchedConfiguredName || matchedCertificateName;
         return QuicTlsEncryptedExtensions.encode(selected, acknowledgeSni, this.earlyReadKeys != null, encodeTransportParams());
     }
 
@@ -902,7 +962,7 @@ public class QuicTlsEngine {
         try {
             earlySecret = QuicTlsKeySchedule.deriveEarlySecret(this.sessionResumed, this.resumptionPsk);
             eraseConsumedResumptionPsk();
-            this.keySchedule.deriveHandshakeSecrets(earlySecret, this.sharedSecret, this.transcriptHash, this.quicVersion);
+            this.keySchedule.deriveHandshakeSecrets(earlySecret, this.sharedSecret, this.transcriptHash, this.quicVersion, this.negotiatedCipher);
         } finally {
             eraseSecret(earlySecret);
             discardEphemeralSecrets();
@@ -948,7 +1008,7 @@ public class QuicTlsEngine {
         }
     }
 
-    public byte[] issueNewSessionTicket(byte[] ticketState) throws Exception {
+    public byte[] issueNewSessionTicket(QuicTicketDecision decision) throws Exception {
         if (this.clientMode || !this.keySchedule.hasResumptionSecret() || this.serverResumptionCache == null) {
             return null;
         }
@@ -962,11 +1022,12 @@ public class QuicTlsEngine {
         random.nextBytes(nonce);
         random.nextBytes(ticket);
         long ageAdd = Integer.toUnsignedLong(random.nextInt());
-        boolean permitsEarlyData = ticketState != null;
+        boolean permitsEarlyData = decision.isAllowed();
         byte[] psk = null;
         try {
             psk = deriveTicketPsk(nonce);
-            if (!this.serverResumptionCache.put(this.quicVersion.getVersion(), ticket, psk, 86400, ageAdd, this.sslCertConfig, this.peerSniHost, this.resumptionLocalPort, this.negotiatedAlpn, this.identity.peerCertChain(), this.identity.localCertChain(), null, null, permitsEarlyData ? QuicTransportParameterReader.rememberForEarlyData(encodeTransportParams()) : null, ticketState)) {
+            var earlyDataParameters = permitsEarlyData ? QuicTransportParameterReader.rememberForEarlyData(encodeTransportParams()) : null;
+            if (!this.serverResumptionCache.put(this.quicVersion.getVersion(), ticket, psk, 86400, ageAdd, this.sslCertConfig, this.peerSniHost, this.resumptionLocalPort, this.negotiatedAlpn, this.identity.peerCertChain(), this.identity.localCertChain(), null, null, earlyDataParameters, decision.snapshot(), this.negotiatedCipher)) {
                 return null;
             }
         } finally {
@@ -997,12 +1058,12 @@ public class QuicTlsEngine {
         byte[] ticket = new byte[Short.toUnsignedInt(fields.getShort())];
         fields.get(ticket);
         if (lifetime == 0) {
-            QuicResumptionCache.CLIENT.discardClientTicket(this.quicVersion.getVersion(), ticket, this.sslCertConfig, this.peerHost, peerPort, this.negotiatedAlpn);
+            QuicResumptionCache.CLIENT.discardClientTicket(this.quicVersion.getVersion(), ticket, this.sslCertConfig, this.peerHost, this.clientSniHost, peerPort, this.negotiatedAlpn);
             return;
         }
         byte[] psk = deriveTicketPsk(nonce);
         try {
-            QuicResumptionCache.CLIENT.put(this.quicVersion.getVersion(), ticket, psk, lifetime, ageAdd, this.sslCertConfig, this.peerHost, peerPort, this.negotiatedAlpn, this.identity.peerCertChain(), this.identity.localCertChain(), this.identity.clientSelectionTypes(), this.identity.clientSelectionAuthorities(), permitsEarlyData && this.peerQuicTransportParams != null ? QuicTransportParameterReader.rememberForEarlyData(this.peerQuicTransportParams) : null);
+            QuicResumptionCache.CLIENT.put(this.quicVersion.getVersion(), ticket, psk, lifetime, ageAdd, this.sslCertConfig, this.peerHost, this.clientSniHost, peerPort, this.negotiatedAlpn, this.identity.peerCertChain(), this.identity.localCertChain(), this.identity.clientSelectionTypes(), this.identity.clientSelectionAuthorities(), permitsEarlyData && this.peerQuicTransportParams != null ? QuicTransportParameterReader.rememberForEarlyData(this.peerQuicTransportParams) : null, Optional.empty(), this.negotiatedCipher);
         } finally {
             Arrays.fill(psk, (byte) 0);
         }
@@ -1069,7 +1130,7 @@ public class QuicTlsEngine {
         String[] offeredAlpn = this.sslCertConfig.getAppProtocol();
         // Bound the number of candidates even while other handshakes are adding new tickets.
         for (int remaining = cache.size(); remaining > 0; remaining--) {
-            QuicResumptionCache.Session candidate = cache.takeClient(this.firstFlightVersion, this.sslCertConfig, this.peerHost, this.resumptionPeerPort, offeredAlpn);
+            QuicResumptionCache.Session candidate = cache.takeClient(this.firstFlightVersion, this.sslCertConfig, this.peerHost, this.clientSniHost, this.resumptionPeerPort, offeredAlpn);
             if (candidate == null || tryClientResumption(candidate)) {
                 return;
             }
@@ -1211,9 +1272,14 @@ public class QuicTlsEngine {
         if (sessionLength != 0) {
             throw new QuicTlsAlertException(47, "ServerHello did not echo the empty legacy session ID");
         }
-        if (cipherSuite != TLS_AES_128_GCM_SHA256) {
+        QuicCipher selectedCipher = QuicCipher.fromSuite(cipherSuite);
+        if (selectedCipher == null || !this.enabledCiphers.contains(selectedCipher)) {
             throw new QuicTlsAlertException(47, "Server selected an unoffered cipher suite");
         }
+        if (this.helloRetried && selectedCipher != this.negotiatedCipher) {
+            throw new QuicTlsAlertException(47, "Server changed the cipher after HelloRetryRequest");
+        }
+        this.negotiatedCipher = selectedCipher;
         if (compression != 0) {
             throw new QuicTlsAlertException(47, "TLS 1.3 requires null compression in ServerHello");
         }
@@ -1482,10 +1548,11 @@ public class QuicTlsEngine {
         // legacy_session_id
         out.write(0);
 
-        // cipher_suites: TLS_AES_128_GCM_SHA256
-        out.write(0x00);
-        out.write(0x02); // length = 2
-        writeUint16(out, TLS_AES_128_GCM_SHA256);
+        // cipher_suites
+        writeUint16(out, this.enabledCiphers.size() * 2);
+        for (QuicCipher cipher : this.enabledCiphers) {
+            writeUint16(out, cipher.suite);
+        }
 
         // legacy_compression_methods: null
         out.write(0x01); // length = 1
@@ -1509,8 +1576,8 @@ public class QuicTlsEngine {
         ByteArrayOutputStream exts = new ByteArrayOutputStream(512);
 
         // 1. SNI (server_name) extension
-        String sniHost = StringUtils.isEmpty(this.peerHost) || JsseUtils.isIpHost(this.peerHost) ? null : dnsName(this.peerHost);
-        if (sniHost != null && !JsseUtils.isIpHost(sniHost)) {
+        String sniHost = this.clientSniHost;
+        if (sniHost != null) {
             byte[] hostBytes = sniHost.getBytes(StandardCharsets.US_ASCII);
             // ServerNameList structure: list_length(2) + type(1) + name_length(2) + name.
             int sniListLen = 1 + 2 + hostBytes.length;
@@ -1589,8 +1656,11 @@ public class QuicTlsEngine {
             discardOfferedResumption();
         }
         this.offeredEarlyAlpn = null;
-        if (!this.helloRetried && this.clientEarlyData != null && this.resumptionSession != null && this.firstFlightVersion == this.quicVersion.getVersion() && this.clientEarlyData.test(this.resumptionSession.earlyDataParameters)) {
+        this.offeredEarlyCipher = null;
+        boolean canOfferEarlyData = !this.helloRetried && this.clientEarlyData != null && this.resumptionSession != null && this.enabledCiphers.contains(this.resumptionSession.cipher) && this.firstFlightVersion == this.quicVersion.getVersion();
+        if (canOfferEarlyData && this.clientEarlyData.test(this.resumptionSession.earlyDataParameters) && acceptsEarlyData(this.resumptionSession)) {
             this.offeredEarlyAlpn = this.resumptionSession.alpn;
+            this.offeredEarlyCipher = this.resumptionSession.cipher;
             this.offeredEarlyLimits = this.resumptionSession.earlyDataParameters;
             exts.writeBytes(new byte[] { 0, EXT_EARLY_DATA, 0, 0 });
         }
@@ -1609,7 +1679,7 @@ public class QuicTlsEngine {
     }
 
     private void parseEncryptedExtensions(byte[] message) throws QuicTlsAlertException {
-        QuicTlsEncryptedExtensions selected = QuicTlsEncryptedExtensions.decode(message, this.offeredAlpnProtocols, this.offeredEarlyAlpn, this.peerSniHost != null, this.helloRetried, this.sessionResumed && this.firstFlightVersion == this.quicVersion.getVersion());
+        QuicTlsEncryptedExtensions selected = QuicTlsEncryptedExtensions.decode(message, this.offeredAlpnProtocols, this.offeredEarlyAlpn, this.peerSniHost != null, this.helloRetried, this.sessionResumed && this.negotiatedCipher == this.offeredEarlyCipher && this.firstFlightVersion == this.quicVersion.getVersion());
         this.negotiatedAlpn = selected.getProtocol();
         this.peerQuicTransportParams = selected.getTransportParameters();
         this.acceptedClientEarlyData = selected.isEarlyDataAccepted();

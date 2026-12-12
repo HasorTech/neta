@@ -174,7 +174,7 @@ class QuicKwikIdleStreamInteropTest {
                         streamId = bidi ? channel.allocateBidiStreamId() : channel.allocateUniStreamId();
                         channel.sendData(QuicMessage.of(streamId, ByteBuf.wrap(payload.clone()))).get(5, TimeUnit.SECONDS);
                     } else {
-                        var stream = bidi ? channel.newBidiStream().get(3, TimeUnit.SECONDS) : channel.newUniStream().get(3, TimeUnit.SECONDS);
+                        var stream = bidi ? channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS) : channel.newUniStreamAsync().get(3, TimeUnit.SECONDS);
                         streamId = stream.getStreamId();
                         stream.sendData(new String(payload, StandardCharsets.US_ASCII)).get(5, TimeUnit.SECONDS);
                     }

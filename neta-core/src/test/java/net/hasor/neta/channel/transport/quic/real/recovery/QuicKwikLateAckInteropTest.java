@@ -68,7 +68,7 @@ class QuicKwikLateAckInteropTest {
                     }
                 });
                 channel.ping(3000).get(4, TimeUnit.SECONDS);
-                var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 socket.arm(peer, stream.getStreamId());
                 if (pto) {
                     stream.sendData(payload + "\n").get(3, TimeUnit.SECONDS);

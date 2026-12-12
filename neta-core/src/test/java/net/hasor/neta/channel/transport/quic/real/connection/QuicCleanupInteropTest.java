@@ -74,7 +74,7 @@ class QuicCleanupInteropTest {
                     channel = (QuicChannel) manager.connectAsync(socket.getLocalSocketAddress(), initializer, settings).get(8, TimeUnit.SECONDS);
                 }
                 channel.ping(3000).get(4, TimeUnit.SECONDS);
-                var stream = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 stream.sendData("cleanup-check\n").get(3, TimeUnit.SECONDS);
                 echoSent.get(5, TimeUnit.SECONDS);
                 assertEquals("cleanup-check", echoed.get(5, TimeUnit.SECONDS));

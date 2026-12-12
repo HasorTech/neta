@@ -70,7 +70,7 @@ class QuicKwikKeyUpdateInteropTest {
 
                 var incoming = new CompletableFuture<QuicStream>();
                 peer.setPeerInitiatedStreamCallback(incoming::complete);
-                var outbound = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+                var outbound = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
                 outbound.sendData("confirmed-phase\n").get(3, TimeUnit.SECONDS);
                 byte[] expected = "confirmed-phase\n".getBytes(US_ASCII);
                 assertArrayEquals(expected, incoming.get(3, TimeUnit.SECONDS).getInputStream().readNBytes(expected.length));

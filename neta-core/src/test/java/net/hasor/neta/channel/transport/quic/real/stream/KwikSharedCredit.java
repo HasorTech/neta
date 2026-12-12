@@ -60,8 +60,8 @@ final class KwikSharedCredit {
             writeA = channel.sendData(priority ? one.withPriority(7) : one);
             writeB = channel.sendData(priority ? two.withPriority(0) : two);
         } else {
-            var one = channel.newBidiStream().get(3, TimeUnit.SECONDS);
-            var two = channel.newBidiStream().get(3, TimeUnit.SECONDS);
+            var one = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
+            var two = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);
             if (priority) {
                 one.setPriority(7);
                 two.setPriority(0);

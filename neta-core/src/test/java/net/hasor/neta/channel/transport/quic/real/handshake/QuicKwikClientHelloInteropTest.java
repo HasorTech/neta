@@ -47,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class QuicKwikClientHelloInteropTest {
     @ParameterizedTest
-    @CsvSource({ "V1,dns", "V2,dns", "V1,ip", "V2,ip", "V1,idn", "V2,idn", "V1,numericPeer", "V2,numericPeer" })
+    @CsvSource({ "V1,dns", "V2,dns", "V1,ip", "V2,ip", "V1,idn", "V2,idn", "V1,numericPeer", "V2,numericPeer", "V1,split", "V2,split" })
     void clientHelloUsesSharedNameRulesAndEmptySessionId(QuicVersion version, String mode) throws Exception {
         var trace = new InitialHelloTrace();
         var manager = new NetManager();
@@ -56,14 +56,20 @@ class QuicKwikClientHelloInteropTest {
         String expected = switch (mode) {
             case "idn" -> "xn--bcher-kva.example";
             case "dns" -> "localhost";
+            case "split" -> "routing.example";
             default -> null;
         };
         settings.getSslConfig().setSniHostName(switch (mode) {
             case "idn" -> "bücher.example.";
             case "ip" -> "127.0.0.1";
+            case "split" -> "routing.example";
             default -> null;
         });
+        if ("split".equals(mode)) {
+            settings.getSslConfig().setPeerHost("localhost");
+        }
         if ("idn".equals(mode)) {
+            settings.getSslConfig().setPeerHost("bücher.example.");
             serverTls.setCertChainDirect(new X509Certificate[] { idnCertificate });
             KeyStore roots = KeyStore.getInstance("PKCS12");
             roots.load(null, null);
@@ -76,7 +82,7 @@ class QuicKwikClientHelloInteropTest {
             peer.registerApplicationProtocol(KwikEndpoints.ALPN, (alpn, connection) -> new ApplicationProtocolConnection() {
             });
             peer.start();
-            String hostname = "numericPeer".equals(mode) ? null : "localhost";
+            String hostname = "numericPeer".equals(mode) || "split".equals(mode) ? null : "localhost";
             var address = InetAddress.getByAddress(hostname, new byte[] { 127, 0, 0, 1 });
             var channel = (QuicChannel) manager.connectAsync(new InetSocketAddress(address, socket.getLocalPort()), ctx -> {
             }, settings).get(5, TimeUnit.SECONDS);
@@ -85,6 +91,11 @@ class QuicKwikClientHelloInteropTest {
             var names = hello.getExtensions().stream().filter(ServerNameExtension.class::isInstance).map(ServerNameExtension.class::cast).map(ServerNameExtension::getHostName).toList();
             assertEquals(expected == null ? List.of() : List.of(expected), names);
             assertEquals(expected, channel.getSslContext().getSniHostName());
+            assertEquals(switch (mode) {
+                case "numericPeer" -> "127.0.0.1";
+                case "idn" -> "xn--bcher-kva.example";
+                default -> "localhost";
+            }, channel.getSslContext().getPeerHost());
             assertEquals(serverTls.getCertChainDirect()[0], channel.getSslContext().getPeerCertificates()[0]);
             channel.ping(2000).get(3, TimeUnit.SECONDS);
         } finally {

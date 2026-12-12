@@ -6,11 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic.tls;
+
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 
 /** Derives and owns TLS 1.3 traffic, master, and resumption secrets in QUIC. */
@@ -30,7 +32,7 @@ final class QuicTlsKeySchedule {
         return QuicCrypto.hkdfExtract(zeroKey, resumed ? psk : zeroKey);
     }
 
-    void deriveHandshakeSecrets(byte[] earlySecret, byte[] sharedSecret, MessageDigest transcript, QuicVersion version) throws Exception {
+    void deriveHandshakeSecrets(byte[] earlySecret, byte[] sharedSecret, MessageDigest transcript, QuicVersion version, QuicCipher cipher) throws Exception {
         byte[] zeroKey = new byte[32];
         byte[] derivedSecret = null;
         byte[] handshakeSecret = null;
@@ -48,8 +50,8 @@ final class QuicTlsKeySchedule {
             byte[] chShHash = ((MessageDigest) transcript.clone()).digest();
             clientSecret = QuicCrypto.deriveSecret(handshakeSecret, "c hs traffic", chShHash);
             serverSecret = QuicCrypto.deriveSecret(handshakeSecret, "s hs traffic", chShHash);
-            clientKeys = QuicCrypto.derivePacketKeys(clientSecret, version);
-            serverKeys = QuicCrypto.derivePacketKeys(serverSecret, version);
+            clientKeys = QuicCrypto.derivePacketKeys(clientSecret, version, cipher);
+            serverKeys = QuicCrypto.derivePacketKeys(serverSecret, version, cipher);
             derivedFromHandshake = QuicCrypto.deriveSecret(handshakeSecret, "derived", emptyHash);
             master = QuicCrypto.hkdfExtract(derivedFromHandshake, zeroKey);
 
