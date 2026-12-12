@@ -8,6 +8,8 @@
 package net.hasor.neta.codec.http.h3;
 import java.util.HashMap;
 import java.util.Map;
+import net.hasor.cobble.StringUtils;
+
 /**
  * RFC 9204 附录 A 定义的 QPACK 静态表。
  * <p>
@@ -177,12 +179,13 @@ public final class QpackStaticTable {
         Integer idx = NAME_VALUE_INDEX_MAP.get(key);
         if (idx != null) {
             QpackHeaderField f = STATIC_TABLE[idx];
-            if (f.name().equals(name) && f.value().equals(value)) {
+            if (StringUtils.equals(f.name(), name) && StringUtils.equals(f.value(), value)) {
                 return idx;
             }
+
             // 哈希碰撞时回退为线性扫描，这种情况极少发生。
             for (int i = 0; i < STATIC_TABLE.length; i++) {
-                if (STATIC_TABLE[i].name().equals(name) && STATIC_TABLE[i].value().equals(value)) {
+                if (StringUtils.equals(STATIC_TABLE[i].name(), name) && StringUtils.equals(STATIC_TABLE[i].value(), value)) {
                     return i;
                 }
             }

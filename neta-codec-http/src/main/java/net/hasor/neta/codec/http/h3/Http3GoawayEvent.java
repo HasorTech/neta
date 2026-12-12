@@ -8,37 +8,33 @@
 package net.hasor.neta.codec.http.h3;
 import java.util.Arrays;
 import net.hasor.neta.codec.http.AbstractHttpEvent;
+
 /**
- * 当远端发送 GOAWAY 时发布的连接级优雅关闭信号。
- * <p>
- * 该事件可同时用于 HTTP/2 和 HTTP/3。{@link #lastAcceptedId()} 的含义取决于底层协议：
- * <ul>
- * <li>HTTP/2：最后一个仍被接受的 stream ID</li>
- * <li>HTTP/3：GOAWAY 中编码的最后一个仍被接受的请求或 push 标识</li>
- * </ul>
+ * 当远端发送 HTTP/3 GOAWAY 时发布的连接级优雅关闭信号。
+ * 服务端发送请求流 ID，客户端发送 push ID。
  */
-public class HttpConnectionGoAwayEvent extends AbstractHttpEvent {
-    private final long   lastAcceptedId;
+public class Http3GoawayEvent extends AbstractHttpEvent {
+    private final long   goAwayId;
     private final long   errorCode;
     private final byte[] debugData;
 
     /**
      * 创建一个连接级 GOAWAY 事件。
-     * @param lastAcceptedId 最后一个仍被接受的标识
+     * @param goAwayId GOAWAY 帧携带的 ID
      * @param errorCode 协议错误码
      * @param debugData 调试数据
      */
-    public HttpConnectionGoAwayEvent(long lastAcceptedId, long errorCode, byte[] debugData) {
-        this.lastAcceptedId = lastAcceptedId;
+    public Http3GoawayEvent(long goAwayId, long errorCode, byte[] debugData) {
+        this.goAwayId = goAwayId;
         this.errorCode = errorCode;
         this.debugData = debugData == null ? new byte[0] : Arrays.copyOf(debugData, debugData.length);
     }
 
     /**
-     * 返回对端在 GOAWAY 之后仍接受的最后一个标识。
+     * 返回 GOAWAY 帧携带的排他上界。ID 等于或大于该值的请求或 push 不会被对端处理。
      */
-    public long lastAcceptedId() {
-        return this.lastAcceptedId;
+    public long goAwayId() {
+        return this.goAwayId;
     }
 
     /**

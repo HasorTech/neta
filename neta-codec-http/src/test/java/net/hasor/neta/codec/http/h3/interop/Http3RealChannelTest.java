@@ -5,17 +5,11 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-package net.hasor.neta.codec.http.h3;
-
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-
+package net.hasor.neta.codec.http.h3.interop;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-
-import org.junit.Test;
-
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
@@ -26,6 +20,12 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
 import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.h3.Http3FrameDuplex;
+import net.hasor.neta.codec.http.h3.Http3FrameType;
+import net.hasor.neta.codec.http.h3.Http3ObjectDuplex;
+import net.hasor.neta.codec.http.h3.Http3Settings;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * HTTP/3 bidirectional integration tests using Virtual Channel (neta-to-neta).
@@ -44,6 +44,28 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         }, VrtSoConfig.asServer());
     }
 
+    @Test
+    public void standaloneWireStartsWithTheMessage() throws Throwable {
+        Http3Settings settings = new Http3Settings().qpackMaxTableCapacity(63).maxFieldSectionSize(1024);
+        autoCloseNeta(neta -> {
+            var pipe = openVirtualPipe(neta, ctx -> {
+                ctx.addLast("h3-frame", new Http3FrameDuplex(true, settings));
+                ctx.addLast("h3-object", new Http3ObjectDuplex(true, settings));
+            }, VrtSoConfig.asServer());
+            var response = new DefaultFullHttpResponse(HttpVersion.HTTP_3_0, HttpStatus.OK, ByteBuf.EMPTY);
+            response.streamId(4);
+            List<ByteBuf> output = sendAndOutBound(pipe, response);
+            try {
+                byte[] wire = output.get(0).asByteArray();
+                // SETTINGS belong to the connection's control stream; a channel without QUIC transport
+                // carries only the message frames, so the wire starts with HEADERS.
+                assertEquals(Http3FrameType.HEADERS, wire[0] & 0xFF);
+            } finally {
+                output.forEach(ByteBuf::release);
+            }
+        });
+    }
+
     private static VrtChannel openClient(NetManager neta) throws Throwable {
         return (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
             ctx.addLast("h3-frame", new Http3FrameDuplex(false, CLIENT_H3_SETTINGS));
@@ -60,8 +82,9 @@ public class Http3RealChannelTest extends AbstractHttpTest {
     }
 
     private static String readBody(ByteBuf buf) {
-        if (buf == null || buf.readableBytes() == 0)
+        if (buf == null || buf.readableBytes() == 0) {
             return "";
+        }
         return buf.readString(buf.readableBytes(), StandardCharsets.UTF_8);
     }
 
@@ -77,7 +100,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
     }
 
     private Object awaitInbound(Queue<Object> queue, String message) throws InterruptedException {
-        assertTrue(message, waitUntil(() -> !queue.isEmpty(), 1000L));
+        assertTrue(waitUntil(() -> !queue.isEmpty(), 1000L), message);
         return queue.poll();
     }
 
@@ -100,12 +123,13 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         // Client sends GET
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/index");
+        request.scheme("https");
         request.addHeader("host", "www.example.com");
         client.sendData(request).get();
 
         // Verify server received request
         Object req = awaitInbound(serverRcv, "Server should receive data");
-        assertTrue("Should be FullHttpRequest", req instanceof FullHttpRequest);
+        assertInstanceOf(FullHttpRequest.class, req, "Should be FullHttpRequest");
         FullHttpRequest decodedReq = (FullHttpRequest) req;
         assertEquals(HttpMethod.GET, decodedReq.method());
         assertEquals("/index", decodedReq.uri());
@@ -118,7 +142,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         // Verify client received response
         Object resp = awaitInbound(clientRcv, "Client should receive data");
-        assertTrue("Should be FullHttpResponse", resp instanceof FullHttpResponse);
+        assertInstanceOf(FullHttpResponse.class, resp, "Should be FullHttpResponse");
         FullHttpResponse decodedResp = (FullHttpResponse) resp;
         assertEquals(200, decodedResp.status().code());
         assertEquals("Hello HTTP/3", readBody(decodedResp.content()));
@@ -143,6 +167,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         // Client sends POST with JSON
         ByteBuf reqBody = toBody("{\"user\":\"neta\",\"version\":3}");
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.POST, "/api/users", reqBody);
+        request.scheme("https");
         request.addHeader("host", "api.example.com");
         request.addHeader("content-type", "application/json");
         client.sendData(request).get();
@@ -178,6 +203,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> serverRcv = subscribeInbound(server);
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.DELETE, "/items/42");
+        request.scheme("https");
         request.addHeader("host", "api.example.com");
         client.sendData(request).get();
 
@@ -202,6 +228,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         ByteBuf body = toBody("{\"name\":\"updated\"}");
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.PUT, "/items/7", body);
+        request.scheme("https");
         request.addHeader("host", "api.example.com");
         request.addHeader("content-type", "application/json");
         client.sendData(request).get();
@@ -229,6 +256,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> clientRcv = subscribeInbound(client);
 
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/not-found");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 
@@ -259,6 +287,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> clientRcv = subscribeInbound(client);
 
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/error");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 
@@ -288,6 +317,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         // Request with custom headers
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/custom");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         req.addHeader("x-request-id", "req-h3-001");
         req.addHeader("accept", "application/json");
@@ -328,6 +358,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         // 8KB body
         StringBuilder sb = new StringBuilder();
+
         for (int i = 0; i < 200; i++) {
             sb.append("Line ").append(i).append(": HTTP/3 large body payload test data.\n");
         }
@@ -335,6 +366,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         ByteBuf body = toBody(largeBody);
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.POST, "/upload", body);
+        req.scheme("https");
         req.addHeader("host", "upload.example.com");
         client.sendData(req).get();
 
@@ -360,6 +392,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> clientRcv = subscribeInbound(client);
 
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.DELETE, "/item/99");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 
@@ -387,6 +420,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
         ByteBuf body = toBody("{\"field\":\"patched\"}");
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.PATCH, "/item/5", body);
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 
@@ -410,6 +444,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> serverRcv = subscribeInbound(server);
 
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.HEAD, "/resource");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 
@@ -435,6 +470,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
         Queue<Object> clientRcv = subscribeInbound(client);
 
         DefaultFullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.OPTIONS, "*");
+        req.scheme("https");
         req.addHeader("host", "example.com");
         client.sendData(req).get();
 

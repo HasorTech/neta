@@ -1,125 +1,125 @@
 /*
  * Copyright 2008-2009 the original author or authors.
  *
- * Licensed under the Apache License, Version 2.0.
- * See the LICENSE.txt file for the full license.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
  * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
  */
 package net.hasor.neta.codec.http.h3;
+
 /**
- * 表示连接中的单个 HTTP/3 stream。
+ * 一条 HTTP/3 stream 的消息状态：请求 stream，或者 push stream。
  * <p>
- * HTTP/3 使用 QUIC stream 进行多路复用。每一组请求/响应通常对应一个独立的双向 QUIC stream。
- * 该类负责跟踪每个 stream 的 HTTP 层状态以及累计的 header block。
+ * 一个 stream 的两个方向由同一条管线上的 {@link Http3ObjectDecoder} 和 {@link Http3ObjectEncoder}
+ * 共享这个对象。例如解码响应时要知道本端发出的请求方法，才能判断响应是否允许带内容。
+ * <p>
+ * 入站消息的状态由解码器维护：请求头或最终响应头是否已经解出、trailer 是否已经到达、
+ * 收到的内容长度是否与 Content-Length 一致。出站消息的状态由编码器维护。
+ * @author 赵永春 (zyc@hasor.net)
+ * @version : 2026-12-08
  * @see Http3StreamState
  */
-public class Http3Stream {
-    private final long                streamId;
-    private volatile Http3StreamState state;
-    private byte[]                    accumulatedHeaderBlock;
-    private boolean                   headersReceived;
-    private boolean                   trailersReceived;
+public final class Http3Stream {
+    private final    long             streamId;
+    private volatile Http3StreamState state = Http3StreamState.IDLE;
 
-    /**
-     * 创建一个新的 HTTP/3 stream。
-     * @param streamId QUIC stream 标识
-     */
+    // ---- 入站消息：对端发来的 ----
+    /** 请求头，或者最终响应的头，已经解出。 */
+    boolean headersReceived;
+    /** 客户端方向：最终响应已经到达，之后的 HEADERS 是 trailer。 */
+    boolean finalResponse;
+    /** trailer 已经解出，之后不能再有 HEADERS 或 DATA。 */
+    boolean trailersReceived;
+    /** 消息的最后一个对象已经交给应用。 */
+    boolean terminalReceived;
+    /** CONNECT 的 2xx 响应之后，DATA 承载的是隧道数据。 */
+    boolean tunnel;
+    /** 对端声明的 Content-Length。 */
+    long    contentLength = -1;
+    /** 已经收到的 DATA 字节数。 */
+    long    received;
+    /** 消息按照定义带有内容，收到的字节数必须等于 Content-Length。 */
+    boolean lengthApplies;
+
+    // ---- 这条 stream 上的请求：收到的，或者本端发出的 ----
+    private String  requestMethod   = "";
+    private boolean extendedConnect = false;
+
+    // ---- 出站消息：本端发出的 ----
+    boolean sentHeaders;
+    boolean sentFinal;
+    boolean sentTrailers;
+    /** 发送方向已经结束：FIN、RESET，或者对端要求停止发送。 */
+    boolean sendClosed;
+    /** 本端声明的 Content-Length；消息按照定义不带内容时为 -1。 */
+    long    outContentLength = -1;
+    /** 本端已经发出的内容字节数。 */
+    long    sentBody;
+    /** start line 已经收到，正在等待它的 headers。 */
+    boolean startLinePending;
+    String  pendingMethod;
+    boolean pendingMethodSensitive;
+    String  pendingUri;
+    boolean pendingUriSensitive;
+    String  pendingScheme;
+    boolean pendingSchemeSensitive;
+    String  pendingStatus;
+    boolean pendingStatusSensitive;
+
     public Http3Stream(long streamId) {
         this.streamId = streamId;
-        this.state = Http3StreamState.IDLE;
-        this.headersReceived = false;
-        this.trailersReceived = false;
     }
 
-    /**
-     * 返回 stream ID。
-     */
     public long streamId() {
-        return streamId;
+        return this.streamId;
     }
 
-    /**
-     * 返回当前 stream 状态。
-     */
     public Http3StreamState state() {
-        return state;
+        return this.state;
     }
 
-    /**
-     * 设置当前 stream 状态。
-     * @param state 新状态
-     */
     public void state(Http3StreamState state) {
         this.state = state;
     }
 
-    /**
-     * 返回是否已收到 headers。
-     */
     public boolean headersReceived() {
-        return headersReceived;
+        return this.headersReceived;
     }
 
-    /**
-     * 标记已收到 headers。
-     */
-    public void markHeadersReceived() {
-        this.headersReceived = true;
-    }
-
-    /**
-     * 返回是否已收到 trailers。
-     */
     public boolean trailersReceived() {
-        return trailersReceived;
+        return this.trailersReceived;
     }
 
-    /**
-     * 标记已收到 trailers。
-     */
-    public void markTrailersReceived() {
-        this.trailersReceived = true;
+    /** 记录这条 stream 上的请求：服务端收到的请求，或者客户端发出的请求。 */
+    void request(String method, boolean extendedConnect) {
+        this.requestMethod = method == null ? "" : method;
+        this.extendedConnect = extendedConnect;
     }
 
-    /**
-     * 返回累计的 header block 字节，用于多 frame 的头块重组。
-     */
-    public byte[] accumulatedHeaderBlock() {
-        return accumulatedHeaderBlock;
+    boolean isRequestMethod(String method) {
+        return this.requestMethod.equalsIgnoreCase(method);
     }
 
-    /**
-     * 追加 header block 数据。
-     * @param data 要追加的数据
-     */
-    public void appendHeaderBlock(byte[] data) {
-        if (this.accumulatedHeaderBlock == null) {
-            this.accumulatedHeaderBlock = data;
-        } else {
-            byte[] merged = new byte[this.accumulatedHeaderBlock.length + data.length];
-            System.arraycopy(this.accumulatedHeaderBlock, 0, merged, 0, this.accumulatedHeaderBlock.length);
-            System.arraycopy(data, 0, merged, this.accumulatedHeaderBlock.length, data.length);
-            this.accumulatedHeaderBlock = merged;
-        }
+    /** 这条 stream 上的请求是 extended CONNECT（RFC 8441）。 */
+    boolean isExtendedConnect() {
+        return this.extendedConnect;
     }
 
-    /**
-     * 清空累计的 header block。
-     */
-    public void clearHeaderBlock() {
-        this.accumulatedHeaderBlock = null;
-    }
-
-    /**
-     * 释放当前 stream 持有的资源。
-     */
-    public void release() {
-        this.accumulatedHeaderBlock = null;
-        this.state = Http3StreamState.CLOSED;
+    /** 响应按照定义不允许带内容：HEAD 请求，或者 204、304。 */
+    boolean isResponseContentForbidden(int status) {
+        return this.isRequestMethod("HEAD") || status == 204 || status == 304;
     }
 
     @Override
     public String toString() {
-        return "Http3Stream{id=" + streamId + ", state=" + state + "}";
+        return "Http3Stream{id=" + this.streamId + ", state=" + this.state + '}';
     }
 }

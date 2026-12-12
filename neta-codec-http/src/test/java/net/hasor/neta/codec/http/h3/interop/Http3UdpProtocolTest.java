@@ -5,8 +5,7 @@
  * See the LICENSE.txt file for the full license.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-package net.hasor.neta.codec.http.h3;
-
+package net.hasor.neta.codec.http.h3.interop;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -15,15 +14,20 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.http.*;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import net.hasor.neta.codec.http.h3.Http3FrameDuplex;
+import net.hasor.neta.codec.http.h3.Http3ObjectDuplex;
+import net.hasor.neta.codec.http.h3.Http3Settings;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * HTTP/3 protocol verification tests using real UDP sockets (neta-to-neta).
@@ -56,19 +60,20 @@ public class Http3UdpProtocolTest {
     }
 
     private static String readBody(ByteBuf buf) {
-        if (buf == null || buf.readableBytes() == 0)
+        if (buf == null || buf.readableBytes() == 0) {
             return "";
+        }
         return buf.readString(buf.readableBytes(), StandardCharsets.UTF_8);
     }
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
         Thread.sleep(50);
         port = findFreePort();
         neta = new NetManager();
     }
 
-    @After
+    @AfterEach
     public void tearDown() throws IOException {
         if (neta != null) {
             neta.shutdown();
@@ -84,7 +89,7 @@ public class Http3UdpProtocolTest {
             ctx.addLast("h3-object", new Http3ObjectDuplex(true, SERVER_H3_SETTINGS));
             ctx.addLast("h3-aggregator", new HttpServerDuplexAggregator(1048576));
         };
-        UdpSoConfig udpConfig = SoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(65535);
         neta.bind(new InetSocketAddress("127.0.0.1", port), serverProto, udpConfig);
     }
@@ -98,7 +103,7 @@ public class Http3UdpProtocolTest {
             ctx.addLast("h3-object", new Http3ObjectDuplex(false, CLIENT_H3_SETTINGS));
             ctx.addLast("h3-aggregator", new HttpClientDuplexAggregator(1048576));
         };
-        UdpSoConfig udpConfig = SoConfig.UDP();
+        UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(65535);
         return neta.connectSync(new InetSocketAddress("127.0.0.1", port), clientProto, udpConfig);
     }
@@ -110,8 +115,7 @@ public class Http3UdpProtocolTest {
         startH3Server();
         neta.subscribe(PlayLoad::isInbound, (payload) -> {
             Object data = payload.getData();
-            if (data instanceof FullHttpRequest) {
-                FullHttpRequest req = (FullHttpRequest) data;
+            if (data instanceof FullHttpRequest req) {
                 ByteBuf body = toBody("Hello HTTP/3 over UDP!");
                 DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_3_0, HttpStatus.OK, body);
                 response.setHeader("content-type", "text/plain");
@@ -131,11 +135,12 @@ public class Http3UdpProtocolTest {
         });
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/index");
+        request.scheme("https");
         request.addHeader("host", "www.example.com");
         client.sendData(request);
 
         FullHttpResponse response = future.get(5, TimeUnit.SECONDS);
-        assertNotNull("Should receive HTTP/3 response over real UDP", response);
+        assertNotNull(response, "Should receive HTTP/3 response over real UDP");
         assertEquals(200, response.status().code());
         assertEquals("Hello HTTP/3 over UDP!", readBody(response.content()));
     }
@@ -147,8 +152,7 @@ public class Http3UdpProtocolTest {
         startH3Server();
         neta.subscribe(PlayLoad::isInbound, (payload) -> {
             Object data = payload.getData();
-            if (data instanceof FullHttpRequest) {
-                FullHttpRequest req = (FullHttpRequest) data;
+            if (data instanceof FullHttpRequest req) {
                 assertEquals(HttpMethod.POST, req.method());
 
                 ByteBuf content = req.content();
@@ -165,12 +169,14 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         ByteBuf reqBody = toBody("{\"key\":\"value\"}");
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.POST, "/api/data", reqBody);
+        request.scheme("https");
         request.addHeader("host", "api.example.com");
         request.addHeader("content-type", "application/json");
         client.sendData(request);
@@ -179,7 +185,7 @@ public class Http3UdpProtocolTest {
         assertNotNull(response);
         assertEquals(200, response.status().code());
         String respText = readBody(response.content());
-        assertTrue("Should contain received body size", respText.contains("\"received\":15"));
+        assertTrue(respText.contains("\"received\":15"), "Should contain received body size");
     }
 
     // ========================= Custom headers round-trip =========================
@@ -189,8 +195,7 @@ public class Http3UdpProtocolTest {
         startH3Server();
         neta.subscribe(PlayLoad::isInbound, (payload) -> {
             Object data = payload.getData();
-            if (data instanceof FullHttpRequest) {
-                FullHttpRequest req = (FullHttpRequest) data;
+            if (data instanceof FullHttpRequest req) {
                 String id = req.getString("x-request-id");
 
                 DefaultFullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_3_0, HttpStatus.OK);
@@ -205,11 +210,13 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/custom");
+        request.scheme("https");
         request.addHeader("host", "example.com");
         request.addHeader("x-request-id", "udp-h3-001");
         client.sendData(request);
@@ -241,11 +248,13 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/missing");
+        request.scheme("https");
         request.addHeader("host", "example.com");
         client.sendData(request);
 
@@ -275,11 +284,13 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/error");
+        request.scheme("https");
         request.addHeader("host", "example.com");
         client.sendData(request);
 
@@ -306,11 +317,13 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.DELETE, "/item/99");
+        request.scheme("https");
         request.addHeader("host", "example.com");
         client.sendData(request);
 
@@ -339,12 +352,14 @@ public class Http3UdpProtocolTest {
         NetChannel client = connectH3Client();
         CompletableFuture<FullHttpResponse> future = new CompletableFuture<>();
         client.subscribe(PlayLoad::isInbound, d -> {
-            if (d.getData() instanceof FullHttpResponse)
+            if (d.getData() instanceof FullHttpResponse) {
                 future.complete((FullHttpResponse) d.getData());
+            }
         });
 
         ByteBuf reqBody = toBody("{\"name\":\"new\"}");
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.PUT, "/item/7", reqBody);
+        request.scheme("https");
         request.addHeader("host", "api.example.com");
         request.addHeader("content-type", "application/json");
         client.sendData(request);

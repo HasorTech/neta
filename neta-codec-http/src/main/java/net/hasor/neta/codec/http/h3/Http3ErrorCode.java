@@ -65,46 +65,67 @@ public final class Http3ErrorCode {
      * @return 错误码名称
      */
     public static String name(long code) {
-        if (code == H3_NO_ERROR)
+        if (code == H3_NO_ERROR) {
             return "H3_NO_ERROR";
-        if (code == H3_GENERAL_PROTOCOL_ERROR)
+        }
+        if (code == H3_GENERAL_PROTOCOL_ERROR) {
             return "H3_GENERAL_PROTOCOL_ERROR";
-        if (code == H3_INTERNAL_ERROR)
+        }
+        if (code == H3_INTERNAL_ERROR) {
             return "H3_INTERNAL_ERROR";
-        if (code == H3_STREAM_CREATION_ERROR)
+        }
+        if (code == H3_STREAM_CREATION_ERROR) {
             return "H3_STREAM_CREATION_ERROR";
-        if (code == H3_CLOSED_CRITICAL_STREAM)
+        }
+        if (code == H3_CLOSED_CRITICAL_STREAM) {
             return "H3_CLOSED_CRITICAL_STREAM";
-        if (code == H3_FRAME_UNEXPECTED)
+        }
+        if (code == H3_FRAME_UNEXPECTED) {
             return "H3_FRAME_UNEXPECTED";
-        if (code == H3_FRAME_ERROR)
+        }
+        if (code == H3_FRAME_ERROR) {
             return "H3_FRAME_ERROR";
-        if (code == H3_EXCESSIVE_LOAD)
+        }
+        if (code == H3_EXCESSIVE_LOAD) {
             return "H3_EXCESSIVE_LOAD";
-        if (code == H3_ID_ERROR)
+        }
+        if (code == H3_ID_ERROR) {
             return "H3_ID_ERROR";
-        if (code == H3_SETTINGS_ERROR)
+        }
+        if (code == H3_SETTINGS_ERROR) {
             return "H3_SETTINGS_ERROR";
-        if (code == H3_MISSING_SETTINGS)
+        }
+        if (code == H3_MISSING_SETTINGS) {
             return "H3_MISSING_SETTINGS";
-        if (code == H3_REQUEST_REJECTED)
+        }
+        if (code == H3_REQUEST_REJECTED) {
             return "H3_REQUEST_REJECTED";
-        if (code == H3_REQUEST_CANCELLED)
+        }
+        if (code == H3_REQUEST_CANCELLED) {
             return "H3_REQUEST_CANCELLED";
-        if (code == H3_REQUEST_INCOMPLETE)
+        }
+        if (code == H3_REQUEST_INCOMPLETE) {
             return "H3_REQUEST_INCOMPLETE";
-        if (code == H3_MESSAGE_ERROR)
+        }
+        if (code == H3_MESSAGE_ERROR) {
             return "H3_MESSAGE_ERROR";
-        if (code == H3_CONNECT_ERROR)
+        }
+        if (code == H3_CONNECT_ERROR) {
             return "H3_CONNECT_ERROR";
-        if (code == H3_VERSION_FALLBACK)
+        }
+        if (code == H3_VERSION_FALLBACK) {
             return "H3_VERSION_FALLBACK";
-        if (code == QPACK_DECOMPRESSION_FAILED)
+        }
+        if (code == QPACK_DECOMPRESSION_FAILED) {
             return "QPACK_DECOMPRESSION_FAILED";
-        if (code == QPACK_ENCODER_STREAM_ERROR)
+        }
+        if (code == QPACK_ENCODER_STREAM_ERROR) {
             return "QPACK_ENCODER_STREAM_ERROR";
-        if (code == QPACK_DECODER_STREAM_ERROR)
+        }
+        if (code == QPACK_DECODER_STREAM_ERROR) {
             return "QPACK_DECODER_STREAM_ERROR";
+        }
+
         return "UNKNOWN(0x" + Long.toHexString(code) + ")";
     }
 }

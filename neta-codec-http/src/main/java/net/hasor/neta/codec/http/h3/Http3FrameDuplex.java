@@ -10,6 +10,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+
 /**
  * HTTP/3 frame-layer duplex codec that combines binary frame decoding and frame encoding.
  * <p>
@@ -44,10 +45,27 @@ public class Http3FrameDuplex implements ProtoDuplex<ByteBuf, Http3Frame, Http3F
         this.encoder = new Http3FrameEncoder(settings);
     }
 
+    /**
+     * 为下一条入站消息预加载 stream 元数据，供没有 QUIC 传输的场景使用，见 {@link Http3FrameDecoder#pushFallbackMeta(long, boolean)}。
+     * @param streamId QUIC stream ID
+     * @param fin 是否为该 stream 的最后一段数据
+     */
+    public void pushFallbackMeta(long streamId, boolean fin) {
+        this.decoder.pushFallbackMeta(streamId, fin);
+    }
+
+    /** 返回一条单向 stream 已经宣布的类型；类型还没有读到时返回 -1。 */
+    long streamTypeOf(long streamId) {
+        return this.decoder.streamTypeOf(streamId);
+    }
+
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
         this.decoder.onInit(name, rcvSize, context);
         this.encoder.onInit(name, sndSize, context);
+        // RESET_STREAM needs the number of bytes this stream has sent as its final size.
+        context.context(Http3FrameEncoder.class, this.encoder);
+        context.context(Http3FrameDecoder.class, this.decoder);
     }
 
     @Override
