@@ -27,20 +27,18 @@ import net.hasor.neta.channel.routing.ProtoPartitionPolicy;
  */
 public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
     @Override
-    /**
-     * Decides whether the current data should create a new partition.
-     */ public ReceivePolicy newPartition(ProtoContext context, ProtoPartitionControl control, PartitionKey key, PartitionDataKind kind, Object data) {
+    public ReceivePolicy newPartition(ProtoContext context, ProtoPartitionControl control, PartitionKey key, PartitionDataKind kind, Object data) {
         switch (kind) {
             case Event:
-                return this.partitionForEvent(control, key, data);
+                return this.partitionForEvent(key, data);
             case Message:
-                return this.partitionForStream(context, control, key);
+                return this.partitionForStream(context, key);
             default:
                 return ReceivePolicy.Drop;
         }
     }
 
-    private ReceivePolicy partitionForEvent(ProtoPartitionControl control, PartitionKey key, Object trigger) {
+    private ReceivePolicy partitionForEvent(PartitionKey key, Object trigger) {
         Object eventData = (trigger instanceof SoEvent) ? ((SoEvent) trigger).getData() : null;
         if (eventData == null) {
             return ReceivePolicy.Drop;
@@ -58,7 +56,7 @@ public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
         return connection != null && connection.isExcludedByGoaway(streamId);
     }
 
-    private ReceivePolicy partitionForStream(ProtoContext context, ProtoPartitionControl control, PartitionKey key) {
+    private ReceivePolicy partitionForStream(ProtoContext context, PartitionKey key) {
         if (key == null || PartitionKey.defaultKey().equals(key)) {
             return ReceivePolicy.Drop;
         }
@@ -71,8 +69,6 @@ public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
         }
 
         if (this.isRejected(context, streamId)) {
-            // The connection is in graceful shutdown.
-            control.requestClose(key);
             return ReceivePolicy.Drop;
         }
 
@@ -81,10 +77,6 @@ public class Http2ObjectPartitionPolicy implements ProtoPartitionPolicy {
             Http2Stream stream = connection.getStream(streamId);
             if (stream == null && !connection.isIdleStream(streamId)) {
                 return ReceivePolicy.Drop;
-            }
-            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isTerminalObjectPublished()) {
-                // Completion can precede creation when all objects arrive in one decoder pass.
-                return ReceivePolicy.AcceptAndClose;
             }
         }
         return ReceivePolicy.Accept;

@@ -40,8 +40,8 @@ public class QuicSslContextTest {
             };
             ProtoInitializer server = ctx -> ProtoHelper.typed(Object.class, Object.class).nextRouteAsStatic("alpn", selector, routes -> routes.branchByInitializer("neta-quic-test", branch -> {
             })).build().config(ctx);
-            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", AbstractSoTest.safePort()), server, serverConfig);
-            QuicChannel client = (QuicChannel) manager.connectAsync(new InetSocketAddress("127.0.0.1", listener.getListenPort()), ctx -> {
+            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, serverConfig);
+            QuicChannel client = (QuicChannel) manager.connectAsync(listener.getLocalAddr(), ctx -> {
             }, clientConfig).get(5, TimeUnit.SECONDS);
 
             SslContext negotiated = selected.get(5, TimeUnit.SECONDS);
@@ -67,7 +67,7 @@ public class QuicSslContextTest {
             QuicSoConfig config = new QuicSoConfig().setTicketPolicy(QuicTicketPolicy.REJECT);
             config.setSslConfig(certificates);
             CompletableFuture<SslContext> accepted = new CompletableFuture<>();
-            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", AbstractSoTest.safePort()), ctx -> {
+            NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             }, config);
             listener.onAccept(channel -> {
                 if (channel instanceof QuicChannel connection) {
@@ -76,7 +76,7 @@ public class QuicSslContextTest {
             });
             QuicSoConfig clientConfig = new QuicSoConfig();
             clientConfig.setSslConfig(QuicTlsTestSupport.clientConfig());
-            QuicChannel client = (QuicChannel) manager.connectAsync(new InetSocketAddress("127.0.0.1", listener.getListenPort()), ctx -> {
+            QuicChannel client = (QuicChannel) manager.connectAsync(listener.getLocalAddr(), ctx -> {
             }, clientConfig).get(5, TimeUnit.SECONDS);
             SslContext server = accepted.get(5, TimeUnit.SECONDS);
             Certificate[] peer = client.getSslContext().getPeerCertificates();

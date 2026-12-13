@@ -6,8 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoDuplex;
@@ -21,8 +19,9 @@ import net.hasor.neta.codec.http.HttpObject;
 
 /**
  * Binds a partition pipeline to the HTTP/2 connection's stream lifecycle.
- * <p>Install once in the default partition. Stream-local installations register with the same
- * connection-owned lifecycle, rather than infer closure from business messages. Multiple managers
+ * <p>Install once in the default partition. The decoder sends an ordered {@link Http2StreamEnd}
+ * after the terminal object. Handlers between decoder and partition must preserve their order.
+ * A stream-local installation can observe terminal content directly. Multiple managers
  * for the same partition control share one registration group. RESET/GOAWAY notifications reach
  * affected existing stream partitions before cleanup, without creating new partitions.</p>
  * <p>Each affected partition receives its own RESET/GOAWAY notification. Its consuming handler
@@ -50,8 +49,8 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
         PartitionKey key = PartitionKey.findKey(context);
         this.streamId = key == null || PartitionKey.defaultKey().equals(key) ? 0 : Long.parseLong(key.getKey());
         this.lifecycle = this.connection.registerPartitions(context, this.control, this.policy);
-        if (this.streamId > 0) {
-            this.lifecycle.include(this.connection.getStream(this.streamId));
+        if (this.streamId == 0) {
+            this.lifecycle.defaultManagers++;
         }
     }
 
@@ -60,30 +59,61 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
         ProtoRcvQueue<HttpObject> src = isRcv ? rcvUp : sndUp;
         ProtoSndQueue<HttpObject> dst = isRcv ? rcvDown : sndDown;
 
-        while (src.hasMore() && dst.hasSlot()) {
+        while (src.hasMore()) {
+            if (isRcv && src.peekMessage() instanceof Http2StreamEnd) {
+                HttpObject end = src.takeMessage();
+                this.inputDelivered(end.streamId());
+                continue;
+            }
+            if (!dst.hasSlot()) {
+                break;
+            }
+
             HttpObject message = src.takeMessage();
             if (message != null) {
-                dst.offerMessage(message);
+                // A stream-local manager observes its own input directly.
+                boolean terminal = isRcv && this.streamId > 0 && this.lifecycle.defaultManagers == 0 && Http2MessageFields.terminal(message);
+                if (dst.offerMessage(message) && terminal) {
+                    this.inputDelivered(this.streamId);
+                }
             }
         }
 
         return ProtoStatus.Next;
     }
 
+    private void inputDelivered(long streamId) {
+        PartitionKey key = PartitionKey.newKey(streamId);
+        if (!this.control.finishInput(key)) {
+            // A reset may have removed the partition while its marker was queued.
+            return;
+        }
+
+        // The local side can already be closed (notably h2c stream 1). The codec
+        // can also retire a completed stream before this marker reaches us.
+        Http2Stream stream = this.connection.getStream(streamId);
+        if (stream == null || stream.state() == Http2StreamState.CLOSED || stream.state() == Http2StreamState.HALF_CLOSED_LOCAL) {
+            this.control.requestClose(key);
+        }
+    }
+
     @Override
     public void onClose(ProtoContext context) {
         if (this.connection != null && this.lifecycle != null) {
-            this.connection.unregisterPartitions(this.control, this.lifecycle, this.streamId);
+            if (this.streamId == 0) {
+                this.lifecycle.defaultManagers--;
+            }
+            this.connection.unregisterPartitions(this.control, this.lifecycle);
         }
         this.connection = null;
         this.lifecycle = null;
     }
 
     static final class Lifecycle {
-        private final ProtoPartitionControl       control;
-        private final Http2ObjectPartitionPolicy  policy;
-        final         Map<Long, StreamCloseState> states = new HashMap<>();
+        private final ProtoPartitionControl      control;
+        private final Http2ObjectPartitionPolicy policy;
         int registrations;
+        int defaultManagers;
 
         Lifecycle(ProtoPartitionControl control, Http2ObjectPartitionPolicy policy) {
             this.control = control;
@@ -94,37 +124,21 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
             this.registrations++;
         }
 
-        boolean unregister(long streamId) {
-            this.states.remove(streamId);
+        boolean unregister() {
             return --this.registrations == 0;
-        }
-
-        private void include(Http2Stream stream) {
-            if (stream == null) {
-                return;
-            }
-
-            if (stream.isTerminalObjectPublished()) {
-                this.recordHalfClose(stream.streamId(), true);
-            }
-            if (stream.state() == Http2StreamState.HALF_CLOSED_LOCAL || stream.state() == Http2StreamState.CLOSED) {
-                this.recordHalfClose(stream.streamId(), false);
-            }
         }
 
         void onEvent(ProtoContext context, Object event) throws Throwable {
             if (event instanceof Http2StreamCloseEvent closed) {
                 PartitionKey key = PartitionKey.newKey(closed.streamId());
-                boolean existed = this.control.contains(key);
-
                 try {
-                    if (existed) {
+                    if (this.control.contains(key)) {
                         this.notify(context, key, new Http2StreamCloseEvent(closed.streamId(), closed.inbound()).remote(closed.isRemote()));
                     }
                 } finally {
-                    // A half-close observer may reset and retire the stream synchronously.
-                    if (!existed || this.control.contains(key) && !this.control.isClose(key)) {
-                        this.recordHalfClose(closed.streamId(), closed.inbound());
+                    // Only the ordered marker can acknowledge inbound delivery.
+                    if (!closed.inbound()) {
+                        this.outboundClosed(closed.streamId());
                     }
                 }
             } else if (event instanceof Http2ResetEvent reset) {
@@ -134,9 +148,8 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
                     this.notify(context, PartitionKey.newKey(reset.streamId()), notification);
                 } finally {
                     if (reset.isRemote() && reset.isResponseComplete()) {
-                        this.recordHalfClose(reset.streamId(), false);
+                        this.outboundClosed(reset.streamId());
                     } else {
-                        this.states.remove(reset.streamId());
                         this.control.closePartition(PartitionKey.newKey(reset.streamId()));
                     }
                 }
@@ -163,7 +176,6 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
                             failure.addSuppressed(error);
                         }
                     } finally {
-                        this.states.remove(stream);
                         this.control.requestClose(key);
                     }
                 }
@@ -178,27 +190,12 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
             this.control.fireEvent(key, SoEventObject.of(context.getChannel(), notification.getClass(), notification), true);
         }
 
-        private void recordHalfClose(long streamId, boolean inbound) {
-            if (streamId <= 0) {
-                return;
-            }
-            if ((streamId & 1) == 0) {
-                this.control.requestClose(PartitionKey.newKey(streamId));
-                return;
-            }
-
-            StreamCloseState state = this.states.computeIfAbsent(streamId, ignored -> new StreamCloseState());
-            state.inboundClosed |= inbound;
-            state.outboundClosed |= !inbound;
-            if (state.inboundClosed && state.outboundClosed) {
-                this.states.remove(streamId);
-                this.control.requestClose(PartitionKey.newKey(streamId));
+        private void outboundClosed(long streamId) {
+            PartitionKey key = PartitionKey.newKey(streamId);
+            // Local push streams have no inbound response to wait for.
+            if ((streamId & 1) == 0 || this.control.isInputFinished(key)) {
+                this.control.requestClose(key);
             }
         }
-    }
-
-    private static final class StreamCloseState {
-        boolean inboundClosed;
-        boolean outboundClosed;
     }
 }

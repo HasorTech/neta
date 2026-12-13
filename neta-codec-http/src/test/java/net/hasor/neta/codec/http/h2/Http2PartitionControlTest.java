@@ -635,10 +635,14 @@ public class Http2PartitionControlTest extends AbstractHttp2Test {
                 try {
                     assertEquals(expectedRegistrations + 1, lifecycle.registrations, "unexpected partition registration count");
                     if (emptyStates) {
-                        assertTrue(lifecycle.states.isEmpty(), "completed partition retained half-close state");
+                        for (Long id : this.created.keySet()) {
+                            PartitionKey key = PartitionKey.newKey(id);
+                            assertFalse(this.control.contains(key), "completed partition retained");
+                            assertFalse(this.control.isInputFinished(key), "completed partition retained input state");
+                        }
                     }
                 } finally {
-                    this.connection.unregisterPartitions(this.control, lifecycle, 0);
+                    this.connection.unregisterPartitions(this.control, lifecycle);
                 }
             }
         }

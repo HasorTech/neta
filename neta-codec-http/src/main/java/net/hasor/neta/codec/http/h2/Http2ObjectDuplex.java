@@ -164,7 +164,7 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
             ProtoRcvQueue<Http2Frame> rcvUp, ProtoSndQueue<HttpObject> rcvDown, //
             ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<Http2Frame> sndDown) throws Throwable {
         if (isRcv) {
-            this.emitRoutingSeed(rcvDown);
+            this.emitRoutingSeed(context, rcvDown);
             ProtoStatus decodeStatus = this.decoder.onMessage(context, rcvUp, rcvDown);
             if (decodeStatus == ProtoStatus.Abort) {
                 return decodeStatus;
@@ -198,7 +198,7 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
         this.encoder.onClose(context);
     }
 
-    private void emitRoutingSeed(ProtoSndQueue<HttpObject> rcvDown) {
+    private void emitRoutingSeed(ProtoContext context, ProtoSndQueue<HttpObject> rcvDown) {
         if (this.routingControl == null || !this.routingControl.hasSeed()) {
             return;
         }
@@ -213,6 +213,6 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
             throw new HttpProtocolStateException("HTTP/2: route seed must be an HttpObject, but was " + seed.getClass().getName());
         }
 
-        rcvDown.offerMessage((HttpObject) seed);
+        this.decoder.offerReceived(context, context.context(Http2DecoderContent.class), rcvDown, (HttpObject) seed);
     }
 }

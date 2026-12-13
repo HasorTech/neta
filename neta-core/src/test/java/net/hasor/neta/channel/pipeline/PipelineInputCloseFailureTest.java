@@ -19,46 +19,37 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void failureDuringTheFinalCallbackCannotBecomeSuccessfulEof() throws Throwable {
-        CompletableFuture<CompletableFuture<Void>> notification = new CompletableFuture<>();
-        CompletableFuture<Void> entered = new CompletableFuture<>();
-        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<CompletableFuture<Void>> entered = new CompletableFuture<>();
+        SoInputCloseException failure = new SoInputCloseException("Failure during the final callback");
 
         try (Fixture fixture = new Fixture(ctx -> ctx.addLastDecoder("deferred", new ProtoHandler<Object, Object>() {
+            private CompletableFuture<Void> completion;
+
             @Override
             public boolean onEvent(ProtoContext context, SoEvent event) {
                 if (event.getData() instanceof SoInputCloseEvent input) {
-                    notification.complete(input.defer());
+                    this.completion = input.defer();
                 }
                 return true;
             }
 
             @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Object> src, ProtoSndQueue<Object> dst) throws Throwable {
+            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Object> src, ProtoSndQueue<Object> dst) {
                 src.skipMessage(src.queueSize());
-                if (notification.isDone()) {
-                    entered.complete(null);
-                    assertTrue(release.await(3, TimeUnit.SECONDS));
+                if (this.completion != null) {
+                    // A waiting get() can run the completion callback, which acquires the channel
+                    // lock. Only the handler already holding that lock should wait for the result.
+                    entered.complete(this.completion);
+                    ExecutionException error = assertThrows(ExecutionException.class, () -> this.completion.get(3, TimeUnit.SECONDS));
+                    assertSame(failure, error.getCause());
                 }
                 return ProtoStatus.Next;
             }
         }))) {
             Future<NetChannel> shutdown = fixture.channel.shutdownInput();
-            entered.get(3, TimeUnit.SECONDS);
-            CompletableFuture<Void> completion = notification.get(3, TimeUnit.SECONDS);
-            SoInputCloseException failure = new SoInputCloseException("Failure during the final callback");
-            CompletableFuture<Void> failing = CompletableFuture.runAsync(() -> completion.completeExceptionally(failure));
-
-            try {
-                assertSame(failure, assertThrows(ExecutionException.class, () -> completion.get(3, TimeUnit.SECONDS)).getCause());
-
-                release.countDown();
-                assertSame(failure, assertThrows(ExecutionException.class, () -> shutdown.get(3, TimeUnit.SECONDS)).getCause());
-            } finally {
-                release.countDown();
-                failing.get(3, TimeUnit.SECONDS);
-            }
-        } finally {
-            release.countDown();
+            CompletableFuture<Void> completion = entered.get(3, TimeUnit.SECONDS);
+            assertTrue(completion.completeExceptionally(failure));
+            assertSame(failure, assertThrows(ExecutionException.class, () -> shutdown.get(3, TimeUnit.SECONDS)).getCause());
         }
     }
 

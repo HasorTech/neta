@@ -45,6 +45,9 @@ public class Http2ObjectPartitionSelector implements ProtoPartitionSelector {
     }
 
     private PartitionKey partitionForData(Object data) {
+        if (data instanceof Http2StreamEnd) {
+            return PartitionKey.defaultKey();
+        }
         if (data instanceof HttpObject) {
             return this.streamPartition(((HttpObject) data).streamId());
         }

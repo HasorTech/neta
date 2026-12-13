@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic.peer;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import net.hasor.neta.channel.AbstractSoTest;
@@ -21,27 +22,25 @@ import org.junit.jupiter.api.Test;
  */
 public class QuicSimplyClientTest extends AbstractSoTest {
 
+    private QuicSimplyClient openClient(NetManager neta) throws IOException {
+        // Let the kernel reserve the port atomically across parallel test workers.
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+        }, quicConfig());
+        return new QuicSimplyClient((InetSocketAddress) listener.getLocalAddr());
+    }
+
     /**
      * 验证明文握手能正常完成：{@link QuicSimplyClient#handshake()} 不抛异常即为成功。
      * 握手后服务端连接映射中已注册该连接，客户端 {@code remoteCid} 已更新为服务端 localCid。
      */
     @Test
     public void testHandshakeCompletes() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
-            /* 无需任何 handler */
-        }, quicConfig());
-
-        try (QuicSimplyClient client = new QuicSimplyClient(address)) {
+        try (NetManager neta = new NetManager(globalConf()); QuicSimplyClient client = this.openClient(neta)) {
             client.handshake();
             // remoteCid 在握手后必须已被更新为服务端的 localCid（非空非零）
             byte[] remoteCid = client.getRemoteCid();
             assert remoteCid != null && remoteCid.length == QuicSimplyClient.DEFAULT_CID_LEN : "remoteCid should be " + QuicSimplyClient.DEFAULT_CID_LEN + " bytes after handshake";
         }
-
-        neta.shutdown();
     }
 
     /**
@@ -50,22 +49,13 @@ public class QuicSimplyClientTest extends AbstractSoTest {
      */
     @Test
     public void testSendPingAndReceiveAck() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
-            /* 无需任何 handler */
-        }, quicConfig());
-
-        try (QuicSimplyClient client = new QuicSimplyClient(address)) {
+        try (NetManager neta = new NetManager(globalConf()); QuicSimplyClient client = this.openClient(neta)) {
             client.handshake();
             client.sendPing();
             // 服务端收到 PING（ack-eliciting 帧）后会回 ACK；等待 1-RTT 包
             byte[] ackPayload = client.receive1RttPayload(3000);
             assert ackPayload != null : "Expected ACK response after PING, but got timeout";
         }
-
-        neta.shutdown();
     }
 
     /**
@@ -74,21 +64,12 @@ public class QuicSimplyClientTest extends AbstractSoTest {
      */
     @Test
     public void testSendStreamFrame() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
-            /* 无需任何 handler */
-        }, quicConfig());
-
-        try (QuicSimplyClient client = new QuicSimplyClient(address)) {
+        try (NetManager neta = new NetManager(globalConf()); QuicSimplyClient client = this.openClient(neta)) {
             client.handshake();
             byte[] data = "hello from raw client\n".getBytes(StandardCharsets.UTF_8);
             // stream 0 = client-initiated bidi（bit0=0 client, bit1=0 bidi）
             client.sendStreamFrame(0L, 0L, data, false);
         }
-
-        neta.shutdown();
     }
 
     /**
@@ -97,22 +78,13 @@ public class QuicSimplyClientTest extends AbstractSoTest {
      */
     @Test
     public void testSendMultipleFramesInOnePacket() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
-            /* 无需任何 handler */
-        }, quicConfig());
-
-        try (QuicSimplyClient client = new QuicSimplyClient(address)) {
+        try (NetManager neta = new NetManager(globalConf()); QuicSimplyClient client = this.openClient(neta)) {
             client.handshake();
             // 拼装：PING + STREAM 两帧合并为一个 1-RTT 包
             byte[] streamData = "world\n".getBytes(StandardCharsets.UTF_8);
             byte[] multi = QuicSimplyClient.concat(QuicSimplyClient.buildPingBytes(), QuicSimplyClient.buildStreamFrame(0L, 0L, streamData, false));
             client.sendFrame(multi);
         }
-
-        neta.shutdown();
     }
 
     /**

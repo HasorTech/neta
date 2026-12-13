@@ -78,7 +78,7 @@ class Http2DecoderContent {
     private              int                                                            receiveWindow              = 65535;
     private              int                                                            initialReceiveWindow       = 65535;
     private              int                                                            consumedConnectionBytes;
-    private final        Queue<HttpObject>                                              pendingReceived            = new ArrayDeque<>();
+    private final        Deque<HttpObject>                                              pendingReceived            = new ArrayDeque<>();
     private              long                                                           pendingReceiveWeight;
     private              boolean                                                        receiveFailed;
     private              boolean                                                        inputClosing;
@@ -146,13 +146,13 @@ class Http2DecoderContent {
             }
             return lifecycle;
         } catch (Throwable error) {
-            this.unregisterPartitions(control, lifecycle, 0);
+            this.unregisterPartitions(control, lifecycle);
             throw error;
         }
     }
 
-    void unregisterPartitions(ProtoPartitionControl control, Http2ObjectStreamManager.Lifecycle lifecycle, long streamId) {
-        if (lifecycle.unregister(streamId)) {
+    void unregisterPartitions(ProtoPartitionControl control, Http2ObjectStreamManager.Lifecycle lifecycle) {
+        if (lifecycle.unregister()) {
             this.partitionLifecycles.remove(control, lifecycle);
         }
     }
@@ -784,6 +784,27 @@ class Http2DecoderContent {
         this.pendingReceived.add(message);
         this.pendingReceiveWeight += weight;
         return false;
+    }
+
+    void publishStreamEnd(ProtoSndQueue<HttpObject> output, long streamId) {
+        if (this.partitionLifecycles.isEmpty()) {
+            return;
+        }
+
+        for (Http2ObjectStreamManager.Lifecycle lifecycle : this.partitionLifecycles.values()) {
+            if (lifecycle.defaultManagers > 0) {
+                Http2StreamEnd end = new Http2StreamEnd(streamId);
+                if (output.hasSlot()) {
+                    output.offerMessage(end);
+                } else {
+                    // Only the just-published tail can have a pending marker. It must
+                    // precede the already decoded objects still waiting for a slot.
+                    this.pendingReceived.addFirst(end);
+                    this.pendingReceiveWeight += receiveWeight(end);
+                }
+                return;
+            }
+        }
     }
 
     private void markReceivedPublished(HttpObject message) {

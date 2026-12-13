@@ -47,6 +47,17 @@ public interface ProtoPartitionControl {
      */
     boolean fireEvent(PartitionKey key, SoEvent event, boolean isRcv) throws Throwable;
 
+    /**
+     * Confirm that all input for an existing partition has reached its pipeline.
+     * This lets a requested close drain independently of other keys in the parent.
+     * It neither requests closure nor discards queued child input.
+     * @return false if the partition does not exist
+     */
+    boolean finishInput(PartitionKey key);
+
+    /** Whether the current partition instance has acknowledged its complete input. */
+    boolean isInputFinished(PartitionKey key);
+
     /** Request closing the specified partition in an owner round after its callbacks and framework-owned receive/send queues drain. */
     boolean requestClose(PartitionKey key);
 

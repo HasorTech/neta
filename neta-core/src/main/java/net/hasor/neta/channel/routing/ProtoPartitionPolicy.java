@@ -13,15 +13,13 @@ import net.hasor.neta.channel.ProtoPartitionDuplex;
  * Policy hook consulted by the partition duplexer before creating a new partition.
  * <p>After {@link ProtoPartitionDuplex} resolves a partition key through
  * {@link ProtoPartitionSelector}, it calls this interface if no partition instance exists yet for
- * that key, and then decides whether to create the corresponding partition sub-pipeline using the
- * default flow.</p>
+ * that key, and then decides whether to create the corresponding partition sub-pipeline.</p>
  * <p>Existing partitions are reused directly. Later messages or events enter the existing partition
  * sub-pipeline without invoking the policy again just because the same partition is hit a second
  * time.</p>
  * <p>This hook is suitable for rules such as limiting partition count, rejecting abnormal keys, or
  * dropping traffic that would create a new partition in specific situations.</p>
- * <p>{@link ReceivePolicy#Accept} continues the default partition flow,
- * {@link ReceivePolicy#AcceptAndClose} creates a partition that drains accepted work before closing,
+ * <p>{@link ReceivePolicy#Accept} creates the partition and delivers the trigger,
  * {@link ReceivePolicy#Drop} silently discards the current trigger, and
  * {@link ReceivePolicy#Reject} rejects the trigger and lets the framework treat it as an error.</p>
  * @author 赵永春 (zyc@hasor.net)
@@ -30,10 +28,8 @@ import net.hasor.neta.channel.ProtoPartitionDuplex;
 @FunctionalInterface
 public interface ProtoPartitionPolicy {
     enum ReceivePolicy {
-        /** Accept the trigger and continue the default partition flow. */
+        /** Create the partition and deliver the trigger. */
         Accept,
-        /** Accept the trigger, then close the new partition once its accepted receive/send work drains. */
-        AcceptAndClose,
         /** Drop the trigger without creating a partition or continuing dispatch. */
         Drop,
         /** Reject the trigger and let the upper layer handle it as an error. */

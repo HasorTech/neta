@@ -846,8 +846,8 @@ public class Http1TransferForwardingInteropTest extends AbstractHttpTest {
                             }
                             response.setStatus(200);
                             response.setContentLength(body.length);
-                            response.getOutputStream().write(body);
                             received.incrementAndGet();
+                            response.getOutputStream().write(body);
                             return;
                         }
                         if (forwarding == Forwarding.NO_TRANSFORM) {
@@ -860,8 +860,9 @@ public class Http1TransferForwardingInteropTest extends AbstractHttpTest {
                             response.addHeader("X-Extension", "one");
                             response.addHeader("X-Extension", "two");
                             response.setContentLength(encoded.length);
-                            response.getOutputStream().write(encoded);
+                            // A fixed-length write can reach the peer before write() returns.
                             received.incrementAndGet();
+                            response.getOutputStream().write(encoded);
                             return;
                         }
                         assertEquals(forwarding == Forwarding.CODED_REQUEST_WITH_TRAILERS ? "gzip, deflate, trailers" : "gzip, deflate", request.getHeader("TE"));

@@ -531,6 +531,11 @@ final class Http2MessageFields {
         return c == ' ' || c == '\t';
     }
 
+    static boolean terminal(Object message) {
+        // Full informational responses also implement LastHttpContent.
+        return message instanceof LastHttpContent last && !last.isBad() && !informational(last);
+    }
+
     static boolean informational(HttpObject message) {
         return message instanceof HttpResponse && ((HttpResponse) message).status().code() < 200;
     }

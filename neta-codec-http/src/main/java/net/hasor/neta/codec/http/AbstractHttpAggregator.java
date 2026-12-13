@@ -11,6 +11,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.codec.http.h2.Http2StreamEnd;
 
 /**
  * Incrementally aggregates an ordered HTTP object stream.
@@ -110,6 +111,15 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
                 HttpObject next = src.peekMessage();
                 if (next == null) {
                     src.skipMessage(1);
+                    continue;
+                }
+
+                // A connection-level aggregator must preserve the marker after the full message.
+                if (next instanceof Http2StreamEnd) {
+                    if (!dst.hasSlot()) {
+                        return ProtoStatus.Next;
+                    }
+                    this.offerMessage(dst, src.takeMessage());
                     continue;
                 }
 

@@ -981,19 +981,22 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             }
 
             dst.offerMessage(message);
-            this.recordPublished(context, message);
+            this.recordPublished(context, state, dst, message);
         }
     }
 
-    private void offerReceived(ProtoContext context, Http2DecoderContent state, ProtoSndQueue<HttpObject> dst, HttpObject message) {
+    void offerReceived(ProtoContext context, Http2DecoderContent state, ProtoSndQueue<HttpObject> dst, HttpObject message) {
         if (state.offerReceived(dst, message)) {
-            this.recordPublished(context, message);
+            this.recordPublished(context, state, dst, message);
         }
     }
 
-    private void recordPublished(ProtoContext context, HttpObject message) {
-        if (message instanceof LastHttpContent && !message.isBad() && !Http2MessageFields.informational(message)) {
-            this.fireEvent(context, Http2StreamCloseEvent.class, new Http2StreamCloseEvent(message.streamId(), true).remote(true));
+    private void recordPublished(ProtoContext context, Http2DecoderContent state, ProtoSndQueue<HttpObject> dst, HttpObject message) {
+        if (Http2MessageFields.terminal(message)) {
+            long streamId = message.streamId();
+            this.fireEvent(context, Http2StreamCloseEvent.class, new Http2StreamCloseEvent(streamId, true).remote(true));
+            // The event may initialize the default partition before the first stream is routed.
+            state.publishStreamEnd(dst, streamId);
         }
     }
 

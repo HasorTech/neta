@@ -88,6 +88,22 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             }
 
             @Override
+            public boolean finishInput(PartitionKey key) {
+                PartitionState state = partitions.get(key);
+                if (state == null) {
+                    return false;
+                }
+                state.inboundComplete = true;
+                return true;
+            }
+
+            @Override
+            public boolean isInputFinished(PartitionKey key) {
+                PartitionState state = partitions.get(key);
+                return state != null && state.inboundComplete;
+            }
+
+            @Override
             public boolean requestClose(PartitionKey key) {
                 return requestClosePartitionState(key);
             }
@@ -154,7 +170,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
     }
 
     private boolean handlePolicy(ReceivePolicy policy) {
-        if (policy == null || policy == ReceivePolicy.Accept || policy == ReceivePolicy.AcceptAndClose) {
+        if (policy == null || policy == ReceivePolicy.Accept) {
             return true;
         } else if (policy == ReceivePolicy.Drop) {
             return false;
@@ -273,6 +289,8 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
                     return ProtoStatus.Next;
                 }
 
+                // The default handler may have finished a sibling. The next key can be blocked.
+                this.commitRequestedClosures();
                 continue;
             }
 
@@ -663,9 +681,8 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             return null;
         }
 
-        ReceivePolicy policy = ReceivePolicy.Accept;
         if (!this.isDefaultPartitionKey(key)) {
-            policy = this.partitionPolicy.newPartition(context, this.partitionControl, key, kind, trigger);
+            ReceivePolicy policy = this.partitionPolicy.newPartition(context, this.partitionControl, key, kind, trigger);
             if (!this.handlePolicy(policy)) {
                 return null;
             }
@@ -673,9 +690,6 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
 
         ProtoContextService branch = this.configurePartition(key, context, initializer);
         state = this.startPartition(branch);
-        if (policy == ReceivePolicy.AcceptAndClose) {
-            state.requestClose();
-        }
         this.partitions.put(key, state);
         return state;
     }
@@ -815,13 +829,26 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         }
 
         List<PartitionKey> readyToClose = new ArrayList<>();
+        Boolean parentPending = null;
         for (Map.Entry<PartitionKey, PartitionState> entry : this.partitions.entrySet()) {
-            if (entry.getValue().canCommitClose()) {
-                if (readyToClose.isEmpty() && this.parentChainRoot.hasQueuedReceiveBefore(this.parentStackName)) {
-                    return;
-                }
-                readyToClose.add(entry.getKey());
+            PartitionState state = entry.getValue();
+            if (this.closeAllRequested) {
+                state.requestClose();
             }
+            if (!state.canCommitClose()) {
+                continue;
+            }
+
+            // Without a known boundary, upstream queues may still contain this key.
+            if (!state.inboundComplete) {
+                if (parentPending == null) {
+                    parentPending = this.parentChainRoot.hasQueuedReceiveBefore(this.parentStackName);
+                }
+                if (parentPending) {
+                    continue;
+                }
+            }
+            readyToClose.add(entry.getKey());
         }
 
         for (PartitionKey key : readyToClose) {
@@ -830,21 +857,6 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
 
         if (this.partitions.isEmpty()) {
             this.closeAllRequested = false;
-            return;
-        }
-
-        if (this.closeAllRequested) {
-            boolean allReady = true;
-            for (PartitionState state : this.partitions.values()) {
-                state.requestClose();
-                if (!state.canCommitClose()) {
-                    allReady = false;
-                }
-            }
-
-            if (allReady) {
-                this.forceCloseAllPartitionStates();
-            }
         }
     }
 
@@ -853,6 +865,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         private final ProtoStackChain     chainRoot;
         private final Deque<Object>       pendingSnd;
         private       boolean             closeRequested;
+        private       boolean             inboundComplete;
         private       boolean             receiveRecovery;
         private       int                 activeCalls;
 

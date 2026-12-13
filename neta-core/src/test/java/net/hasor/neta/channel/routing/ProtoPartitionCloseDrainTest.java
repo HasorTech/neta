@@ -14,7 +14,6 @@ import net.hasor.neta.channel.data.ProtoRcvData;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.channel.routing.ProtoPartitionPolicy.ReceivePolicy;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -165,16 +164,22 @@ public class ProtoPartitionCloseDrainTest {
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void finitePartitionAdmissionWaitsForItsAcceptedInput() throws Exception {
-        try (Exchange exchange = new Exchange(true)) {
+    public void finishedInputStillWaitsForChildQueuesAndExplicitClose() throws Exception {
+        try (Exchange exchange = new Exchange()) {
+            assertFalse(exchange.control.finishInput(KEY));
+            assertFalse(exchange.control.requestClose(KEY));
+
             exchange.pauseReceive = true;
             exchange.channel.receiveData(1);
-
-            assertTrue(exchange.control.isClose(KEY));
+            assertFalse(exchange.control.isInputFinished(KEY));
+            assertTrue(exchange.control.finishInput(KEY));
+            assertTrue(exchange.control.isInputFinished(KEY));
+            assertFalse(exchange.control.isClose(KEY));
+            exchange.channel.fireEvent(Close.class, new Close());
             exchange.assertOpen();
+
             exchange.pauseReceive = false;
             TestReceiveEvent.publish(exchange.consumer);
-
             exchange.assertClosed();
             assertEquals(List.of(1), exchange.received);
         }
@@ -198,10 +203,6 @@ public class ProtoPartitionCloseDrainTest {
         boolean               closeInsideConsumer;
 
         private Exchange() throws Exception {
-            this(false);
-        }
-
-        private Exchange(boolean finite) throws Exception {
             ProtoConfig config = new ProtoConfig();
             if (oneSlot) {
                 config.setRcvSlotSize(1);
@@ -274,7 +275,6 @@ public class ProtoPartitionCloseDrainTest {
                 });
                 ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", config, (context, kind, data) -> data instanceof SoEvent ? PartitionKey.defaultKey() : KEY, parts -> {
                     control = parts.control();
-                    parts.policy((context, control, key, kind, data) -> finite ? ReceivePolicy.AcceptAndClose : ReceivePolicy.Accept);
                     parts.byDefault(branch -> branch.addLastDecoder("lifecycle", new ProtoHandler<Integer, Integer>() {
                         @Override
                         public boolean onEvent(ProtoContext context, SoEvent event) {
@@ -312,6 +312,7 @@ public class ProtoPartitionCloseDrainTest {
         private void assertClosed() {
             assertTrue(this.errors.isEmpty(), this.errors.toString());
             assertFalse(this.control.contains(KEY));
+            assertFalse(this.control.isInputFinished(KEY));
             assertEquals(1, this.created.get());
             assertEquals(1, this.closed.get());
         }
