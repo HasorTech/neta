@@ -19,7 +19,24 @@ import net.hasor.neta.channel.SoContextService;
  * @version 2025-08-06
  */
 class SctpNetListen extends NetListen {
+    private volatile InetSocketAddress boundAddress;
+
     SctpNetListen(InetSocketAddress listenAddr, AsyncServerChannel channel, ProtoInitializer initializer, SoContextService context) {
         super(channel.getChannelId(), listenAddr, listenAddr.getPort(), channel, initializer, context, channel.getSoConfig());
+        this.boundAddress = listenAddr;
+    }
+
+    void boundTo(int port) {
+        this.boundAddress = new InetSocketAddress(this.boundAddress.getAddress(), port);
+    }
+
+    @Override
+    public InetSocketAddress getLocalAddr() {
+        return this.boundAddress;
+    }
+
+    @Override
+    public int getListenPort() {
+        return this.boundAddress.getPort();
     }
 }

@@ -31,7 +31,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -72,7 +72,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -113,7 +113,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     return null;
                 }, r -> {
                     r.branch("even", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("evenDec",//
@@ -147,7 +147,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
             List<String> largeDecLog, List<String> largeDecErr, List<String> largeEncLog, List<String> largeEncErr,//
             List<String> nonPosDecLog, List<String> nonPosDecErr, List<String> nonPosEncLog, List<String> nonPosEncErr) throws IOException {
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("L1", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("L1", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -156,7 +156,7 @@ public class ProtoRoutingDataSelectorTest extends AbstractStackTest {
                     return (v != null && v > 0) ? "positive" : "nonPos";
                 }, r -> {
                     r.branch("positive", branch -> {
-                        branch.nextRouteAsStatic("L2", (ProtoRoutingDataSelector<Integer, Integer>) (ctx2, rcvUp, rcvDown) -> {
+                        branch.nextRouteAsStatic("L2", (ctx2, rcvUp, rcvDown) -> {
                             if (rcvUp.queueSize() == 0) {
                                 return null;
                             }

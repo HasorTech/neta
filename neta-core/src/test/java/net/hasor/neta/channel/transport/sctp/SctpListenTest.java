@@ -10,6 +10,9 @@ import java.net.InetSocketAddress;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.channel.*;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -23,6 +26,19 @@ public class SctpListenTest extends AbstractSoTest {
             return true;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    @Test
+    public void ephemeralPortReportsBoundAddress() throws Exception {
+        assumeTrue(checkSupport());
+        var address = new InetSocketAddress("127.0.0.1", 0);
+        try (NetManager server = new NetManager(globalConf())) {
+            NetListen listener = server.bind(address, ProtoHelper.standard().build(), SctpProvider.newConfig());
+            InetSocketAddress bound = (InetSocketAddress) listener.getLocalAddr();
+            assertEquals(address.getAddress(), bound.getAddress());
+            assertTrue(bound.getPort() > 0);
+            assertEquals(bound.getPort(), listener.getListenPort());
         }
     }
 

@@ -11,7 +11,6 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
-import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,7 +22,7 @@ public class PipelineRoutedInputCloseTest extends PipelineInputCloseTestSupport 
         AtomicInteger ended = new AtomicInteger();
         Finisher active = new Finisher();
         Finisher unused = new Finisher();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, src, dst) -> src.hasMore() ? "used" : null, routes -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", (ctx, src, dst) -> src.hasMore() ? "used" : null, routes -> {
             routes.branch("used", branch -> branch.nextDecoder("finish", oneSlot(), active));
             routes.branch("unused", branch -> branch.nextDecoder("unused", unused));
         }).nextDecoder("sink", oneSlot(), sink(values, ended)).build();
@@ -83,7 +82,7 @@ public class PipelineRoutedInputCloseTest extends PipelineInputCloseTestSupport 
                     return ProtoStatus.Abort;
                 }
             };
-            ProtoInitializer initializer = partition ? ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (ctx, kind, value) -> PartitionKey.newKey("part"), parts -> parts.byInitializer(ctx -> ctx.addLastDecoder("abort", abort))).build() : ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, src, dst) -> "used", routes -> routes.branch("used", branch -> branch.nextDecoder("abort", abort))).build();
+            ProtoInitializer initializer = partition ? ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (ctx, kind, value) -> PartitionKey.newKey("part"), parts -> parts.byInitializer(ctx -> ctx.addLastDecoder("abort", abort))).build() : ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", "used", routes -> routes.branch("used", branch -> branch.nextDecoder("abort", abort))).build();
 
             try (Fixture fixture = new Fixture(initializer)) {
                 fixture.receive(1);

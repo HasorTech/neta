@@ -14,7 +14,6 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
 import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
-import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.codec.http.HttpServerDuplex;
 import net.hasor.neta.codec.http.HttpStatus;
 import net.hasor.neta.codec.http.h2.*;
@@ -274,7 +273,7 @@ public final class PipelineFactory {
         return ctx -> {
             ctx.addLastDecoder("connection-lifecycle", SINGLE_RECEIVE_SLOT, new ConnectionLifecycleHandler(callback));
             ProtoHelper.standard(SINGLE_RECEIVE_SLOT).nextRouteAsStatic("tls-detect",//
-                    (ProtoRoutingDataSelector<ByteBuf, ByteBuf>) (context, rcvUp, sndDown) -> {
+                    (context, rcvUp, sndDown) -> {
                         if (rcvUp == null) {
                             return null;
                         }

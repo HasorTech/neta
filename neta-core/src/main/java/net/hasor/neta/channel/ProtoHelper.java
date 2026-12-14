@@ -175,18 +175,18 @@ public final class ProtoHelper {
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsStatic(String name, ProtoRoutingDataSelector<NEXT_RCV_DOWN, PREV_SND_UP> routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
             return this.nextRouteAsStatic(name, this.defaultConf, routing, branches);
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<NEXT_RCV_DOWN, PREV_SND_UP> routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
             return this.nextRouteAsRealtime(name, this.defaultConf, routing, branches);
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsStatic(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
-            return this.nextRouteAsStatic(name, this.defaultConf, routing, branches);
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteByEvent(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+            return this.nextRouteByEvent(name, this.defaultConf, routing, branches);
         }
 
         @Override
@@ -240,49 +240,30 @@ public final class ProtoHelper {
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsStatic(String name, ProtoConfig protoConf,//
-                ProtoRoutingDataSelector<NEXT_RCV_DOWN, PREV_SND_UP> routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
-            Objects.requireNonNull(name, "name is null.");
-            Objects.requireNonNull(protoConf, "protoConf is null.");
-            Objects.requireNonNull(routing, "routing is null.");
-            Objects.requireNonNull(branches, "branches is null.");
-
-            ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(ProtoRoutingMode.STATIC, routing);
-            ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
-            branches.accept(routeBuilder);
-
-            this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
-            return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoConfig protoConf,//
+                ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+            return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(ProtoRoutingMode.STATIC, routing), branches);
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsRealtime(String name, ProtoConfig protoConf,//
-                ProtoRoutingDataSelector<NEXT_RCV_DOWN, PREV_SND_UP> routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
-            Objects.requireNonNull(name, "name is null.");
-            Objects.requireNonNull(protoConf, "protoConf is null.");
-            Objects.requireNonNull(routing, "routing is null.");
-            Objects.requireNonNull(branches, "branches is null.");
-
-            ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(ProtoRoutingMode.REALTIME, routing);
-            ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
-            branches.accept(routeBuilder);
-
-            this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
-            return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsRealtime(String name, ProtoConfig protoConf,//
+                ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+            return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(ProtoRoutingMode.REALTIME, routing), branches);
         }
 
         @Override
-        public <NEXT_RCV_DOWN, PREV_SND_UP> ProtoBuilder<NEXT_RCV_DOWN, PREV_SND_UP> nextRouteAsStatic(String name, ProtoConfig protoConf,//
-                ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP>> branches) {
+        public ProtoBuilder<RCV_DOWN, SND_UP> nextRouteByEvent(String name, ProtoConfig protoConf,//
+                ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+            return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(routing), branches);
+        }
+
+        private ProtoBuilder<RCV_DOWN, SND_UP> appendRoute(String name, ProtoConfig protoConf, ProtoRoutingDuplex<RCV_DOWN, SND_UP> duplexer,//
+                Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
             Objects.requireNonNull(name, "name is null.");
             Objects.requireNonNull(protoConf, "protoConf is null.");
-            Objects.requireNonNull(routing, "routing is null.");
             Objects.requireNonNull(branches, "branches is null.");
 
-            ProtoRoutingDuplex<NEXT_RCV_DOWN, PREV_SND_UP> duplexer = new ProtoRoutingDuplex<>(routing);
-            ProtoRoutingBuilder<NEXT_RCV_DOWN, PREV_SND_UP> routeBuilder = new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer);
-            branches.accept(routeBuilder);
-
+            branches.accept(new ProtoRoutingBuilderImpl<>(this.defaultConf, duplexer));
             this.taskAppend.add(c -> addLast(c, name, protoConf, duplexer));
             return new ProtoBuilderImpl<>(this.defaultConf, this.taskAppend);
         }

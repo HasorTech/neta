@@ -14,14 +14,78 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
+    @Test
+    public void staticMode_initialRouteKeepsPipelineTypes() throws Throwable {
+        List<String> received = new ArrayList<>();
+        ProtoInitializer initializer = ProtoHelper.typed(String.class, String.class)//
+                .nextRouteAsStatic("router", new ProtoConfig(), "B", routes -> {
+                    routes.branch("A", b -> b.nextDecoder("tag", tag("A")));
+                    routes.branch("B", b -> b.nextDecoder("tag", tag("B")));
+                }).nextDecoder("collect", (ctx, source, target) -> {
+                    while (source.hasMore()) {
+                        received.add(source.takeMessage());
+                    }
+                    return ProtoStatus.Next;
+                }).build();
+
+        try (NetManager neta = new NetManager()) {
+            VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
+            channel.receiveDataAndReturning("1", "2");
+            Assertions.assertEquals(List.of("B=1", "B=2"), received);
+        }
+    }
+
+    @Test
+    public void staticMode_rejectsBlankInitialRoute() {
+        Assertions.assertThrows(IllegalArgumentException.class, () -> ProtoHelper.standard().nextRouteAsStatic("router", " ", routes -> {
+        }));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { -1, 1 })
+    public void realtimeMode_routesEachMessageInOneBatch(int slots) throws Throwable {
+        ProtoConfig downstream = new ProtoConfig();
+        downstream.setRcvSlotSize(slots);
+        List<String> received = new ArrayList<>();
+        ProtoInitializer initializer = ProtoHelper.typed(String.class, String.class)//
+                .nextRouteAsRealtime("router", (ctx, input, output) -> {
+                    return input.hasMore() ? input.peekMessage().substring(0, 1) : null;
+                }, routes -> {
+                    routes.branch("A", b -> b.nextDecoder("tag", tag("A")));
+                    routes.branch("B", b -> b.nextDecoder("tag", tag("B")));
+                }).nextDecoder("collect", downstream, (ctx, source, target) -> {
+                    while (source.hasMore()) {
+                        received.add(source.takeMessage());
+                    }
+                    return ProtoStatus.Next;
+                }).build();
+
+        try (NetManager neta = new NetManager()) {
+            VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
+            channel.receiveDataAndReturning("A:1", "B:2", "A:3");
+            Assertions.assertEquals(List.of("A=A:1", "B=B:2", "A=A:3"), received);
+        }
+    }
+
+    private static ProtoHandler<String, String> tag(String branch) {
+        return (context, source, target) -> {
+            while (source.hasMore() && target.hasSlot()) {
+                target.offerMessage(branch + "=" + source.takeMessage());
+            }
+            return ProtoStatus.Next;
+        };
+    }
+
     @Test
     public void realtimeMode_recomputeRouteForEveryInboundMessage() throws Throwable {
         RecordHandler.reset();
         ProtoInitializer initializer = ProtoHelper   //
                 .typed(Integer.class, Integer.class) //
-                .<Integer, Integer>nextRouteAsRealtime("router", (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsRealtime("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }

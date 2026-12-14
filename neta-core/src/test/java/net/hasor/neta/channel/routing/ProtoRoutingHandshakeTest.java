@@ -26,7 +26,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         List<String> branchLog = new ArrayList<>(), branchErr = new ArrayList<>();
         List<Integer> selectorSeenSizes = new ArrayList<>();
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     selectorSeenSizes.add(rcvUp.queueSize());
                     return rcvUp.queueSize() >= 3 ? "main" : null;
                 }, r -> {
@@ -76,7 +76,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
     public void peekAccumulate_neverActivate() throws Throwable {
         List<Integer> selectorSeenSizes = new ArrayList<>();
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     selectorSeenSizes.add(rcvUp.queueSize());
                     return null;
                 }, r -> {
@@ -127,7 +127,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         int[] handshakeCount = { 0 };
 
         ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     selectorSeenSizes.add(rcvUp.queueSize());
                     if (rcvUp.queueSize() > 0) {
                         rcvUp.takeMessage(rcvUp.queueSize());

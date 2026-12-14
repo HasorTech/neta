@@ -21,7 +21,7 @@ import net.hasor.neta.channel.routing.*;
  * <ul>
  *   <li>Appending a complete duplexer through {@link #nextDuplex(ProtoDuplex)}.</li>
  *   <li>Adding a one-way handler, decoder or encoder, through {@link #nextDecoder(ProtoHandler)} or {@link #nextEncoder(ProtoHandler)}.</li>
- *   <li>Inserting a routing duplexer through {@code nextRouteAsStatic}/{@code nextRouteAsRealtime} and splitting later processing into multiple branch pipelines.</li>
+ *   <li>Inserting a routing duplexer through {@code nextRouteAsStatic}, {@code nextRouteByEvent} or {@code nextRouteAsRealtime} and splitting later processing into multiple branch pipelines.</li>
  *   <li>Inserting a partition duplexer through {@link #nextPartition(String, ProtoPartitionSelector, Consumer)} to dispatch inbound data into different partition pipelines.</li>
  * </ul>
  * <p>After all steps are defined, call {@link #build()} to create the final {@link ProtoInitializer}.</p>
@@ -199,9 +199,26 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      */
     <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(String name, ProtoConfig protoConf, ProtoHandler<SND_UP, SND_DOWN> encoder);
 
+    /** Select the initial branch at activation. The control handle can switch it later. */
+    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteAsStatic(name, initialRouteSelector(initialRoute), branches);
+    }
+
+    /** Select the initial branch at activation with an explicit node configuration. */
+    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteAsStatic(name, protoConf, initialRouteSelector(initialRoute), branches);
+    }
+
+    private ProtoRoutingDataSelector<RCV_UP, SND_DOWN> initialRouteSelector(String initialRoute) {
+        if (StringUtils.isBlank(initialRoute)) {
+            throw new IllegalArgumentException("initialRoute is blank.");
+        }
+        return (context, incoming, outgoing) -> initialRoute;
+    }
+
     /**
      * Append a routing duplexer using static data routing with an explicit name.
-     * <p>Whenever inbound data reaches this routing duplexer, {@code routing} is invoked to decide
+     * <p>At activation and until a branch is selected, {@code routing} is invoked to decide
      * which branch to enter based on the current context and current data. The selected branch must
      * come from the branch pipelines declared in {@code branches}.</p>
      * <p>Static routing caches the selected branch after the first successful route, and later
@@ -210,17 +227,15 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param name routing node name
      * @param routing router that chooses a branch based on context or inbound data
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
         return this.nextRouteAsStatic(name, ProtoConfig.DEFAULT, routing, branches);
     }
 
     /**
      * Append a routing duplexer using static data routing with an explicit name and config.
-     * <p>Whenever inbound data reaches this routing duplexer, {@code routing} is invoked to decide
+     * <p>At activation and until a branch is selected, {@code routing} is invoked to decide
      * which branch to enter based on the current context and current data. The selected branch must
      * come from the branch pipelines declared in {@code branches}.</p>
      * <p>Static routing caches the selected branch after the first successful route, and later
@@ -230,11 +245,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param protoConf node configuration such as queue capacities
      * @param routing router that chooses a branch based on context or inbound data
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches);
+    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
 
     /**
      * Append a routing duplexer using static event routing with an explicit name.
@@ -247,12 +260,10 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param name routing node name
      * @param routing router that chooses a branch based on network events
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
-        return this.nextRouteAsStatic(name, ProtoConfig.DEFAULT, routing, branches);
+    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteByEvent(name, ProtoConfig.DEFAULT, routing, branches);
     }
 
     /**
@@ -267,11 +278,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param protoConf node configuration such as queue capacities
      * @param routing router that chooses a branch based on network events
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches);
+    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoConfig protoConf, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
 
     /**
      * Append a routing duplexer using realtime data routing with an explicit name.
@@ -283,11 +292,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param name routing node name
      * @param routing router that chooses a branch based on context or inbound data
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches) {
+    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
         return this.nextRouteAsRealtime(name, ProtoConfig.DEFAULT, routing, branches);
     }
 
@@ -302,11 +309,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param protoConf node configuration such as queue capacities
      * @param routing router that chooses a branch based on context or inbound data
      * @param branches callback used to declare branch pipelines
-     * @param <RCV_DOWN> receive output type after the routing node
-     * @param <SND_UP> send input type before the routing node
      * @return the next builder view after appending this routing node
      */
-    <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextRouteAsRealtime(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_DOWN, SND_UP> routing, Consumer<ProtoRoutingBuilder<RCV_DOWN, SND_UP>> branches);
+    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
 
     /**
      * Append a partition duplexer using partition routing with an explicit name.

@@ -48,19 +48,15 @@ public class StringDecoder implements ProtoHandler<ByteBuf, String> {
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<String> dst) {
-        boolean hasAny = false;
-        while (src.hasMore()) {
-            ByteBuf byteBuf = src.takeMessage();
-            if (byteBuf != null) {
-                try {
-                    dst.offerMessage(byteBuf.readString(byteBuf.readableBytes(), this.charset));
-                    hasAny = true;
-                } finally {
-                    byteBuf.release();
-                }
+        while (src.hasMore() && dst.hasSlot()) {
+            ByteBuf frame = src.peekMessage();
+            if (frame != null && !dst.offerMessage(frame.getString(0, frame.readableBytes(), this.charset))) {
+                break;
             }
+            src.skipMessage(1);
         }
 
-        return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
+        // A recovery pass can have no new bytes while downstream still has queued messages.
+        return ProtoStatus.Next;
     }
 }

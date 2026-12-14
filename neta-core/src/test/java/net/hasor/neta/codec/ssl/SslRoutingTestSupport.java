@@ -27,7 +27,7 @@ abstract class SslRoutingTestSupport extends AbstractSslTest {
     //  Helper: Port unification pipeline (TLS vs plaintext detection)
     static ProtoInitializer createPortUnificationStack(SslConfig sslConf) {
         return ProtoHelper.standard()//
-                .nextRouteAsStatic("router", (ProtoRoutingDataSelector<ByteBuf, ByteBuf>) (context, rcvUp, rcvDown) -> {
+                .nextRouteAsStatic("router", (context, rcvUp, rcvDown) -> {
                     // rcvUp is null during onActive (connection init) — no data yet, defer routing
                     if (rcvUp.queueSize() == 0) {
                         return null;

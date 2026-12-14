@@ -27,8 +27,8 @@ import net.hasor.neta.channel.routing.*;
  * </ul>
  * <p>In static mode, the first successfully selected branch keeps being reused. In realtime mode,
  * the data selector is run again for every inbound message.</p>
- * <p>All branches execute {@code onInit} and {@code onClose}. When an already activated branch is
- * selected again, the framework sends a {@link ProtoRouteEvent}.</p>
+ * <p>All branches execute {@code onInit} and {@code onClose}. An explicit switch back to an
+ * already activated branch sends a {@link ProtoRouteEvent}.</p>
  * <pre>
  *  Main Pipeline:
  *    [Handler A] → [Router] → [Handler Z]
@@ -326,7 +326,8 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                 return recoveryStatus;
             }
 
-            if (this.routingMode == ProtoRoutingMode.REALTIME) {
+            boolean realtime = this.routingMode == ProtoRoutingMode.REALTIME;
+            if (realtime) {
                 if (this.routing4Data == null) {
                     return ProtoStatus.Stop;
                 }
@@ -357,8 +358,9 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                 return ProtoStatus.Stop;
             }
 
-            // Route is now known. Fire branch onActive
-            this.activateBranchLifecycle(context, this.selectedRoute, null, false);
+            if (!realtime) {
+                this.activateBranchLifecycle(context, this.selectedRoute, null, false);
+            }
             if (!this.flushBranchOutputs(branch, rcvDown, sndDown)) {
                 boolean delayedImmediateUpgrade = this.checkAndExecutePendingUpgrade(context);
                 if (delayedImmediateUpgrade) {
@@ -376,7 +378,9 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                 return ProtoStatus.Next;
             }
 
-            List<IN> data = rcvUp.takeMessage(capacity);
+            // A realtime selection covers only the head message. The next key may name another branch.
+            int count = realtime ? Math.min(1, capacity) : capacity;
+            Object[] data = count == 0 ? null : rcvUp.takeMessageToArray(count);
             ProtoStatus status = this.doRcvRoute(branch, data, rcvDown, sndDown);
             if (status != ProtoStatus.Abort) {
                 boolean delayedImmediateUpgrade = this.checkAndExecutePendingUpgrade(context);
@@ -384,6 +388,13 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
                     ProtoStatus immediateStatus = this.runImmediateRcvRound(rcvDown, sndDown);
                     status = this.mergeImmediateStatus(status, immediateStatus);
                 }
+            }
+            // Retry only after making progress. A full output queue must drain before we select again.
+            if (realtime && status == ProtoStatus.Next && rcvUp.hasMore()) {
+                if (!rcvDown.hasSlot() || !sndDown.hasSlot() || branch.hasPendingOutput()) {
+                    return ProtoStatus.Next;
+                }
+                return ProtoStatus.Retry;
             }
             return status;
         } else {
@@ -531,8 +542,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         return ProtoStatus.Next;
     }
 
-    private ProtoStatus doRcvRoute(BranchEntry branch, List<IN> dataList, ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
-        Object[] rcvArray = dataList.isEmpty() ? null : dataList.toArray();
+    private ProtoStatus doRcvRoute(BranchEntry branch, Object[] rcvArray, ProtoSndQueue<Object> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
         // Execute branch RCV chain (which may also trigger branch SND chain internally)
         ChainResult cr = branch.chainRoot.onRcv(branch.branchCtx, null, rcvArray, null);
         branch.addPendingSnd(cr.takeData());

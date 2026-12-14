@@ -22,7 +22,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", stepLog)));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
@@ -53,7 +53,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", true, stepLog)));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
@@ -81,7 +81,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
     public void switchRouteWithSeedMultipleTimes_shouldExposeOnlyLastSeed() throws Throwable {
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> {
                 routingControl.switchRoute("beta", 1010);
@@ -105,7 +105,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> {
                 routingControl.switchRouteNextTick("beta", 1010);
@@ -138,7 +138,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         ByteBuf seedB = ByteBuf.wrap(new byte[] { 2 });
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seedA))));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", onNextValue(() -> {
@@ -175,7 +175,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         ByteBuf seed = ByteBuf.wrap(new byte[] { 7 });
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seed))));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedRemoveHandler(routingControl, stepLog)));

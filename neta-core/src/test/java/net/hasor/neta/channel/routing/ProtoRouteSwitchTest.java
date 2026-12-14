@@ -20,7 +20,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchingBackToActivatedBranch_firesRouteEventInsteadOfSecondOnActive() throws Throwable {
         SwitchHandler.reset();
         List<String> routeEvents = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
@@ -53,14 +53,14 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void nestedRouter_prefersNearestRoutingControl() throws Throwable {
         SwitchHandler.reset();
         List<String> routeEvents = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
             return "nested";
         }, r -> {
             r.branch("nested", branch -> {
-                branch.nextRouteAsStatic("inner", (ProtoRoutingDataSelector<Integer, Integer>) (ctx2, rcvUp2, rcvDown2) -> {
+                branch.nextRouteAsStatic("inner", (ctx2, rcvUp2, rcvDown2) -> {
                     if (rcvUp2.queueSize() == 0) {
                         return null;
                     }
@@ -99,7 +99,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
@@ -133,8 +133,8 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "nested", outer -> {
-            outer.branch("nested", branch -> branch.nextRouteAsStatic("inner", (ProtoRoutingDataSelector<Integer, Integer>) (ctx2, rcvUp2, rcvDown2) -> rcvUp2.queueSize() == 0 ? null : "alpha", inner -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "nested", outer -> {
+            outer.branch("nested", branch -> branch.nextRouteAsStatic("inner", (ctx2, rcvUp2, rcvDown2) -> rcvUp2.queueSize() == 0 ? null : "alpha", inner -> {
                 ProtoRoutingControl innerControl = inner.control();
                 inner.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SplitSwitchHandler("beta", innerControl, innerRouteEvents)));
                 inner.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new BetaHandler(innerRouteEvents)));
@@ -163,7 +163,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Next, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
@@ -191,7 +191,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Stop, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
@@ -221,7 +221,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Abort, stepLog)));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
@@ -252,7 +252,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchRouteMultipleTimes_shouldApplyOnlyLastRouteInSameEntry() throws Throwable {
         RecordHandler.reset();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, false, "beta", "gamma")));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
@@ -283,7 +283,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchRouteNextTickMultipleTimes_shouldApplyOnlyLastRouteOnNextEntry() throws Throwable {
         RecordHandler.reset();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ProtoRoutingDataSelector<Integer, Integer>) (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
             r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, true, "beta", "gamma")));
             r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));

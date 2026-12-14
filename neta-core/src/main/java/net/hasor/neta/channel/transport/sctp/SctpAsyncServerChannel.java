@@ -129,7 +129,7 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
     @Override
     public NetListen bind(ProtoInitializer initializer) throws IOException {
         SctpSoConfigUtils.configListen(this.soConfig, this.channel);
-        NetListen listen = new SctpNetListen(this.listenAddr, this, initializer, this.context);
+        SctpNetListen listen = new SctpNetListen(this.listenAddr, this, initializer, this.context);
 
         Map<Object, SctpChannel> channelMap = new ConcurrentHashMap<>();
         Set<SocketAddress> localAddr;
@@ -140,6 +140,11 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             this.channel.register(this.selector, SelectionKey.OP_ACCEPT);
 
             localAddr = this.channel.getAllLocalAddresses();
+            if (this.listenAddr.getPort() == 0) {
+                // All addresses of the SCTP endpoint share the assigned port. Keep the requested interface.
+                InetSocketAddress bound = (InetSocketAddress) localAddr.iterator().next();
+                listen.boundTo(bound.getPort());
+            }
         } catch (Throwable e) {
             SoBindException ee = e instanceof SoBindException ? (SoBindException) e : new SoBindException(e.getMessage(), e);
             this.context.notifyBindChannelException(this.channelId, ee);
