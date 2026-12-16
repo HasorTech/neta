@@ -48,9 +48,8 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
     private final        WebSocketVersion    defaultVersion;
     private final        boolean             detectVersion;
     private              byte                outboundMaskRule;
-    private              boolean             closeEncoded;
     private              boolean             closeOutputRequested;
-    private              boolean             outputEnded;
+    private              boolean             closeNeedsEndStream;
     private              long                closeStreamId;
 
     /**
@@ -101,7 +100,9 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
 
         this.closeOutputRequested = true;
         context.flush().onFinal(future -> {
-            if (future.isCancelled() || future.getCause() != null) {
+            // Connection shutdown already owns stream cleanup. A synchronous reset here
+            // would tear down the partition inside its inbound CLOSE callback.
+            if ((future.isCancelled() || future.getCause() != null) && !context.getChannel().isClose()) {
                 InternalUtils.executeCloseAction(context, WebSocketCloseType.TERMINATE);
             }
         });
@@ -142,9 +143,8 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
                     }
 
                     if (inputFrame.opcode() == WebSocketOpcode.CLOSE) {
-                        this.closeEncoded = true;
                         this.closeStreamId = inputFrame.streamId();
-                        this.outputEnded = output instanceof DefaultLastHttpContent;
+                        this.closeNeedsEndStream = !(output instanceof DefaultLastHttpContent);
                     }
                 } finally {
                     if (!accepted) {
@@ -160,8 +160,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
             }
         }
 
-        boolean endOutputPending = this.closeOutputRequested && this.closeEncoded && !this.outputEnded;
-        if (endOutputPending && dst.hasSlot()) {
+        if (this.closeOutputRequested && this.closeNeedsEndStream && dst.hasSlot()) {
             // Use the same queue as the CLOSE bytes, including when downstream is flow-blocked.
             HttpObject end = HttpObjectUtils.newLastContent().streamId(this.closeStreamId);
             boolean accepted = false;
@@ -169,7 +168,7 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
             try {
                 accepted = dst.offerMessage(end);
                 if (accepted) {
-                    this.outputEnded = true;
+                    this.closeNeedsEndStream = false;
                 }
             } finally {
                 if (!accepted) {
@@ -202,9 +201,8 @@ public class WebSocketFrameEncoder implements ProtoHandler<WebSocketFrame, HttpO
     @Override
     public void onClose(ProtoContext context) {
         this.outboundMaskRule = MASK_RULE_UNKNOWN;
-        this.closeEncoded = false;
         this.closeOutputRequested = false;
-        this.outputEnded = false;
+        this.closeNeedsEndStream = false;
         this.closeStreamId = 0;
     }
 

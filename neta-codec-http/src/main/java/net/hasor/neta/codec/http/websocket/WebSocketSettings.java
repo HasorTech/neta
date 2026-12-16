@@ -24,16 +24,20 @@ import net.hasor.neta.codec.http.websocket.extensions.XWebkitDeflateFrameSupport
  * @version : 2026-04-07
  */
 public class WebSocketSettings {
-    static final         WebSocketHandshakeAuthorizer DEFAULT_HANDSHAKE_AUTHORIZER = (event, c) -> c.accept();
+    static final         WebSocketHandshakeAuthorizer DEFAULT_HANDSHAKE_AUTHORIZER = (context, event, c) -> c.accept();
     private static final WebSocketSettings            DEFAULT_V0                   = new WebSocketSettings(WebSocketVersion.V0);
     private static final WebSocketSettings            DEFAULT_V7                   = new WebSocketSettings(WebSocketVersion.V7);
     private static final WebSocketSettings            DEFAULT_V8                   = new WebSocketSettings(WebSocketVersion.V8);
     private static final WebSocketSettings            DEFAULT_V13                  = new WebSocketSettings(WebSocketVersion.V13);
-
-    private final WebSocketVersion             version;
-    private       WebSocketAutoHandshakeConfig handshakeAutoConfig;
-    private       WebSocketHandshakeAuthorizer handshakeAuthorizer;
-    private final List<WebSocketExtension>     extensionSupports;
+    private              boolean                      messageMode                  = false;
+    private              boolean                      aggregateFragments           = false;
+    private              int                          maxPayloadChunkLength        = Integer.MAX_VALUE;
+    private              int                          maxMessagePayloadLength      = Integer.MAX_VALUE;
+    private              int                          maxFramePayloadLength        = 0;
+    private final        WebSocketVersion             version;
+    private              WebSocketAutoHandshakeConfig handshakeAutoConfig;
+    private              WebSocketHandshakeAuthorizer handshakeAuthorizer;
+    private final        List<WebSocketExtension>     extensionSupports;
 
     /**
      * Create a settings object with default values.
@@ -52,6 +56,72 @@ public class WebSocketSettings {
         this.version = Objects.requireNonNull(version, "version is null");
         this.handshakeAuthorizer = DEFAULT_HANDSHAKE_AUTHORIZER;
         this.extensionSupports = new ArrayList<>(1);
+    }
+
+    public WebSocketSettings(WebSocketSettings other) {
+        this(other.version);
+        this.handshakeAutoConfig = other.handshakeAutoConfig;
+        this.handshakeAuthorizer = other.handshakeAuthorizer;
+        this.extensionSupports.addAll(other.extensionSupports);
+        this.messageMode = other.messageMode;
+        this.aggregateFragments = other.aggregateFragments;
+        this.maxPayloadChunkLength = other.maxPayloadChunkLength;
+        this.maxMessagePayloadLength = other.maxMessagePayloadLength;
+        this.maxFramePayloadLength = other.maxFramePayloadLength;
+    }
+
+    public boolean messageMode() {
+        return this.messageMode;
+    }
+
+    public WebSocketSettings messageMode(boolean value) {
+        this.messageMode = value;
+        return this;
+    }
+
+    public boolean aggregateFragments() {
+        return this.aggregateFragments;
+    }
+
+    public WebSocketSettings aggregateFragments(boolean value) {
+        this.aggregateFragments = value;
+        return this;
+    }
+
+    public int maxPayloadChunkLength() {
+        return this.maxPayloadChunkLength;
+    }
+
+    public WebSocketSettings maxPayloadChunkLength(int value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException("Invalid maxPayloadChunkLength: " + value);
+        }
+        this.maxPayloadChunkLength = value;
+        return this;
+    }
+
+    public int maxMessagePayloadLength() {
+        return this.maxMessagePayloadLength;
+    }
+
+    public WebSocketSettings maxMessagePayloadLength(int value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException("Invalid maxMessagePayloadLength: " + value);
+        }
+        this.maxMessagePayloadLength = value;
+        return this;
+    }
+
+    public int maxFramePayloadLength() {
+        return this.maxFramePayloadLength;
+    }
+
+    public WebSocketSettings maxFramePayloadLength(int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("Invalid maxFramePayloadLength: " + value);
+        }
+        this.maxFramePayloadLength = value;
+        return this;
     }
 
     /**
@@ -102,8 +172,8 @@ public class WebSocketSettings {
         return this;
     }
 
-    static boolean isDefaultHandshakeAuthorizer(WebSocketHandshakeAuthorizer handshakeAuthorizer) {
-        return handshakeAuthorizer == DEFAULT_HANDSHAKE_AUTHORIZER;
+    public boolean hasHandshakeAuthorizer() {
+        return this.handshakeAuthorizer != DEFAULT_HANDSHAKE_AUTHORIZER;
     }
 
     static WebSocketSettings defaultSettings(WebSocketVersion version) {

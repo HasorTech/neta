@@ -6,8 +6,11 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.HttpHeaders;
+import net.hasor.neta.codec.http.HttpProtocolStateException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -62,16 +65,39 @@ public class Http2ContextTest extends AbstractHttp2Test {
     }
 
     @Test
-    public void contextReflectsTheDecoderRole() {
-        for (boolean server : new boolean[] { true, false }) {
-            Http2DecoderContent state = new Http2DecoderContent(server, new Http2Settings().headerTableSize(4096).maxHeaderListSize(8192));
-            try {
-                Http2Context context = new Http2ContextImpl(server, state);
-                assertEquals(server, context.isServer());
-                assertEquals(!server, context.isClient());
-            } finally {
-                state.releaseAll();
-            }
-        }
+    public void onlyPeerSettingsFrameCompletesIndependentWaiters() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, context -> context.addLast("h2", new Http2ObjectDuplex(true)), VrtSoConfig.asServer());
+            Http2ContextImpl context = (Http2ContextImpl) pipe.channel().findProtoContext(Http2Context.class);
+            var cancelled = context.whenPeerSettingsReceived();
+            var waiting = context.whenPeerSettingsReceived();
+            assertTrue(cancelled.cancel());
+
+            // HTTP2-Settings supplies a limit before the peer sends its connection preface.
+            context.applyH2cUpgradeSettings(new byte[] { 0, 3, 0, 0, 0, 5 });
+            assertEquals(5, context.maxConcurrentStreams());
+            assertFalse(waiting.isDone());
+            assertEquals(0, context.frameStatus().getPendingControls());
+
+            free(receiveAndOutBound(pipe, Http2Frame.settings(0, new byte[] { 0, 3, 0, 0, 0, 7 })));
+            waiting.get(5, TimeUnit.SECONDS);
+            assertTrue(cancelled.isCancelled());
+            assertEquals(7, context.maxConcurrentStreams());
+            assertTrue(context.whenPeerSettingsReceived().isDone());
+        });
+    }
+
+    @Test
+    public void closeBeforePeerSettingsFailsWaiters() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, context -> context.addLast("h2", new Http2ObjectDuplex(true)), VrtSoConfig.asServer());
+            Http2Context context = pipe.channel().findProtoContext(Http2Context.class);
+            var waiting = context.whenPeerSettingsReceived();
+            pipe.channel().close().get(5, TimeUnit.SECONDS);
+
+            ExecutionException error = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(HttpProtocolStateException.class, error.getCause());
+            assertSame(error.getCause(), context.whenPeerSettingsReceived().getCause());
+        });
     }
 }

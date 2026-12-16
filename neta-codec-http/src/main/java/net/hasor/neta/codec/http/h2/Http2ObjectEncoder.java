@@ -320,12 +320,10 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         Http2EncoderContent state = context.context(Http2EncoderContent.class);
         if (!state.isPrefaceSent()) {
             state.markPrefaceSent();
-            if (this.serverMode) {
-                state.queuePreface(serverSettingsFrame(this.localSettings));
-            } else {
+            if (!this.serverMode) {
                 state.queuePreface(Http2ConnectionPreface.newClientFrame());
-                state.queuePreface(settingsFrame(false, toSettingsMap(this.localSettings)));
             }
+            state.queuePreface(localSettingsFrame(this.localSettings));
 
             int initialConnectionCredit = this.localSettings.connectionWindowSize() - 65535;
             if (initialConnectionCredit > 0) {
@@ -538,12 +536,12 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
             stream.trailersSent = false;
             return true;
         }
-        boolean completesConnectResponse = !stream.informational && endStream && stream.handshakePending && (body == null || body.readableBytes() == 0);
-        if (stream.informational || completesConnectResponse) {
+        boolean completesConnectResponse = !stream.isInformational() && endStream && stream.handshakePending && (body == null || body.readableBytes() == 0);
+        if (stream.isInformational() || completesConnectResponse) {
             stream.checkContent(body != null ? body.readableBytes() : 0, false);
             stream.handshakePending = false;
             if (endStream) {
-                stream.informational = false;
+                stream.finishInformational();
             }
             return true;
         }
@@ -577,7 +575,7 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
             }
             stream.recordValidatedContent(body != null ? body.readableBytes() : 0);
             stream.phase = 1;
-            if (!this.encodeHeaders(state, context, headers, stream.stream.streamId(), !hasBody && !hasTrailers && !stream.informational && !stream.tunnel, dst)) {
+            if (!this.encodeHeaders(state, context, headers, stream.stream.streamId(), !hasBody && !hasTrailers && !stream.isInformational() && !stream.tunnel, dst)) {
                 return false;
             }
         }
@@ -595,7 +593,7 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         }
         stream.clearStartLine();
         stream.trailersSent = false;
-        stream.informational = false;
+        stream.finishInformational();
         return true;
     }
 
@@ -607,9 +605,12 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
     }
 
     private boolean encodeStartLine(Http2EncoderContent state, Http2OutboundStream stream, ProtoContext context, ProtoSndQueue<Http2Frame> dst) {
-        HttpHeaders headers = stream.requestPending ? this.buildRequestHeaders(stream.method, stream.path, stream.methodSensitive, stream.pathSensitive, stream.scheme, stream.schemeSensitive, stream.pendingHeaders, stream) : this.buildResponseHeaders(stream.statusCode, stream.statusSensitive, stream.pendingHeaders, stream);
+        boolean request = stream.method != null;
+        HttpHeaders headers = request //
+                ? this.buildRequestHeaders(stream.method, stream.path, stream.methodSensitive, stream.pathSensitive, //
+                stream.scheme, stream.schemeSensitive, stream.pendingHeaders, stream) : this.buildResponseHeaders(stream.statusCode, stream.statusSensitive, stream.pendingHeaders, stream);
         try {
-            stream.beginFields(this.validateHeaders(context, headers, stream.stream.streamId(), stream.requestPending, false), headers);
+            stream.beginFields(this.validateHeaders(context, headers, stream.stream.streamId(), request, false), headers);
             stream.handshakePending = stream.tunnel;
         } catch (RuntimeException | Error e) {
             headers.release();
@@ -1207,7 +1208,7 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
         return Http2Frame.settings(Http2Flags.NONE, payload);
     }
 
-    private static Http2Frame serverSettingsFrame(Http2Settings settings) {
+    static Http2Frame localSettingsFrame(Http2Settings settings) {
         return settingsFrame(false, toSettingsMap(settings));
     }
 

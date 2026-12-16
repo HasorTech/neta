@@ -20,7 +20,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
@@ -391,6 +393,11 @@ public final class Http3Loopback {
         @Override
         public <T> void fireEventSnd(Class<T> eventType, T event) {
             this.events.add(event);
+        }
+
+        @Override
+        public Timeout schedule(Runnable task, long delay, TimeUnit unit) {
+            return this.delegate.schedule(task, delay, unit);
         }
 
         @Override

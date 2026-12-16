@@ -43,6 +43,11 @@ public class HttpRouteDecoder implements ProtoHandler<ByteBuf, ByteBuf> {
     private              boolean               failed;
     private              HttpProtocolException rejection;
 
+    /** TLS has already selected the protocol through ALPN. */
+    protected void skipProbe() {
+        this.ready = true;
+    }
+
     public HttpRouteDecoder() {
         this(8192, 8192);
     }

@@ -59,7 +59,6 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
     private final        boolean       serverMode;
     private final        Http2Settings localSettings;
     private final        int           maxHeaderBlockSize;
-    boolean ignoreResponseTe;
 
     public Http2ObjectDecoder(boolean serverMode) {
         this(serverMode, Http2Settings.defaultLocalSettings(serverMode));
@@ -165,7 +164,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
                         processRstStream(state, context, dst, frame);
                         break;
                     case Http2FrameType.SETTINGS:
-                        processSettings(state, context, frame);
+                        processSettings(state, frame);
                         break;
                     case Http2FrameType.PUSH_PROMISE:
                         processPushPromiseFrame(state, context, frame);
@@ -325,7 +324,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             if (stream != null && stream.isRejectingInitialFields() && Http2Flags.endStream(flags)) {
                 stream.markRemoteHalfClosed();
             }
-            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isClosedAfterRemoteEnd() && !stream.isClosedByReset()) {
+            if (stream != null && stream.isClosedAfterRemoteEnd()) {
                 // RFC 9113 Section 5.1: frames after END_STREAM on a closed stream are a connection error.
                 throw new HttpProtocolConnectionException(Http2ErrorCode.STREAM_CLOSED, "HTTP/2: DATA received on a stream closed by END_STREAM");
             }
@@ -404,7 +403,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             this.finishHeaders(state, context, dst, streamId, payload, payloadOffset, headerBlockLength, Http2Flags.endStream(flags), errorCode);
         } else {
             ByteBuf headerBlock = this.newHeaderBlock(context, payload, payloadOffset, headerBlockLength);
-            state.openHeaderBlockOn(streamId, Http2FrameType.HEADERS, -1, headerBlock, Http2Flags.endStream(flags), errorCode);
+            state.openHeaderBlockOn(streamId, -1, headerBlock, Http2Flags.endStream(flags), errorCode);
         }
     }
 
@@ -425,7 +424,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             if (errorCode >= 0) {
                 throw new HttpProtocolStreamException(streamId, errorCode, "HTTP/2: HEADERS rejected by stream state or concurrency limit");
             }
-            if (stream != null && stream.state() == Http2StreamState.CLOSED && stream.isClosedAfterRemoteEnd() && !stream.isClosedByReset()) {
+            if (stream != null && stream.isClosedAfterRemoteEnd()) {
                 // RFC 9113 Section 5.1: frames after END_STREAM on a closed stream are a connection error.
                 throw new HttpProtocolConnectionException(Http2ErrorCode.STREAM_CLOSED, "HTTP/2: HEADERS received on a stream closed by END_STREAM");
             }
@@ -435,7 +434,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
 
         Http2MessageFields fields = Http2MessageFields.acquireInbound(stream, this.serverMode, this.localSettings.enableConnectProtocol());
         try {
-            fields.ignoreResponseTe = this.ignoreResponseTe;
+            fields.ignoreResponseTe = !this.serverMode && this.localSettings.ignoreResponseTe();
             HttpHeaders headers;
             try {
                 headers = this.decodeHeaders(state, payload, offset, length, fields);
@@ -524,7 +523,6 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
         }
         if (!this.serverMode && errorCode == Http2ErrorCode.NO_ERROR && stream.state() == Http2StreamState.HALF_CLOSED_REMOTE) {
             // Stop the remaining upload without discarding the complete response (RFC 9113, 8.1).
-            stream.markClosedByReset();
             stream.state(Http2StreamState.CLOSED);
             stream.release();
             state.removeFromResponseQueue(streamId);
@@ -567,7 +565,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
     /** Well above legitimate bulk cancellations (thousands), far below attack rates (per second). */
     private static final int                        RESET_THROTTLE_LIMIT = 8000;
 
-    private void processSettings(Http2DecoderContent state, ProtoContext context, Http2Frame frame) {
+    private void processSettings(Http2DecoderContent state, Http2Frame frame) {
         if (frame.streamId() != 0) {
             throw new HttpProtocolConnectionException(Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: SETTINGS must use stream zero");
         }
@@ -592,7 +590,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
         }
 
         Http2Settings.forEachEntry(payload, payloadOffset, payloadLength, state::applyRemoteSetting);
-        state.markSettingsAckPending();
+        state.settingsReceived();
     }
 
     private void processPushPromiseFrame(Http2DecoderContent state, ProtoContext context, Http2Frame frame) {
@@ -674,7 +672,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             this.finishPushPromise(state, context, streamId, promisedStreamId, payload, offset, headerBlockLength, errorCode);
         } else {
             ByteBuf headerBlock = this.newHeaderBlock(context, payload, offset, headerBlockLength);
-            state.openHeaderBlockOn(streamId, Http2FrameType.PUSH_PROMISE, promisedStreamId, headerBlock, false, errorCode);
+            state.openHeaderBlockOn(streamId, promisedStreamId, headerBlock, false, errorCode);
         }
     }
 
@@ -824,7 +822,6 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
         if (Http2Flags.endHeaders(flags)) {
             boolean endStream = state.openHeaderEndStream();
             long errorCode = state.openHeaderErrorCode();
-            int openHeaderBlockType = state.openHeaderBlockType();
             long promisedStreamId = state.openPromisedStreamId();
             byte[] allHeaders;
             try {
@@ -841,7 +838,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
                 state.closeOpenHeaderBlock();
             }
 
-            if (openHeaderBlockType == Http2FrameType.PUSH_PROMISE) {
+            if (promisedStreamId > 0) {
                 this.finishPushPromise(state, context, streamId, promisedStreamId, allHeaders, 0, allHeaders.length, errorCode);
             } else {
                 this.finishHeaders(state, context, dst, streamId, allHeaders, 0, allHeaders.length, endStream, errorCode);
@@ -953,7 +950,7 @@ class Http2ObjectDecoder implements ProtoHandler<Http2Frame, HttpObject> {
             if (endStream) {
                 stream.markRemoteHalfClosed();
             }
-            if (fields.mergeCookies) {
+            if (fields.hasMultipleCookies()) {
                 HttpHeaderUtils.combineCookieFields(headers);
             }
             if (stream.isInitialHeadersEmitted()) {

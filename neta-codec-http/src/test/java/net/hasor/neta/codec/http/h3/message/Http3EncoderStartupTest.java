@@ -38,6 +38,30 @@ public class Http3EncoderStartupTest extends Http3CodecTestSupport {
     }
 
     @Test
+    void encodedRequestIsReleasedOnceByItsQueue() throws Exception {
+        class CountedRequest extends DefaultFullHttpRequest {
+            private int releases;
+
+            CountedRequest() {
+                super(HttpVersion.HTTP_3_0, HttpMethod.GET, "/once");
+                this.scheme("https");
+            }
+
+            @Override
+            public void release() {
+                this.releases++;
+                super.release();
+            }
+        }
+
+        Http3Loopback.Stream stream = this.loop().request();
+        CountedRequest request = new CountedRequest();
+        assertTrue(stream.send(request));
+        stream.takeRemote().forEach(HttpObject::release);
+        assertEquals(1, request.releases);
+    }
+
+    @Test
     public void testSplitFormCarriesFinOnTheLastContent() throws Exception {
         Http3Loopback loop = this.loop();
         Http3Loopback.Stream stream = loop.request();

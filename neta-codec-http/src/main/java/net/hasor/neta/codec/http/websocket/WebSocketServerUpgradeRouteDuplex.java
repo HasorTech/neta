@@ -41,7 +41,6 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         private final ProtoQueue<HttpObject> bufferedRequest = new ProtoQueue<>(-1);
         private       boolean                handshakePending;
         private       Boolean                currentRequestHandshake;
-        private       boolean                pendingFlush;
     }
 
     private static final class RouteStateStore {
@@ -55,7 +54,7 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
      * @param targetRoute route name to switch to after a successful handshake
      */
     public WebSocketServerUpgradeRouteDuplex(ProtoRoutingControl routingControl, WebSocketVersion version, String targetRoute) {
-        this(routingControl, version, targetRoute, (event, callback) -> callback.accept());
+        this(routingControl, WebSocketSettings.of(version), targetRoute);
     }
 
     /**
@@ -66,7 +65,17 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
      * @param authorizer callback that accepts or rejects the request
      */
     public WebSocketServerUpgradeRouteDuplex(ProtoRoutingControl routingControl, WebSocketVersion version, String targetRoute, WebSocketHandshakeAuthorizer authorizer) {
-        this.delegate = new WebSocketServerHandshakeDuplex(version, Objects.requireNonNull(authorizer, "authorizer is null"));
+        this(routingControl, WebSocketSettings.of(version).handshakeAuthorizer(Objects.requireNonNull(authorizer, "authorizer is null")), targetRoute);
+    }
+
+    /** Share the handshake configuration with the frame extension pipeline. */
+    public WebSocketServerUpgradeRouteDuplex(ProtoRoutingControl routingControl, WebSocketSettings settings, String targetRoute) {
+        this(routingControl, settings, targetRoute, null);
+    }
+
+    /** Use the context shared by the HTTP and upgraded branches of this connection or stream. */
+    public WebSocketServerUpgradeRouteDuplex(ProtoRoutingControl routingControl, WebSocketSettings settings, String targetRoute, ProtoContext applicationContext) {
+        this.delegate = new WebSocketServerHandshakeDuplex(settings, this, applicationContext);
         this.routingControl = Objects.requireNonNull(routingControl, "routingControl is null");
         this.targetRoute = targetRoute;
     }
@@ -143,6 +152,9 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                 if (state.currentRequestHandshake) {
                     ProtoStatus status = this.forwardSingleToHandshake(context, rcvUp, RECEIVE_STAGE_QUEUE_KEY, rcvDown, true);
                     if (status != ProtoStatus.Next) {
+                        if (HttpMessageParts.isRequestComplete(msg)) {
+                            this.resetRequestRoutingState(state);
+                        }
                         return status;
                     }
 
@@ -195,7 +207,11 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
             boolean requestComplete = HttpMessageParts.isRequestComplete(msg);
             if (handshakeRequest) {
                 state.handshakePending = true;
-                this.forwardBufferedToHandshake(state, context, rcvDown);
+                ProtoStatus status = this.forwardBufferedToHandshake(state, context, rcvDown);
+                if (status != ProtoStatus.Next) {
+                    this.resetRequestRoutingState(state);
+                    return status;
+                }
                 this.switchIfReady(context, state);
             } else {
                 if (!this.flushBufferedRequest(state, rcvDown)) {
@@ -230,11 +246,10 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
                 }
 
                 if (isResponseComplete(peek)) {
-                    if (this.delegate.isHandshakeReady(context)) {
-                        state.handshakePending = false;
+                    boolean ready = this.delegate.isHandshakeReady(context);
+                    state.handshakePending = false;
+                    if (ready) {
                         this.switchRoute(this.targetRoute);
-                    } else {
-                        state.handshakePending = false;
                     }
                 }
                 continue;
@@ -283,6 +298,14 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         this.delegate.onClose(context);
     }
 
+    void authorizationFinished(ProtoContext context, boolean accepted) {
+        RouteState state = state(context);
+        state.handshakePending = false;
+        if (accepted) {
+            this.switchRoute(this.targetRoute);
+        }
+    }
+
     private void switchIfReady(ProtoContext context, RouteState state) {
         if (this.delegate.isHandshakeReady(context)) {
             state.handshakePending = false;
@@ -294,14 +317,15 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         this.routingControl.switchRouteNextTick(targetRoute);
     }
 
-    private void forwardBufferedToHandshake(RouteState state, ProtoContext context, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
+    private ProtoStatus forwardBufferedToHandshake(RouteState state, ProtoContext context, ProtoSndQueue<HttpObject> rcvDown) throws Throwable {
         while (state.bufferedRequest.hasMore()) {
             HttpObject buffered = state.bufferedRequest.takeMessage();
             ProtoStatus status = this.delegate.onReceiveMessage(context, buffered, rcvDown);
             if (status != ProtoStatus.Next) {
-                throw new IllegalStateException("unexpected server handshake status while forwarding buffered request: " + status);
+                return status;
             }
         }
+        return ProtoStatus.Next;
     }
 
     private ProtoStatus forwardSingleToHandshake(ProtoContext context, ProtoRcvQueue<HttpObject> src, String stagingKey, ProtoSndQueue<HttpObject> down, boolean isRcv) throws Throwable {
@@ -328,12 +352,16 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
             rcvDown.offerMessage(state.bufferedRequest.takeMessage(transfer));
         }
 
-        state.pendingFlush = state.bufferedRequest.hasMore();
-        return !state.pendingFlush;
+        if (state.bufferedRequest.hasMore()) {
+            state.currentRequestHandshake = false;
+            return false;
+        }
+        return true;
     }
 
     private boolean flushPendingRequest(RouteState state, ProtoSndQueue<HttpObject> down) {
-        if (!state.pendingFlush) {
+        // While the headers are incomplete, the buffered request still has no route.
+        if (!Boolean.FALSE.equals(state.currentRequestHandshake) || !state.bufferedRequest.hasMore()) {
             return true;
         }
         if (!this.flushBufferedRequest(state, down)) {
@@ -343,7 +371,6 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
         if (state.requestParts.isComplete()) {
             this.resetRequestRoutingState(state);
         } else {
-            state.currentRequestHandshake = false;
             state.requestParts.reset();
         }
         return true;
@@ -351,7 +378,6 @@ public class WebSocketServerUpgradeRouteDuplex implements ProtoDuplex<HttpObject
 
     private void resetRequestRoutingState(RouteState state) {
         state.bufferedRequest.clearAndRelease();
-        state.pendingFlush = false;
         state.requestParts.reset();
         state.currentRequestHandshake = null;
     }

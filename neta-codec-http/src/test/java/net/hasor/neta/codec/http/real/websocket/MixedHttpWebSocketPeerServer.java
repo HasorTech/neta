@@ -12,10 +12,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Base64;
-import java.util.LinkedHashMap;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -38,10 +35,10 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
     private final AtomicReference<Throwable> failure           = new AtomicReference<>();
     private final Thread                     worker;
 
-    public MixedHttpWebSocketPeerServer(int port) throws IOException {
+    public MixedHttpWebSocketPeerServer() throws IOException {
         this.serverSocket = new ServerSocket();
         this.serverSocket.setReuseAddress(true);
-        this.serverSocket.bind(new InetSocketAddress("127.0.0.1", port));
+        this.serverSocket.bind(new InetSocketAddress("127.0.0.1", 0));
         this.worker = new Thread(() -> {
             this.startLatch.countDown();
             try (Socket socket = this.serverSocket.accept()) {
@@ -82,6 +79,10 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
             }
         }, "mixed-http-ws-peer");
         this.worker.setDaemon(true);
+    }
+
+    public int getPort() {
+        return this.serverSocket.getLocalPort();
     }
 
     public void start() {
@@ -297,43 +298,11 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
         return data;
     }
 
-    private static final class ParsedHttpRequest {
-        private final String method;
-        private final String path;
-        private final Map<String, String> headers;
-
-        private ParsedHttpRequest(String method, String path, Map<String, String> headers) {
-            this.method = method;
-            this.path = path;
-            this.headers = headers;
-        }
-
-        public String getMethod() {
-            return this.method;
-        }
-
-        public String getPath() {
-            return this.path;
-        }
-
-        public Map<String, String> getHeaders() {
-            return this.headers;
-        }
+    private record ParsedHttpRequest(String method, String path, Map<String, String> headers) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ParsedHttpRequest other
-                && java.util.Objects.equals(this.method, other.method)
-                && java.util.Objects.equals(this.path, other.path)
-                && java.util.Objects.equals(this.headers, other.headers);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.method);
-            hash = 31 * hash + java.util.Objects.hashCode(this.path);
-            hash = 31 * hash + java.util.Objects.hashCode(this.headers);
-            return hash;
+            return obj instanceof ParsedHttpRequest other && Objects.equals(this.method, other.method) && Objects.equals(this.path, other.path) && Objects.equals(this.headers, other.headers);
         }
 
         @Override
@@ -342,34 +311,17 @@ public class MixedHttpWebSocketPeerServer implements Closeable {
         }
     }
 
-    private static final class WebSocketFrameData {
-        private final int opcode;
-        private final byte[] payload;
-
-        private WebSocketFrameData(int opcode, byte[] payload) {
-            this.opcode = opcode;
-            this.payload = payload;
-        }
-
-        public int getOpcode() {
-            return this.opcode;
-        }
-
-        public byte[] getPayload() {
-            return this.payload;
-        }
+    private record WebSocketFrameData(int opcode, byte[] payload) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof WebSocketFrameData other
-                && this.opcode == other.opcode
-                && java.util.Objects.equals(this.payload, other.payload);
+            return obj instanceof WebSocketFrameData other && this.opcode == other.opcode && Objects.equals(this.payload, other.payload);
         }
 
         @Override
         public int hashCode() {
             int hash = Integer.hashCode(this.opcode);
-            hash = 31 * hash + java.util.Objects.hashCode(this.payload);
+            hash = 31 * hash + Objects.hashCode(this.payload);
             return hash;
         }
 

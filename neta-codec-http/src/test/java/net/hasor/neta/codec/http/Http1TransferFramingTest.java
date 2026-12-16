@@ -251,7 +251,7 @@ public class Http1TransferFramingTest extends AbstractHttpTest {
 
             try {
                 HttpContextImpl context = pipe.channel().findProtoContext(HttpContextImpl.class);
-                HttpHeaders pending = (this.request ? context.req : context.resp).currentHeaders;
+                HttpHeaders pending = (this.request ? context.req : context.resp).pendingHeaders;
                 assertEquals("yes", pending.getString("X-Pending"));
 
                 var scratchMetric = ByteBufUtils.POOLED_HEAP_ALLOCATOR.metric();

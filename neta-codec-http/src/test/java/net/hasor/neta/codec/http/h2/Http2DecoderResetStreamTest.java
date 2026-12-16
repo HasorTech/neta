@@ -7,12 +7,79 @@
  */
 package net.hasor.neta.codec.http.h2;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2DecoderResetStreamTest extends Http2ObjectDecoderTestSupport {
+    @Test
+    public void lateDataAfterNoErrorResetKeepsTheCompletedResponse() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
+                ctx.addLast("h2-message", new Http2ObjectDuplex(false));
+            }, VrtSoConfig.asClient());
+
+            // 请求体还未发完，服务端先返回完整响应，再用 NO_ERROR 停止上传。
+            DefaultHttpRequest upload = new DefaultHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/");
+            upload.scheme("https");
+            upload.streamId(1);
+            pipe.channel().sendData(upload).get(5, TimeUnit.SECONDS);
+            DefaultLastHttpHeaders headers = new DefaultLastHttpHeaders();
+            headers.addHeader("host", "example.com");
+            headers.streamId(1);
+            pipe.channel().sendData(headers).get(5, TimeUnit.SECONDS);
+            free(receiveAndOutBound(pipe));
+
+            List<HttpObject> response = receiveAndIntBound(pipe, okResponse());
+            try {
+                free(receiveAndIntBound(pipe, Http2Frame.rstStream(1, new byte[4])));
+                Http2ResetEvent reset = findEvent(pipe.channelEvents(), Http2ResetEvent.class);
+                assertNotNull(reset);
+                assertTrue(reset.isResponseComplete());
+
+                // 应用仍持有起始行，重置后的迟到数据不能关闭连接或再次交付正文。
+                List<HttpObject> late = receiveAndIntBound(pipe, Http2Frame.data(1, Http2Flags.NONE, new byte[1]));
+                try {
+                    assertTrue(late.isEmpty());
+                    assertTrue(pipe.channelInboundErrors().isEmpty());
+                    assertFalse(pipe.channel().isClose());
+                    assertNull(findEvent(pipe.channelEvents(), Http2GoawayEvent.class));
+                    assertInstanceOf(HttpResponse.class, response.get(0));
+                    assertInstanceOf(LastHttpContent.class, response.get(response.size() - 1));
+                } finally {
+                    free(late);
+                }
+            } finally {
+                free(response);
+            }
+        });
+    }
+
+    @Test
+    public void lateDataAfterRemoteEndClosesTheConnectionWhileResponseIsHeld() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
+                ctx.addLast("h2-message", new Http2ObjectDuplex(false));
+            }, VrtSoConfig.asClient());
+            acceptH2cUpgrade(pipe);
+            List<HttpObject> response = receiveAndIntBound(pipe, okResponse());
+            try {
+                assertInstanceOf(HttpResponse.class, response.get(0));
+                free(receiveAndIntBound(pipe, Http2Frame.data(1, Http2Flags.NONE, new byte[1])));
+                assertGoAway(pipe, 0, Http2ErrorCode.STREAM_CLOSED, "closed by END_STREAM");
+            } finally {
+                free(response);
+            }
+        });
+    }
+
+    private static Http2Frame okResponse() {
+        // HPACK 静态表第 8 项为 :status 200。
+        return Http2Frame.headers(1, Http2Flags.END_HEADERS | Http2Flags.END_STREAM, new byte[] { (byte) 0x88 });
+    }
+
     @Test
     public void testDecoderRejectsRstStreamWrongPayloadSize() throws Throwable {
         autoCloseNeta(neta -> {

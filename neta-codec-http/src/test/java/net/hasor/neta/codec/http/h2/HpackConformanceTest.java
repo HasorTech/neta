@@ -47,6 +47,29 @@ public class HpackConformanceTest {
     }
 
     @Test
+    public void wrappedTablePreservesIndexOrderAcrossGrowthAndEviction() {
+        int entrySize = new HpackHeaderField("x", "10").size();
+        HpackDynamicTable table = new HpackDynamicTable(16 * entrySize);
+
+        // 固定长度的字段填满初始数组，再淘汰 5 项，使最老的字段位于数组中间。
+        for (int i = 10; i <= 30; i++) {
+            table.add(new HpackHeaderField("x", Integer.toString(i)));
+        }
+        table.setMaxSize(17 * entrySize);
+        table.add(new HpackHeaderField("x", "31"));
+        assertEquals(17, table.length());
+        for (int i = 0; i < table.length(); i++) {
+            assertEquals(Integer.toString(31 - i), table.get(i).value());
+        }
+
+        // 扩容后的再次淘汰仍从最老的字段开始。
+        table.setMaxSize(2 * entrySize);
+        assertEquals(2, table.length());
+        assertEquals("31", table.get(0).value());
+        assertEquals("30", table.get(1).value());
+    }
+
+    @Test
     public void headerListSizeIncludesPerFieldOverhead() {
         assertThrows(HttpHeaderTooLargeException.class, () -> decode(new HpackDecoder(4096, 41), "82"));
         decode(new HpackDecoder(4096, 42), "82").release();

@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
+import net.hasor.neta.channel.ProtoContext;
+
 /**
  * Asynchronous authorization hook that decides whether a server handshake is accepted.
  * <p>
@@ -18,9 +20,10 @@ package net.hasor.neta.codec.http.websocket;
 public interface WebSocketHandshakeAuthorizer {
     /**
      * Accept or reject the current handshake request.
+     * @param context shared HTTP/1 connection or HTTP/2 stream context
      * @param request snapshot of the opening handshake request
      * @param callback callback used to accept or reject the handshake
      * @throws Throwable any error raised while authorizing the request
      */
-    void authorize(WebSocketHandshakeRequest request, WebSocketHandshakeCallback callback) throws Throwable;
+    void authorize(ProtoContext context, WebSocketHandshakeRequest request, WebSocketHandshakeCallback callback) throws Throwable;
 }

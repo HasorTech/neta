@@ -8,6 +8,7 @@
 package net.hasor.neta.codec.http.websocket.extension;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.ProtoContext;
@@ -39,12 +40,7 @@ public class WebSocketHandshakeExtensionTest extends AbstractWebSocketTest {
         assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned protocol outputs must be released");
     }
 
-    private static final class PassthroughExtensionSupport implements WebSocketExtension {
-        private final String extensionName;
-
-        private PassthroughExtensionSupport(String extensionName) {
-            this.extensionName = extensionName;
-        }
+    private record PassthroughExtensionSupport(String extensionName) implements WebSocketExtension {
 
         @Override
         public String selectServerExtensions(WebSocketHandshakeRequest request, String proposedExtensions) {
@@ -125,19 +121,8 @@ public class WebSocketHandshakeExtensionTest extends AbstractWebSocketTest {
         }
 
         @Override
-        public String extensionName() {
-            return this.extensionName;
-        }
-
-        @Override
         public boolean equals(Object obj) {
-            return obj instanceof PassthroughExtensionSupport other
-                && java.util.Objects.equals(this.extensionName, other.extensionName);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.extensionName);
+            return obj instanceof PassthroughExtensionSupport other && Objects.equals(this.extensionName, other.extensionName);
         }
 
         @Override
@@ -170,7 +155,7 @@ public class WebSocketHandshakeExtensionTest extends AbstractWebSocketTest {
     }
 
     private static WebSocketHandshakeAuthorizer selectExtension(String value) {
-        return (request, callback) -> {
+        return (scope, request, callback) -> {
             DefaultHttpHeaders headers = new DefaultHttpHeaders();
             headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS, value);
             callback.accept(headers);
@@ -181,7 +166,7 @@ public class WebSocketHandshakeExtensionTest extends AbstractWebSocketTest {
     public void testAuthorizerSelectingUnsupportedExtensionBecomesBadRequest() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     DefaultHttpHeaders headers = new DefaultHttpHeaders();
                     headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS, "permessage-deflate");
                     callback.accept(headers);

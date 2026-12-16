@@ -122,7 +122,7 @@ public class WebSocketHandshakeMetadataTest extends AbstractWebSocketTest {
     private void verifySnapshot(boolean split) throws Throwable {
         autoCloseNeta(neta -> {
             List<String> observed = new ArrayList<>();
-            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLast("handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (request, reply) -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLast("handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (scope, request, reply) -> {
                 observed.add(request.protocolVersion().text());
                 observed.add(request.scheme());
                 observed.add(request.header("x-forwarded-proto"));

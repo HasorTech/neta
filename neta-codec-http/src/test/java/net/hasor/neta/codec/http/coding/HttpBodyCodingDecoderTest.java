@@ -26,6 +26,21 @@ public class HttpBodyCodingDecoderTest {
     private static final byte[] MIME = "--range\r\nContent-Range: bytes 0-2/10\r\n\r\nabc\r\n--range--".getBytes(StandardCharsets.US_ASCII);
 
     @Test
+    public void failedFinishClosesDecoderAfterTruncatedSecondMember() throws IOException {
+        byte[] complete = gzip(new byte[0]);
+        byte[] truncated = concatenate(complete, new byte[] { 0x1f });
+        try (DecodingStream decoder = HttpBodyCodingDecoder.openStream(List.of(HttpBodyCoding.GZIP), 0, chunk -> {
+            fail("empty gzip member produced output");
+        })) {
+            accept(decoder, truncated, 0, truncated.length);
+
+            HttpProtocolException failure = assertThrows(HttpProtocolException.class, decoder::finish);
+            assertTrue(failure.getMessage().contains("truncated"));
+            assertThrows(IllegalStateException.class, decoder::finish);
+        }
+    }
+
+    @Test
     public void gzipOptionalFieldsAndMembersSurviveAnyInputSplit() throws IOException {
         byte[] first = Arrays.copyOfRange(MIME, 0, 17);
         byte[] second = Arrays.copyOfRange(MIME, 17, MIME.length);

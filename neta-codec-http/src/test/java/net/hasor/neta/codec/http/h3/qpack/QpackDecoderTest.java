@@ -8,6 +8,7 @@
 package net.hasor.neta.codec.http.h3.qpack;
 import java.util.ArrayList;
 import java.util.List;
+import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpHeaderTooLargeException;
 import net.hasor.neta.codec.http.HttpHeaders;
 import net.hasor.neta.codec.http.h3.*;
@@ -380,7 +381,10 @@ class QpackDecoderTest extends QpackTestSupport {
                 throw new IllegalStateException("rejected at the end");
             }
         };
-        assertThrows(IllegalStateException.class, () -> decoder.decodeSection(4, section, 0, section.length, sink));
+        DefaultHttpHeaders headers = new DefaultHttpHeaders();
+        assertThrows(IllegalStateException.class, //
+                () -> decoder.decodeSection(4, section, 0, section.length, sink, () -> headers));
+        assertEquals(0, headers.headerSize(), "the rejected header block was released");
         assertArrayEquals(hex("84"), decoder.takeInstructions());
     }
 

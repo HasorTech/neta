@@ -259,22 +259,17 @@ public class HttpRequestEncoder implements ProtoHandler<HttpObject, ByteBuf> {
 
         int requiredSlots = 0;
         boolean chunkedEncoding = reqCtx.chunked;
-        boolean trailerStarted = reqCtx.trailerStarted;
         boolean fullTrailers = msg instanceof FullHttpRequest && ((FullHttpRequest) msg).hasTrailingHeaders();
         boolean mergedInitialMetadata = msg instanceof HttpRequest && msg instanceof HttpHeaders && !(msg instanceof TrailerHttpHeaders);
 
         if (msg instanceof HttpRequest) {
             requiredSlots++;
             chunkedEncoding = false;
-            trailerStarted = false;
         }
         if (msg instanceof HttpHeaders) {
             if (msg instanceof TrailerHttpHeaders) {
                 requiredSlots++;
                 chunkedEncoding = true;
-                if (!trailerStarted) {
-                    trailerStarted = true;
-                }
             } else if (!mergedInitialMetadata) {
                 requiredSlots++;
             }
@@ -285,7 +280,7 @@ public class HttpRequestEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             int bodySlots = chunkedEncoding ? chunkContentSlots(body) : directContentSlots(body);
             if (msg instanceof LastHttpContent) {
                 requiredSlots += bodySlots;
-                if (trailerStarted || chunkedEncoding) {
+                if (chunkedEncoding) {
                     requiredSlots++;
                 }
                 if (fullTrailers) {
@@ -371,14 +366,13 @@ public class HttpRequestEncoder implements ProtoHandler<HttpObject, ByteBuf> {
     }
 
     private void handleTrailerHeadersPart(HttpContextImpl.EncodeState reqCtx, ProtoContext context, HttpHeaders headers, List<ByteBuf> outputs) {
-        reqCtx.beginTrailers(headers);
-        ByteBuf buf = context.byteBufAllocator().buffer(Http1Writer.size((long) Http1Writer.headersSize(headers) + (reqCtx.trailerStarted ? 0 : 3)));
+        boolean first = reqCtx.beginTrailers(headers);
+        ByteBuf buf = context.byteBufAllocator().buffer(Http1Writer.size((long) Http1Writer.headersSize(headers) + (first ? 3 : 0)));
         outputs.add(buf);
 
-        if (!reqCtx.trailerStarted) {
+        if (first) {
             buf.writeByte((byte) '0');
             buf.writeBytes(CRLF, 0, CRLF.length);
-            reqCtx.trailerStarted = true;
         }
         Http1Writer.headers(buf, headers, null);
         buf.markWriter();
@@ -409,12 +403,8 @@ public class HttpRequestEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             this.appendChunkContent(context, body, outputs);
             this.handleTrailerHeadersPart(reqCtx, context, full.trailingHeaders(), outputs);
             this.appendTrailingHeadersTerminator(context, outputs);
-        } else if (reqCtx.trailerStarted) {
-            if (reqCtx.chunked) {
-                this.appendChunkContent(context, body, outputs);
-            } else {
-                this.appendDirectContent(body, outputs);
-            }
+        } else if (reqCtx.hasTrailers()) {
+            // After the first trailer block only an empty last content is legal.
             this.appendTrailingHeadersTerminator(context, outputs);
         } else if (reqCtx.chunked) {
             this.appendChunkContent(context, body, outputs);

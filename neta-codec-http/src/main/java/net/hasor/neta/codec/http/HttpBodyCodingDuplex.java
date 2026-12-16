@@ -29,9 +29,7 @@ public final class HttpBodyCodingDuplex implements ProtoDuplex<HttpObject, HttpO
 
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
-        HttpBodyCodingContext codingContext = new HttpBodyCodingContext();
-        codingContext.exchange.enabled = true;
-        context.context(HttpBodyCodingContext.class, codingContext);
+        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(true));
     }
 
     @Override

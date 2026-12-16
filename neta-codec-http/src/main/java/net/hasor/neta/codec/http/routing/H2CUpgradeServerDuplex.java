@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.routing;
+import java.time.Instant;
 import java.util.*;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
@@ -20,6 +21,7 @@ import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ContextImpl;
 import net.hasor.neta.codec.http.h2.Http2Settings;
+import net.hasor.neta.codec.http.headers.HttpDate;
 import net.hasor.neta.codec.ssl.SslContext;
 
 /**
@@ -102,10 +104,15 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
      * @param policyCheck policy returning null, Continue, or a final rejection status for a completed head
      */
     public H2CUpgradeServerDuplex(ProtoRoutingControl control, int maxContentLength, H2CUpgradePolicyCheck policyCheck) {
+        this(control, maxContentLength, policyCheck, Http2Settings.defaultLocalSettings(true));
+    }
+
+    /** Use the same local settings as the target HTTP/2 branch. */
+    public H2CUpgradeServerDuplex(ProtoRoutingControl control, int maxContentLength, H2CUpgradePolicyCheck policyCheck, Http2Settings settings) {
         this.control = Objects.requireNonNull(control, "control is null");
         this.maxContentLength = maxContentLength > 0 ? maxContentLength : Integer.MAX_VALUE;
         this.policyCheck = Objects.requireNonNull(policyCheck, "policyCheck is null");
-        this.http2Settings = Http2Settings.defaultLocalSettings(true);
+        this.http2Settings = new Http2Settings(settings);
     }
 
     @Override
@@ -236,6 +243,8 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
             return;
         }
 
+        // From here on errors belong to the upgrade, even on a reused HTTP/1 connection.
+        this.phase = Phase.BODY;
         HttpStatus status = this.policyCheck.check(context, request, headers);
         if (status != null && status != HttpStatus.CONTINUE) {
             this.reject(context, request.streamId(), status);
@@ -349,6 +358,8 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
     private void reject(ProtoContext context, long streamId, HttpStatus status) {
         this.resetRequest(Phase.REJECTED);
         DefaultFullHttpResponse response = HttpObjectUtils.automaticResponse(HttpVersion.HTTP_1_1, status);
+        // Upgrade rejections bypass the application response pipeline.
+        response.setHeader(HttpHeaderNames.DATE, HttpDate.from(Instant.now()).formatImfFixdate());
         response.streamId(streamId);
         response.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE);
         context.sendData(response).onFinal(sent -> {
@@ -370,6 +381,11 @@ public class H2CUpgradeServerDuplex implements ProtoDuplex<HttpObject, HttpObjec
 
     @Override
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable error, ProtoExceptionHolder holder) {
+        // On the shared branch let the HTTP application render ordinary request errors.
+        boolean ordinary = this.phase == Phase.FORWARD || this.phase == Phase.HEAD && StringUtils.equals(HttpRouteKey.BRANCH_H1, this.control.current());
+        if (ordinary) {
+            return ProtoStatus.Next;
+        }
         if (isRcv && this.phase != Phase.UPGRADED && error instanceof HttpProtocolException failure) {
             holder.clear();
             if (this.phase != Phase.REJECTED) {

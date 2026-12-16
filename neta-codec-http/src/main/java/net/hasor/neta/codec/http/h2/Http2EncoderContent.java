@@ -245,7 +245,6 @@ class Http2EncoderContent {
         private final byte[]  block;
         private final boolean endStream;
         private       int     offset;
-        private       boolean first = true;
 
         private PendingHeaders(long streamId, long promisedStreamId, byte[] block, boolean endStream) {
             this.streamId = streamId;
@@ -255,7 +254,9 @@ class Http2EncoderContent {
         }
 
         private Http2Frame nextFrame(int maxFrameSize) {
-            boolean pushPromise = this.first && this.promisedStreamId > 0;
+            // A non-final frame always advances the block, even with the PUSH_PROMISE prefix.
+            boolean first = this.offset == 0;
+            boolean pushPromise = first && this.promisedStreamId > 0;
             int prefix = pushPromise ? Integer.BYTES : 0;
             int length = Math.min(this.block.length - this.offset, maxFrameSize - prefix);
             boolean last = this.offset + length == this.block.length;
@@ -267,14 +268,13 @@ class Http2EncoderContent {
                 System.arraycopy(this.block, this.offset, payload, prefix, length);
                 frame = Http2Frame.pushPromise(this.streamId, flags, payload);
             } else {
-                if (this.first && this.endStream) {
+                if (first && this.endStream) {
                     flags |= Http2Flags.END_STREAM;
                 }
-                int type = this.first ? Http2FrameType.HEADERS : Http2FrameType.CONTINUATION;
+                int type = first ? Http2FrameType.HEADERS : Http2FrameType.CONTINUATION;
                 frame = new Http2Frame(type, flags, this.streamId, this.block, this.offset, length);
             }
 
-            this.first = false;
             this.offset += length;
             return frame;
         }

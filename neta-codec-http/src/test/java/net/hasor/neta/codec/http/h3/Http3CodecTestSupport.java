@@ -11,14 +11,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
-import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.data.ProtoSndQueueView;
 import net.hasor.neta.channel.transport.quic.QuicVarInt;
@@ -39,6 +38,10 @@ public abstract class Http3CodecTestSupport {
     private NetManager manager;
 
     public ProtoContext openCodecContext() throws IOException {
+        return this.openCodecContext(null);
+    }
+
+    protected ProtoContext openCodecContext(ProtoHandler<?, ?> observer) throws IOException {
         if (this.manager == null) {
             NetConfig config = new NetConfig();
             config.setBufAllocator(ByteBufAllocator.DEFAULT);
@@ -49,7 +52,12 @@ public abstract class Http3CodecTestSupport {
 
         // Use a separate pipeline context for each side of the codec round trip.
         AtomicReference<ProtoContext> captured = new AtomicReference<>();
-        this.manager.connectSync(new VrtSocketAddress(1), captured::set, VrtSoConfig.asServer());
+        this.manager.connectSync(new VrtSocketAddress(1), context -> {
+            captured.set(context);
+            if (observer != null) {
+                context.addLastDecoder(observer);
+            }
+        }, VrtSoConfig.asServer());
         return captured.get();
     }
 
@@ -145,81 +153,6 @@ public abstract class Http3CodecTestSupport {
             builder.append(String.format("%02x", b & 0xFF));
         }
         return builder.toString();
-    }
-
-    public static class SimpleProtoRcvQueue<T> implements ProtoRcvQueue<T> {
-        private final List<T> list = new ArrayList<>();
-
-        public void add(T item) {
-            list.add(item);
-        }
-
-        @Override
-        public int getCapacity() {
-            return Integer.MAX_VALUE;
-        }
-
-        @Override
-        public int queueSize() {
-            return list.size();
-        }
-
-        @Override
-        public List<T> takeMessage(int cnt) {
-            if (list.isEmpty()) {
-                return Collections.emptyList();
-            }
-
-            int take = cnt < 0 ? list.size() : Math.min(cnt, list.size());
-            List<T> result = new ArrayList<>(list.subList(0, take));
-            list.subList(0, take).clear();
-            return result;
-        }
-
-        @Override
-        public List<T> peekMessage(int cnt) {
-            if (list.isEmpty()) {
-                return Collections.emptyList();
-            }
-
-            int take = Math.min(cnt, list.size());
-            return new ArrayList<>(list.subList(0, take));
-        }
-
-        @Override
-        public void skipMessage(int cnt) {
-            int skip = Math.min(cnt, list.size());
-            list.subList(0, skip).clear();
-        }
-
-        @Override
-        public void drainToQueue(String key, int cnt) {
-            throw new UnsupportedOperationException("test receive queue does not support named views.");
-        }
-
-        @Override
-        public void drainToQueue(String key, int cnt, Predicate<T> predicate) {
-            throw new UnsupportedOperationException("test receive queue does not support named views.");
-        }
-
-        @Override
-        public void discard(String key) {
-        }
-
-        @Override
-        public List<String> queueNames() {
-            return Collections.emptyList();
-        }
-
-        @Override
-        public boolean hasQueue(String key) {
-            return false;
-        }
-
-        @Override
-        public ProtoRcvQueueView<T> queueView(String key) {
-            throw new UnsupportedOperationException("test receive queue does not support named views.");
-        }
     }
 
     public static class SimpleProtoSndQueue<T> implements ProtoSndQueue<T> {

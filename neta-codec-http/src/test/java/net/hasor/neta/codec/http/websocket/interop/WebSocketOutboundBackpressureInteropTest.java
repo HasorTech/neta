@@ -149,7 +149,7 @@ public class WebSocketOutboundBackpressureInteropTest {
                 ctx.addLast("http", new HttpServerDuplex());
                 WebSocketSettings settings = WebSocketSettings.of(WebSocketVersion.V13);
                 if (extensionOutput) {
-                    settings.usePerMessageDeflateDefaults().handshakeAuthorizer((request, callback) -> {
+                    settings.usePerMessageDeflateDefaults().handshakeAuthorizer((scope, request, callback) -> {
                         DefaultHttpHeaders headers = new DefaultHttpHeaders();
                         headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS, "permessage-deflate");
                         callback.accept(headers);

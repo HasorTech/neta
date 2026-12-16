@@ -46,9 +46,14 @@ public class Http2PushStreamTest extends AbstractHttp2Test {
                 free(receiveAndOutBound(pipe, setting(3, 0)));
                 promise(pipe, 1, 2, "GET", null);
                 promise(pipe, 1, 4, "GET", null);
+                // fireEvent does not wait for the single send slot to drain and admit the second frame.
+                assertTrue(waitUntil(() -> pipe.channelOutbound().stream().filter(frame -> frame instanceof Http2Frame f && f.type() == Http2FrameType.PUSH_PROMISE).count() >= 2, 2000), "Both promises must reach the wire while response quota is zero");
                 List<Http2Frame> promises = receiveAndOutBound(pipe);
-                assertEquals(2, promises.stream().filter(f -> f.type() == Http2FrameType.PUSH_PROMISE).count());
-                free(promises);
+                try {
+                    assertEquals(2, promises.stream().filter(f -> f.type() == Http2FrameType.PUSH_PROMISE).count());
+                } finally {
+                    free(promises);
+                }
                 ByteBuf first = ascii("first").retain();
                 ByteBuf second = ascii("second").retain();
 

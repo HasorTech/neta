@@ -22,6 +22,16 @@ public class WebSocketControlReplyOwnershipInteropTest {
     @Test
     @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void nativeJavaWebSocketCloseReleasesReplyWhenApplicationClosesFirst() throws Exception {
+        verifyRejectedCloseReply(false);
+    }
+
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void nativeJavaWebSocketCloseReleasesReplyWhenOnlyOutputIsShuttingDown() throws Exception {
+        verifyRejectedCloseReply(true);
+    }
+
+    private void verifyRejectedCloseReply(boolean shutdownOutput) throws Exception {
         long before = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
         CompletableFuture<Void> ready = new CompletableFuture<>();
         CompletableFuture<Integer> closed = new CompletableFuture<>();
@@ -43,7 +53,12 @@ public class WebSocketControlReplyOwnershipInteropTest {
                             ready.complete(null);
                         }
                         if (event.getData() instanceof WebSocketCloseEvent) {
-                            context.getChannel().close();
+                            // The CLOSE reply is sent after the event. Both operations reject that write.
+                            if (shutdownOutput) {
+                                context.getChannel().shutdownOutput();
+                            } else {
+                                context.getChannel().close();
+                            }
                             closed.complete(((WebSocketCloseEvent) event.getData()).statusCode());
                         }
                         return true;

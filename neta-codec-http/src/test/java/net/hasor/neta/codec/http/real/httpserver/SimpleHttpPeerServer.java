@@ -52,8 +52,12 @@ public class SimpleHttpPeerServer {
                     this.failure.compareAndSet(null, e);
                 }
             }
-        }, "simple-http-peer-" + port);
+        }, "simple-http-peer-" + this.serverSocket.getLocalPort());
         this.worker.setDaemon(true);
+    }
+
+    public int getLocalPort() {
+        return this.serverSocket.getLocalPort();
     }
 
     public void close() throws InterruptedException {

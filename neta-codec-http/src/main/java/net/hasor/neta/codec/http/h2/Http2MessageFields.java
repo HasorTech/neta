@@ -27,7 +27,7 @@ final class Http2MessageFields {
     private String  error;
     private boolean invalidFieldSyntax;
     private String  host;
-    private boolean cookieSeen;
+    private int     cookieCount;
     private boolean applicationHeaders;
     String  method;
     String  scheme;
@@ -45,7 +45,6 @@ final class Http2MessageFields {
     boolean statusSensitive;
     boolean ignoreResponseTe;
     boolean normalizeContentLength;
-    boolean mergeCookies;
 
     Http2MessageFields(long streamId, boolean request, boolean trailers, boolean extendedConnect) {
         this(streamId, request, trailers, extendedConnect, false);
@@ -83,7 +82,7 @@ final class Http2MessageFields {
         this.error = null;
         this.invalidFieldSyntax = false;
         this.host = null;
-        this.cookieSeen = false;
+        this.cookieCount = 0;
         this.method = null;
         this.scheme = null;
         this.authority = null;
@@ -100,7 +99,6 @@ final class Http2MessageFields {
         this.statusSensitive = false;
         this.ignoreResponseTe = false;
         this.normalizeContentLength = false;
-        this.mergeCookies = false;
     }
 
     DefaultHttpHeaders newHeaderBlock() {
@@ -255,8 +253,7 @@ final class Http2MessageFields {
                 }
                 break;
             case "cookie":
-                this.mergeCookies |= this.cookieSeen;
-                this.cookieSeen = true;
+                this.cookieCount++;
                 break;
             case "expect":
                 if (this.request && !this.trailers) {
@@ -483,6 +480,10 @@ final class Http2MessageFields {
         } while (offset < value.length());
 
         return invalid("empty Content-Length element");
+    }
+
+    boolean hasMultipleCookies() {
+        return this.cookieCount > 1;
     }
 
     boolean hasInvalidFieldSyntax() {

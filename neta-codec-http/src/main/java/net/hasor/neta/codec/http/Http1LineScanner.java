@@ -446,7 +446,7 @@ final class Http1LineScanner {
         return length > 0 && this.headerLineScratch.getByte(this.headerLineStart + length - 1) == '\r';
     }
 
-    void releaseHeaderScratch() {
+    private void releaseHeaderScratch() {
         ByteBuf scratch = this.headerLineScratch;
         this.headerLineScratch = null;
         this.headerLineStart = 0;

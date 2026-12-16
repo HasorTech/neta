@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.h2;
 import java.util.List;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.codec.http.HttpProtocolStateException;
@@ -45,6 +46,12 @@ public interface Http2Context {
      * Returns {@code true} once the connection has received the peer preface.
      */
     boolean isReady();
+
+    /** Completes after applying the first non-ACK peer SETTINGS. */
+    Future<Void> whenPeerSettingsReceived();
+
+    /** Whether the peer currently permits extended CONNECT. */
+    boolean isExtendedConnectEnabled();
 
     /**
      * Returns {@code true} if the current endpoint is the server side.

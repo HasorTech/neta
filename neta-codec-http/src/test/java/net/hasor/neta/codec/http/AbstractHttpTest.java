@@ -7,8 +7,6 @@
  */
 package net.hasor.neta.codec.http;
 import java.io.Closeable;
-import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,12 +30,6 @@ import net.hasor.neta.codec.http.h2.Http2Context;
 import net.hasor.neta.codec.http.websocket.WebSocketFrame;
 
 public class AbstractHttpTest {
-    protected static int findFreePort() throws IOException {
-        try (ServerSocket ss = new ServerSocket(0)) {
-            return ss.getLocalPort();
-        }
-    }
-
     protected static ByteBuf ascii(String value) {
         return ByteBuf.wrap(value.getBytes(StandardCharsets.US_ASCII));
     }

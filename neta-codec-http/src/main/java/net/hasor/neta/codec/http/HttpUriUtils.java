@@ -40,13 +40,13 @@ public final class HttpUriUtils {
         }
 
         int end = start + length;
-        if (method == HttpMethod.CONNECT) {
+        if (HttpMethod.CONNECT.equals(method)) {
             int hostEnd = validateHost(line, start, length);
             validateConnectPort(line, null, start, hostEnd, end);
             return;
         }
         if (length == 1 && line.getByte(start) == '*') {
-            if (method != HttpMethod.OPTIONS) {
+            if (!HttpMethod.OPTIONS.equals(method)) {
                 throw new HttpBadRequestException("asterisk target requires OPTIONS");
             }
             return;

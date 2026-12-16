@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket.message;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import net.hasor.cobble.StringUtils;
@@ -37,6 +38,21 @@ public class WebSocketOutboundHandlerTest extends AbstractWebSocketTest {
     @AfterEach
     public void verifyReleasedAllocations() {
         assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned WebSocket outputs must be released");
+    }
+
+    @Test
+    public void closeMessageCarriesStatusAndUtf8Reason() {
+        WebSocketMessage message = WebSocketUtils.closeMessage(1000, "结束");
+        try {
+            assertEquals(WebSocketOpcode.CLOSE, message.type());
+            assertEquals(WebSocketMessage.FINAL_SEQUENCE, message.sequence());
+            assertEquals(0, message.streamId());
+            ByteBuf content = message.content();
+            assertEquals(1000, content.readInt16());
+            assertEquals("结束", content.readString(content.readableBytes(), StandardCharsets.UTF_8));
+        } finally {
+            message.release();
+        }
     }
 
     @Test

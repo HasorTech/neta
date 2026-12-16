@@ -8,12 +8,13 @@
 package net.hasor.neta.codec.http.h2;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
-import net.hasor.cobble.StringUtils;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.codec.http.*;
+import net.hasor.neta.codec.http.FullHttpRequest;
+import net.hasor.neta.codec.http.HttpContext;
+import net.hasor.neta.codec.http.HttpProtocolStateException;
 
 /**
  * Default implementation of {@link Http2Context}.
@@ -27,19 +28,13 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-02-20
  */
 public class Http2ContextImpl implements Http2Context {
-    private final    boolean             serverMode;
     private final    Http2DecoderContent state;
     private          Http2EncoderContent encoder;
     private volatile NetChannel          channel;
 
-    Http2ContextImpl(boolean serverMode, Http2DecoderContent state) {
-        this.serverMode = serverMode;
-        this.state = state;
-    }
-
     /** Creates a connection context using the configured local settings. */
     public Http2ContextImpl(boolean serverMode, Http2Settings localSettings) {
-        this(serverMode, new Http2DecoderContent(serverMode, localSettings != null ? new Http2Settings(localSettings) : Http2Settings.defaultLocalSettings(serverMode)));
+        this.state = new Http2DecoderContent(serverMode, localSettings != null ? localSettings : Http2Settings.defaultLocalSettings(serverMode));
     }
 
     /** Installs codec state so h2c can prepare the connection before activating HTTP/2. */
@@ -49,6 +44,7 @@ public class Http2ContextImpl implements Http2Context {
                 return;
             }
 
+            context.getChannel().onClose(channel -> this.state.connectionClosed());
             context.rootContext(Http2DecoderContent.class, this.state);
             context.rootContext(Http2ContextImpl.class, this);
         }
@@ -65,6 +61,19 @@ public class Http2ContextImpl implements Http2Context {
         }
 
         return h2Context;
+    }
+
+    @Override
+    public Future<Void> whenPeerSettingsReceived() {
+        return this.state.whenPeerSettingsReceived();
+    }
+
+    @Override
+    public boolean isExtendedConnectEnabled() {
+        NetChannel owner = this.channel;
+        synchronized (owner != null ? owner : this) {
+            return this.state.remoteConnectEnabled();
+        }
     }
 
     @Override
@@ -106,6 +115,7 @@ public class Http2ContextImpl implements Http2Context {
                 Http2OutboundStream outbound = this.encoder == null ? null : this.encoder.findStream(stream.streamId());
                 snapshot.add(new Http2StreamStatus(stream.streamId(), stream.state(), true, stream.isTunnelEstablished(), outbound != null && outbound.handshakePending));
             }
+
             if (this.encoder != null) {
                 for (Http2OutboundStream outbound : this.encoder.trackedStreams()) {
                     Http2Stream stream = outbound.stream;
@@ -140,12 +150,12 @@ public class Http2ContextImpl implements Http2Context {
 
     @Override
     public boolean isServer() {
-        return this.serverMode;
+        return this.state.isServer();
     }
 
     @Override
     public boolean isClient() {
-        return !this.serverMode;
+        return !this.state.isServer();
     }
 
     @Override
@@ -177,74 +187,12 @@ public class Http2ContextImpl implements Http2Context {
 
     @Override
     public void openH2cUpgradeStream(long streamId) {
-        if (streamId != 1) {
-            throw new HttpProtocolStateException("HTTP/2: the h2c upgrade request must use stream 1");
-        }
-
-        Http2Stream stream = this.state.getOrCreateStream(streamId);
-        if (stream.state() != Http2StreamState.IDLE) {
-            throw new HttpProtocolStateException("HTTP/2: the h2c upgrade stream is already open");
-        }
-
-        if (this.serverMode) {
-            stream.state(Http2StreamState.HALF_CLOSED_REMOTE);
-            this.state.recordRemoteStreamOpened(streamId);
-            this.state.offerResponseStreamId(streamId);
-        } else {
-            stream.state(Http2StreamState.HALF_CLOSED_LOCAL);
-            this.state.recordLocalStreamOpened(streamId);
-        }
+        this.state.openH2cUpgradeStream(streamId);
     }
 
     /** Maps the accepted HTTP/1 upgrade request to HTTP/2 stream 1. */
     public void promoteH2cRequest(FullHttpRequest fullRequest) {
-        this.removeH2cUpgradeHeaders(fullRequest);
-        this.promoteRequestTarget(fullRequest);
-        fullRequest.protocolVersion(HttpVersion.HTTP_2_0);
-        fullRequest.streamId(1);
-        this.state.setLastEmittedStreamId(1);
-        Http2Stream stream = this.state.getStream(1);
-        if (this.serverMode && stream != null) {
-            stream.finishUpgradeDelivery();
-            this.state.retireCompletedStream(stream);
-        }
-    }
-
-    /** Removes HTTP/1 hop-by-hop fields from the request promoted by an h2c upgrade. */
-    private void removeH2cUpgradeHeaders(HttpHeaders headers) {
-        for (String option : HttpHeaderUtils.connectionOptions(headers)) {
-            // Host is the authority mapping for the already received request.
-            if (!StringUtils.equals(HttpHeaderNames.HOST, option)) {
-                headers.removeHeader(option);
-            }
-        }
-        headers.removeHeader(HttpHeaderNames.CONNECTION);
-        headers.removeHeader(HttpHeaderNames.UPGRADE);
-        headers.removeHeader(HttpHeaderNames.HTTP2_SETTINGS);
-        headers.removeHeader(HttpHeaderNames.KEEP_ALIVE);
-        headers.removeHeader(HttpHeaderNames.PROXY_CONNECTION);
-        headers.removeHeader(HttpHeaderNames.TRANSFER_ENCODING);
-        headers.removeHeader(HttpHeaderNames.EXPECT);
-        headers.removeHeader(HttpHeaderNames.TE);
-    }
-
-    private void promoteRequestTarget(FullHttpRequest request) {
-        if (HttpMethod.CONNECT.equals(request.method())) {
-            return;
-        }
-
-        String target = request.uri();
-        if (target.startsWith("/") || StringUtils.equals(target, "*")) {
-            if (request.scheme() == null) {
-                request.scheme("http");
-            }
-            return;
-        }
-
-        // The HTTP/1 decoder has already validated the absolute URI. Its authority takes precedence over Host.
-        Http2RequestTarget absolute = new Http2RequestTarget(target, request.method().name());
-        request.uri(absolute.path());
-        request.scheme(StringUtils.lowerCase(absolute.scheme(), Locale.ROOT));
-        request.setHeader(HttpHeaderNames.HOST, StringUtils.defaultString(absolute.authority()));
+        Http2UpgradeRequest.promote(fullRequest);
+        this.state.finishH2cUpgradeDelivery();
     }
 }

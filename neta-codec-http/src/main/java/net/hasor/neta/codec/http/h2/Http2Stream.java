@@ -227,8 +227,6 @@ class Http2Stream {
 
     /** RFC 9113 Section 5.1: the stream reached CLOSED with END_STREAM received, late frames are a connection error. */
     private boolean closedAfterRemoteEnd;
-    /** RFC 9113 Section 5.1: CLOSED by a reset, the peer may still send frames in flight for a while. */
-    private boolean closedByReset;
 
     void markRemoteHalfClosed() {
         if (this.state == Http2StreamState.HALF_CLOSED_LOCAL) {
@@ -240,17 +238,7 @@ class Http2Stream {
     }
 
     boolean isClosedAfterRemoteEnd() {
-        return this.closedAfterRemoteEnd;
-    }
-
-    boolean isClosedByReset() {
-        return this.closedByReset;
-    }
-
-    void markClosedByReset() {
-        if (this.state != Http2StreamState.CLOSED) {
-            this.closedByReset = true;
-        }
+        return this.state == Http2StreamState.CLOSED && this.closedAfterRemoteEnd;
     }
 
     boolean markLocalHalfClosed() {

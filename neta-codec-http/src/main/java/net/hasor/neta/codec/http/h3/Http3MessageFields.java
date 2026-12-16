@@ -44,7 +44,6 @@ final class Http3MessageFields implements FieldSink {
     private int     pseudoFields;
     private String  error;
     private String  host;
-    private boolean cookieSeen;
 
     String  method;
     String  scheme;
@@ -53,8 +52,6 @@ final class Http3MessageFields implements FieldSink {
     String  protocol;
     int     status;
     long    contentLength = -1;
-    boolean expectContinue;
-
     boolean methodSensitive;
     boolean schemeSensitive;
     boolean pathSensitive;
@@ -62,8 +59,8 @@ final class Http3MessageFields implements FieldSink {
     boolean protocolSensitive;
     boolean statusSensitive;
 
-    /** 字段区段里出现了多条 cookie 字段，交给应用之前要合并成一条。 */
-    boolean mergeCookies;
+    /** 随字段校验累计，只有多行 cookie 才需要再遍历首部进行合并。 */
+    int     cookieCount;
     /** Content-Length 的值由多个相同的元素拼成，需要改写成单个值。 */
     boolean normalizeContentLength;
 
@@ -83,14 +80,6 @@ final class Http3MessageFields implements FieldSink {
     /** 为这个字段区段准备承载它的对象：初始首部或者 trailer。 */
     DefaultHttpHeaders newHeaderBlock() {
         return this.trailers ? HttpObjectUtils.newTrailers() : HttpObjectUtils.newLastHeaders();
-    }
-
-    boolean isRequest() {
-        return this.request;
-    }
-
-    boolean isTrailers() {
-        return this.trailers;
     }
 
     @Override
@@ -210,50 +199,12 @@ final class Http3MessageFields implements FieldSink {
                 }
                 break;
             case "cookie":
-                // RFC 9114 Section 4.2.1: several cookie field lines are joined with "; ".
-                this.mergeCookies |= this.cookieSeen;
-                this.cookieSeen = true;
-                break;
-            case "expect":
-                if (this.request && !this.trailers) {
-                    this.expectContinue |= continueExpected(value);
-                }
+                this.cookieCount++;
                 break;
             default:
                 break;
         }
         return true;
-    }
-
-    private static boolean continueExpected(String value) {
-        int offset = 0;
-        while (offset < value.length()) {
-            while (offset < value.length() && (value.charAt(offset) == ',' || whitespace(value.charAt(offset)))) {
-                offset++;
-            }
-            int start = offset;
-            boolean quoted = false;
-            while (offset < value.length()) {
-                char ch = value.charAt(offset);
-                if (ch == ',' && !quoted) {
-                    break;
-                }
-                if (ch == '\\' && quoted && offset + 1 < value.length()) {
-                    offset++;
-                } else if (ch == '"') {
-                    quoted = !quoted;
-                }
-                offset++;
-            }
-            int end = offset;
-            while (end > start && whitespace(value.charAt(end - 1))) {
-                end--;
-            }
-            if (end - start == 12 && value.regionMatches(true, start, "100-continue", 0, 12)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** 字段区段结束：检查必需的伪首部字段，不合法时抛出 stream 错误。 */
@@ -270,7 +221,7 @@ final class Http3MessageFields implements FieldSink {
     }
 
     private void finishRequest() {
-        boolean classicConnect = StringUtils.equals("CONNECT", this.method) && this.protocol == null;
+        boolean classicConnect = this.isConnect() && this.protocol == null;
         boolean httpScheme = StringUtils.equalsIgnoreCase("http", this.scheme) || StringUtils.equalsIgnoreCase("https", this.scheme);
         if (!validToken(this.method)) {
             invalid("missing or invalid :method");
@@ -298,7 +249,7 @@ final class Http3MessageFields implements FieldSink {
         }
         if (this.protocol != null) {
             // RFC 8441: extended CONNECT needs the setting and the CONNECT method.
-            boolean extendedConnectAllowed = this.extendedConnect && StringUtils.equals("CONNECT", this.method);
+            boolean extendedConnectAllowed = this.extendedConnect && this.isConnect();
             if (!extendedConnectAllowed || !validToken(this.protocol) || StringUtils.isEmpty(this.authority)) {
                 invalid("invalid or unnegotiated extended CONNECT");
             }
@@ -332,10 +283,6 @@ final class Http3MessageFields implements FieldSink {
         return StringUtils.equals("CONNECT", this.method);
     }
 
-    boolean isExtendedConnect() {
-        return this.isConnect() && this.protocol != null;
-    }
-
     /** 记录到的第一个问题；字段区段合法时为 {@code null}。 */
     String error() {
         return this.error;
@@ -343,10 +290,6 @@ final class Http3MessageFields implements FieldSink {
 
     boolean isInformational() {
         return !this.request && this.status >= 100 && this.status < 200;
-    }
-
-    boolean isClassicConnect() {
-        return isConnect() && this.protocol == null;
     }
 
     // Both inputs must already have passed authority/Host syntax validation.

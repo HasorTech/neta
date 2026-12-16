@@ -369,7 +369,7 @@ public class Http2WebSocketErrorInteropTest {
     }
 
     private void verifyAuthorizationDenial(boolean explicit) throws Exception {
-        WebSocketHandshakeAuthorizer authorizer = (request, reply) -> {
+        WebSocketHandshakeAuthorizer authorizer = (scope, request, reply) -> {
             if (!StringUtils.equals(request.requestPath(), "/reject")) {
                 reply.accept();
             } else if (explicit) {
@@ -411,7 +411,7 @@ public class Http2WebSocketErrorInteropTest {
         }
 
         private Peer(int receiveWindow) throws Exception {
-            this(receiveWindow, (request, reply) -> reply.accept());
+            this(receiveWindow, (scope, request, reply) -> reply.accept());
         }
 
         private Peer(int receiveWindow, WebSocketHandshakeAuthorizer authorizer) throws Exception {

@@ -276,22 +276,17 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
         int requiredSlots = 0;
         boolean bodyForbidden = msg instanceof HttpResponse ? this.isBodyForbidden(httpCtx, (HttpResponse) msg) : respCtx.bodyForbidden;
         boolean chunkedEncoding = respCtx.chunked;
-        boolean trailerStarted = respCtx.trailerStarted;
         boolean fullTrailers = msg instanceof FullHttpResponse && ((FullHttpResponse) msg).hasTrailingHeaders();
         boolean mergedInitialMetadata = msg instanceof HttpResponse && msg instanceof HttpHeaders && !(msg instanceof TrailerHttpHeaders);
 
         if (msg instanceof HttpResponse) {
             requiredSlots++;
             chunkedEncoding = false;
-            trailerStarted = false;
         }
         if (msg instanceof HttpHeaders) {
             if (msg instanceof TrailerHttpHeaders) {
                 requiredSlots++;
                 chunkedEncoding = true;
-                if (!trailerStarted) {
-                    trailerStarted = true;
-                }
             } else if (!mergedInitialMetadata) {
                 requiredSlots++;
             }
@@ -302,7 +297,7 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             int bodySlots = chunkedEncoding ? chunkContentSlots(body) : directContentSlots(body);
             if (msg instanceof LastHttpContent) {
                 requiredSlots += bodySlots;
-                if (trailerStarted || chunkedEncoding) {
+                if (chunkedEncoding) {
                     requiredSlots++;
                 }
                 if (fullTrailers) {
@@ -339,7 +334,7 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
 
         this.sanitizeHeaders(respCtx, headers);
         boolean http10 = respCtx.protocolVersion == HttpVersion.HTTP_1_0;
-        if (http10 && !respCtx.bodyForbidden && !respCtx.suppressFraming && response instanceof FullHttpResponse full) {
+        if (http10 && !respCtx.bodyForbidden && !respCtx.suppressFraming() && response instanceof FullHttpResponse full) {
             ByteBuf content = full.content();
             boolean empty = content == null || content.readableBytes() == 0;
             // RFC 1945 §7.2 requires an explicit zero length for an empty ordinary response.
@@ -375,7 +370,7 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             throw new HttpProtocolStateException("HTTP/0.9 response requires an HTTP/0.9 request");
         }
 
-        state.begin(simple ? HttpVersion.HTTP_0_9 : response.protocolVersion(), false);
+        state.begin(simple ? HttpVersion.HTTP_0_9 : response.protocolVersion());
         HttpStatus status = response.status();
         int code = status.code();
         if (simple && (code < 200 || code > 599)) {
@@ -387,26 +382,16 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             throw new HttpProtocolStateException("informational responses require an HTTP/1.1 request");
         }
 
+        state.status = status;
         state.bodyForbidden = this.isBodyForbidden(httpCtx, response);
         state.tunnel = status.opensConnectTunnel(httpCtx.responseMethod(false));
-        // Unlike 204, a 205 still needs ordinary message framing, including a terminal zero chunk.
-        state.emptyContentResponse = code == 205 && !state.tunnel;
-        state.switching = code == 101;
-        state.upgradeRequired = code == 426 && !simple;
-        state.allowRequired = code == 405 && !simple;
-        state.partialContent = code == 206 && !simple && !state.tunnel;
-        if (!simple && (code == 401 || code == 407)) {
-            state.requiredChallengeField = HttpHeaderUtils.requiredAuthenticationChallenge(response.status().codeAsString());
-        }
         if (code == 100) {
             httpCtx.continueResponse(false);
         }
-        state.informational = code < 200 && code != 101;
-        state.suppressFraming = code < 200 || code == 204 || state.tunnel;
     }
 
     private void sanitizeHeaders(HttpContextImpl.EncodeState state, HttpHeaders headers) {
-        if (state.suppressFraming) {
+        if (state.suppressFraming()) {
             headers.removeHeader(HttpHeaderNames.CONTENT_LENGTH);
             headers.removeHeader(HttpHeaderNames.TRANSFER_ENCODING);
         }
@@ -455,21 +440,20 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
         if (httpCtx.finishResponseHeaders(state)) {
             buffer.writeBytes(CONNECTION_CLOSE);
         }
-        if (state.switching) {
+        if (state.status.code() == 101) {
             httpCtx.validateUpgrade(state, false);
         }
         buffer.writeBytes(CRLF);
     }
 
     private void handleTrailerHeadersPart(HttpContextImpl.EncodeState respCtx, ProtoContext context, HttpHeaders headers, List<ByteBuf> outputs) {
-        respCtx.beginTrailers(headers);
-        ByteBuf buf = context.byteBufAllocator().buffer(Http1Writer.size((long) Http1Writer.headersSize(headers) + (respCtx.trailerStarted ? 0 : 3)));
+        boolean first = respCtx.beginTrailers(headers);
+        ByteBuf buf = context.byteBufAllocator().buffer(Http1Writer.size((long) Http1Writer.headersSize(headers) + (first ? 3 : 0)));
         outputs.add(buf);
 
-        if (!respCtx.trailerStarted) {
+        if (first) {
             buf.writeByte((byte) '0');
             buf.writeBytes(CRLF, 0, CRLF.length);
-            respCtx.trailerStarted = true;
         }
         Http1Writer.headers(buf, headers, null);
         buf.markWriter();
@@ -508,12 +492,8 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
             this.appendChunkContent(context, body, outputs);
             this.handleTrailerHeadersPart(respCtx, context, full.trailingHeaders(), outputs);
             this.appendTrailingHeadersTerminator(context, outputs);
-        } else if (respCtx.trailerStarted) {
-            if (respCtx.chunked) {
-                this.appendChunkContent(context, body, outputs);
-            } else {
-                this.appendDirectContent(body, outputs);
-            }
+        } else if (respCtx.hasTrailers()) {
+            // After the first trailer block only an empty last content is legal.
             this.appendTrailingHeadersTerminator(context, outputs);
         } else if (respCtx.chunked) {
             this.appendChunkContent(context, body, outputs);
@@ -527,9 +507,9 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
 
     private void finishResponse(HttpContextImpl.EncodeState state, ProtoContext context) {
         HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
-        boolean switching = state.switching;
+        boolean switching = state.status.code() == 101;
         Http1Upgrade upgrade = switching ? httpCtx.responseUpgrade(false) : null;
-        if (!state.informational) {
+        if (!state.status.isInterim()) {
             httpCtx.completeResponse(false);
         }
         boolean tunnel = state.tunnel;

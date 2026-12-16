@@ -183,27 +183,24 @@ public final class QpackDecoder {
         this.blockedStreams.remove(streamId);
 
         DefaultHttpHeaders headers = headerBlock.get();
-        boolean decoded = false;
         try {
-            RuntimeException rejected = this.decodeFieldLines(reader, requiredInsertCount, headers, sink);
-            // Decompression succeeded: the compression state is consumed whether or not the fields are acceptable.
-            decoded = true;
+            RuntimeException rejected = this.decodeFieldLines(reader, streamId, requiredInsertCount, headers, sink);
+            // A semantic rejection still consumes the entire field section.
+            if (requiredInsertCount != 0 && streamId != NO_STREAM) {
+                this.acknowledge(streamId, requiredInsertCount);
+            }
             if (rejected != null) {
                 throw rejected;
             }
             return headers;
-        } finally {
-            if (decoded && requiredInsertCount != 0 && streamId != NO_STREAM) {
-                this.acknowledge(streamId, requiredInsertCount);
-            }
-            if (!decoded) {
-                headers.release();
-            }
+        } catch (RuntimeException | Error failure) {
+            headers.release();
+            throw failure;
         }
     }
 
     /** @return 字段校验的失败原因；校验失败后剩余字段仍然解压完毕，以保证压缩状态同步。 */
-    private RuntimeException decodeFieldLines(QpackReader reader, long requiredInsertCount, DefaultHttpHeaders headers, FieldSink sink) {
+    private RuntimeException decodeFieldLines(QpackReader reader, long streamId, long requiredInsertCount, DefaultHttpHeaders headers, FieldSink sink) {
         try {
             boolean negativeBase = (reader.peek() & 0x80) != 0;
             long deltaBase = reader.readPrefixed(7);
@@ -268,6 +265,10 @@ public final class QpackDecoder {
 
                 totalSize += QpackDynamicTable.entrySize(name, value);
                 if (totalSize > this.maxFieldSectionSize) {
+                    // Decoding stops here. Release dynamic references without acknowledging the section.
+                    if (requiredInsertCount != 0 && streamId != NO_STREAM) {
+                        this.cancelStream(streamId);
+                    }
                     throw new HttpHeaderTooLargeException("QPACK: field section size exceeds SETTINGS_MAX_FIELD_SECTION_SIZE: " + totalSize + " > " + this.maxFieldSectionSize, this.maxFieldSectionSize, totalSize);
                 }
                 if (rejected == null && sink != null) {

@@ -70,10 +70,10 @@ public class RealAsClientTest extends AbstractWebSocketTest {
     @Test
     public void socketOnlyByManualHandshakeClient() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = findFreePort();
-            try (EmbeddedWebSocketServer server = new EmbeddedWebSocketServer(port)) {
+            try (EmbeddedWebSocketServer server = new EmbeddedWebSocketServer(0)) {
                 server.start();
                 server.awaitStarted();
+                int port = server.getPort();
 
                 Queue<Object> inbound = new ConcurrentLinkedQueue<>();
                 NetChannel channel = neta.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> {
@@ -114,10 +114,10 @@ public class RealAsClientTest extends AbstractWebSocketTest {
     @Test
     public void socketOnlyByAutoHandshakeClient() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = findFreePort();
-            try (EmbeddedWebSocketServer server = new EmbeddedWebSocketServer(port)) {
+            try (EmbeddedWebSocketServer server = new EmbeddedWebSocketServer(0)) {
                 server.start();
                 server.awaitStarted();
+                int port = server.getPort();
 
                 Queue<Object> inbound = new ConcurrentLinkedQueue<>();
                 NetChannel channel = neta.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> {
@@ -156,10 +156,10 @@ public class RealAsClientTest extends AbstractWebSocketTest {
     @Test
     public void mixByManualHandshakeClient() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = findFreePort();
-            try (MixedHttpWebSocketPeerServer server = new MixedHttpWebSocketPeerServer(port)) {
+            try (MixedHttpWebSocketPeerServer server = new MixedHttpWebSocketPeerServer()) {
                 server.start();
                 server.awaitStarted();
+                int port = server.getPort();
 
                 Queue<Object> inbound = new ConcurrentLinkedQueue<>();
                 NetChannel channel = neta.connectSync(new InetSocketAddress("127.0.0.1", port), ctx -> {

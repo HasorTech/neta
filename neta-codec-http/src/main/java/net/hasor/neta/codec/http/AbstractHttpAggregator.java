@@ -37,8 +37,6 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
     private DefaultHttpHeaders        headers;
     private DefaultTrailerHttpHeaders trailers;
     private ByteBuf                   content = ByteBuf.EMPTY;
-    private int                       contentLength;
-    private boolean                   headersClosedHandled;
 
     private boolean inputClosing;
     private boolean suspended;
@@ -58,8 +56,9 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
 
     private enum AggregateState {
         IDLE,
-        DISCARD,
-        PADDING
+        HEADERS,
+        BODY,
+        DISCARD
     }
 
     @Override
@@ -184,7 +183,7 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
 
                     this.message = (M) src.takeMessage();
                     this.streamId = this.message.streamId();
-                    this.state = AggregateState.PADDING;
+                    this.state = AggregateState.HEADERS;
                     continue;
                 }
 
@@ -196,7 +195,7 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
 
                 this.appendPart(context, src.takeMessage());
                 if (last) {
-                    if (this.state == AggregateState.PADDING) {
+                    if (this.message != null) {
                         this.emitAggregated(context, dst);
                     } else if (this.state == AggregateState.DISCARD) {
                         this.state = AggregateState.IDLE;
@@ -218,7 +217,7 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
                 this.message.markBad(part.badReason());
             }
             if (part instanceof TrailerHttpHeaders) {
-                if (!this.headersClosedHandled) {
+                if (!this.isHeadersClosedHandled()) {
                     throw new HttpProtocolStateException("trailer before the initial header section is complete");
                 }
 
@@ -255,11 +254,11 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
                     }
                     merged.appendOrTransferHeaders((HttpHeaders) part);
                 }
-                if (part instanceof LastHttpHeaders && !this.headersClosedHandled) {
-                    this.headersClosedHandled = true;
+                if (part instanceof LastHttpHeaders && this.state == AggregateState.HEADERS) {
+                    this.state = AggregateState.BODY;
                     long length = this.isContentExpected(this.message) ? this.headers.getLong(HttpHeaderNames.CONTENT_LENGTH, -1) : -1;
                     this.onHeadersClosed(context, this.message, this.headers, length);
-                    if (this.state != AggregateState.PADDING) {
+                    if (this.message == null) {
                         return;
                     }
                 }
@@ -277,8 +276,9 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
             if (this.trailers != null) {
                 throw new HttpProtocolStateException("content after the trailer section");
             }
-            if (readable > this.maxContentLength - this.contentLength) {
-                long newLength = (long) this.contentLength + readable;
+            int contentLength = this.content.readableBytes();
+            if (readable > this.maxContentLength - contentLength) {
+                long newLength = (long) contentLength + readable;
                 if (this.onContentTooLarge(context, this.message, this.ensureHeaders(), (int) Math.min(Integer.MAX_VALUE, newLength))) {
                     return;
                 }
@@ -293,7 +293,6 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
                 SoUtils.release(transferred);
                 throw e;
             }
-            this.contentLength += readable;
         } finally {
             if (releasePart) {
                 part.release();
@@ -315,7 +314,7 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
         boolean simple = simpleRequest || this.message instanceof HttpResponse response && HttpVersion.HTTP_0_9.equals(response.protocolVersion());
         boolean contentExpected = !simple && !this.message.isBad() && this.isContentExpected(this.message);
         if (contentExpected && this.shouldNormalizeAggregatedHeaders(this.message)) {
-            HttpHeaderUtils.normalizeAggregatedFraming(merged, this.contentLength);
+            HttpHeaderUtils.normalizeAggregatedFraming(merged, this.content.readableBytes());
         }
         // The full message now owns the start line, headers, trailers and body.
         HttpObject full = this.newFullMessage(context, this.message, merged, this.trailers, this.content);
@@ -447,8 +446,6 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
         this.headers = null;
         this.trailers = null;
         this.content = ByteBuf.EMPTY;
-        this.contentLength = 0;
-        this.headersClosedHandled = false;
         this.state = AggregateState.IDLE;
     }
 
@@ -461,7 +458,7 @@ public abstract class AbstractHttpAggregator<M extends HttpObject> implements Pr
     }
 
     protected final boolean isHeadersClosedHandled() {
-        return this.headersClosedHandled;
+        return this.state == AggregateState.BODY;
     }
 
     protected boolean handleProtocolError(ProtoContext context, HttpProtocolException e, boolean fromPipelineError, M message, HttpHeaders headers) {

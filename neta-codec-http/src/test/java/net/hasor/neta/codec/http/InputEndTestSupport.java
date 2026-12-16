@@ -1,8 +1,11 @@
 package net.hasor.neta.codec.http;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -60,152 +63,133 @@ public final class InputEndTestSupport {
         }
     }
 
-    private static final class InputEndContext implements ProtoContext {
-        private final ProtoContext delegate;
-        private final CompletableFuture<Void> completion;
+    private record InputEndContext(ProtoContext delegate, CompletableFuture<Void> completion) implements ProtoContext {
 
-        private InputEndContext(ProtoContext delegate, CompletableFuture<Void> completion) {
-            this.delegate = delegate;
-            this.completion = completion;
+        @Override
+        public NetConfig getConfig() {
+            return this.delegate == null ? null : this.delegate.getConfig();
         }
 
         @Override
-            public NetConfig getConfig() {
-                return this.delegate == null ? null : this.delegate.getConfig();
-            }
-
-            @Override
-            public SoChannel<?> getChannel() {
-                return this.delegate == null ? null : this.delegate.getChannel();
-            }
-
-            @Override
-            public SoContext getSoContext() {
-                return this.delegate == null ? null : this.delegate.getSoContext();
-            }
-
-            @Override
-            public String getStackName() {
-                return this.delegate == null ? null : this.delegate.getStackName();
-            }
-
-            @Override
-            public <T> T context(Class<T> type) {
-                return this.delegate == null ? null : this.delegate.context(type);
-            }
-
-            @Override
-            public <T> T context(Class<T> type, T value) {
-                return this.delegate == null ? null : this.delegate.context(type, value);
-            }
-
-            @Override
-            public <T> T rootContext(Class<T> type) {
-                return this.delegate == null ? null : this.delegate.rootContext(type);
-            }
-
-            @Override
-            public <T> T rootContext(Class<T> type, T value) {
-                return this.delegate == null ? null : this.delegate.rootContext(type, value);
-            }
-
-            @Override
-            public <T> T flash(String key) {
-                return this.delegate == null ? null : this.delegate.flash(key);
-            }
-
-            @Override
-            public <T> T flash(String key, T value) {
-                return this.delegate == null ? null : this.delegate.flash(key, value);
-            }
-
-            @Override
-            public Future<?> sendData(Object data) {
-                return this.delegate == null ? null : this.delegate.sendData(data);
-            }
-
-            @Override
-            public Future<?> sendEncoded(Object data) {
-                return this.delegate == null ? null : this.delegate.sendEncoded(data);
-            }
-
-            @Override
-            public Future<?> sendEncoded(Object[] data) {
-                return this.delegate == null ? null : this.delegate.sendEncoded(data);
-            }
-
-            @Override
-            public Future<?> flush() {
-                return this.delegate == null ? null : this.delegate.flush();
-            }
-
-            @Override
-            public ByteBufAllocator byteBufAllocator() {
-                return this.delegate == null ? null : this.delegate.byteBufAllocator();
-            }
-
-            @Override
-            public <T> void fireEvent(Class<T> type, T event) throws Throwable {
-                if (this.delegate != null) {
-                    this.delegate.fireEvent(type, event);
-                }
-            }
-
-            @Override
-            public <T> void fireEventReverse(Class<T> type, T event) throws Throwable {
-                if (this.delegate != null) {
-                    this.delegate.fireEventReverse(type, event);
-                }
-            }
-
-            @Override
-            public <T> void fireEventRcv(Class<T> type, T event) throws Throwable {
-                if (event instanceof SoInputCloseEvent) {
-                    this.completion.complete(null);
-                    return;
-                }
-                if (this.delegate != null) {
-                    this.delegate.fireEventRcv(type, event);
-                }
-            }
-
-            @Override
-            public <T> void fireEventSnd(Class<T> type, T event) throws Throwable {
-                if (this.delegate != null) {
-                    this.delegate.fireEventSnd(type, event);
-                }
-            }
-
-            @Override
-            public boolean isRcv() {
-                return this.delegate == null || this.delegate.isRcv();
-            }
-
-            @Override
-            public boolean isSnd() {
-                return this.delegate != null && this.delegate.isSnd();
-            }
-
-        public ProtoContext getDelegate() {
-            return this.delegate;
+        public SoChannel<?> getChannel() {
+            return this.delegate == null ? null : this.delegate.getChannel();
         }
 
-        public CompletableFuture<Void> getCompletion() {
-            return this.completion;
+        @Override
+        public SoContext getSoContext() {
+            return this.delegate == null ? null : this.delegate.getSoContext();
+        }
+
+        @Override
+        public String getStackName() {
+            return this.delegate == null ? null : this.delegate.getStackName();
+        }
+
+        @Override
+        public <T> T context(Class<T> type) {
+            return this.delegate == null ? null : this.delegate.context(type);
+        }
+
+        @Override
+        public <T> T context(Class<T> type, T value) {
+            return this.delegate == null ? null : this.delegate.context(type, value);
+        }
+
+        @Override
+        public <T> T rootContext(Class<T> type) {
+            return this.delegate == null ? null : this.delegate.rootContext(type);
+        }
+
+        @Override
+        public <T> T rootContext(Class<T> type, T value) {
+            return this.delegate == null ? null : this.delegate.rootContext(type, value);
+        }
+
+        @Override
+        public <T> T flash(String key) {
+            return this.delegate == null ? null : this.delegate.flash(key);
+        }
+
+        @Override
+        public <T> T flash(String key, T value) {
+            return this.delegate == null ? null : this.delegate.flash(key, value);
+        }
+
+        @Override
+        public Future<?> sendData(Object data) {
+            return this.delegate == null ? null : this.delegate.sendData(data);
+        }
+
+        @Override
+        public Future<?> sendEncoded(Object data) {
+            return this.delegate == null ? null : this.delegate.sendEncoded(data);
+        }
+
+        @Override
+        public Future<?> sendEncoded(Object[] data) {
+            return this.delegate == null ? null : this.delegate.sendEncoded(data);
+        }
+
+        @Override
+        public Timeout schedule(Runnable task, long delay, TimeUnit unit) {
+            return this.delegate.schedule(task, delay, unit);
+        }
+
+        @Override
+        public Future<?> flush() {
+            return this.delegate == null ? null : this.delegate.flush();
+        }
+
+        @Override
+        public ByteBufAllocator byteBufAllocator() {
+            return this.delegate == null ? null : this.delegate.byteBufAllocator();
+        }
+
+        @Override
+        public <T> void fireEvent(Class<T> type, T event) throws Throwable {
+            if (this.delegate != null) {
+                this.delegate.fireEvent(type, event);
+            }
+        }
+
+        @Override
+        public <T> void fireEventReverse(Class<T> type, T event) throws Throwable {
+            if (this.delegate != null) {
+                this.delegate.fireEventReverse(type, event);
+            }
+        }
+
+        @Override
+        public <T> void fireEventRcv(Class<T> type, T event) throws Throwable {
+            if (event instanceof SoInputCloseEvent) {
+                this.completion.complete(null);
+                return;
+            }
+            if (this.delegate != null) {
+                this.delegate.fireEventRcv(type, event);
+            }
+        }
+
+        @Override
+        public <T> void fireEventSnd(Class<T> type, T event) throws Throwable {
+            if (this.delegate != null) {
+                this.delegate.fireEventSnd(type, event);
+            }
+        }
+
+        @Override
+        public boolean isRcv() {
+            return this.delegate == null || this.delegate.isRcv();
+        }
+
+        @Override
+        public boolean isSnd() {
+            return this.delegate != null && this.delegate.isSnd();
         }
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InputEndContext other
-                && java.util.Objects.equals(this.delegate, other.delegate)
-                && java.util.Objects.equals(this.completion, other.completion);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.delegate);
-            hash = 31 * hash + java.util.Objects.hashCode(this.completion);
-            return hash;
+            return obj instanceof InputEndContext other && Objects.equals(this.delegate, other.delegate) && Objects.equals(this.completion, other.completion);
         }
 
         @Override

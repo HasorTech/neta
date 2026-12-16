@@ -531,6 +531,15 @@ public final class WebSocketUtils {
      * @return close frame
      */
     public static WebSocketFrame closeFrame(int statusCode, String reason) {
+        return WebSocketFrame.create(WebSocketOpcode.CLOSE, true, false, null, closePayload(statusCode, reason));
+    }
+
+    /** Create a CLOSE message for a pipeline using {@link WebSocketMessageDuplex}. */
+    public static WebSocketMessage closeMessage(int statusCode, String reason) {
+        return InternalWebSocketMessage.of(0, WebSocketOpcode.CLOSE, closePayload(statusCode, reason));
+    }
+
+    private static ByteBuf closePayload(int statusCode, String reason) {
         String reasonStr = StringUtils.defaultString(reason);
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(2 + reasonStr.length() * 3, Integer.MAX_VALUE);
         buf.writeByte((byte) ((statusCode >> 8) & 0xFF));
@@ -540,7 +549,7 @@ public final class WebSocketUtils {
         }
 
         buf.markWriter();
-        return WebSocketFrame.create(WebSocketOpcode.CLOSE, true, false, null, buf);
+        return buf;
     }
 
     /**

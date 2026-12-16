@@ -217,13 +217,12 @@ class HpackEncoder {
 
         // Try matching in the dynamic table. An exact name+value match beats a static name
         // reference, and it must be found even when the name itself exists in the static table.
-        int dynamicExact = -1;
         int dynamicName = -1;
         for (int i = 0; i < dynamicTable.length(); i++) {
             HpackHeaderField entry = dynamicTable.get(i);
             if (StringUtils.equals(entry.name(), name)) {
                 int idx = HpackStaticTable.LENGTH + i + 1;
-                if (dynamicExact < 0 && StringUtils.equals(entry.value(), value)) {
+                if (StringUtils.equals(entry.value(), value)) {
                     // Found an exact match in the dynamic table.
                     encodeInteger(idx, 7, 0x80);
                     return;

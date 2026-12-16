@@ -144,7 +144,8 @@ public class Http2InputEndTest extends AbstractHttp2Test {
             ProtoQueue<Http2Frame> frames = new ProtoQueue<>(16);
 
             try {
-                fixture.context.context(Http2DecoderContent.class).openHeaderBlockOn(1, Http2FrameType.HEADERS, 0, null, false, -1);
+                prepareHttp2ResponseDecoder(pipe, 1, HttpMethod.GET, "/");
+                assertTrue(input.offerMessage(Http2Frame.headers(1, Http2Flags.NONE, new byte[0])));
                 HttpProtocolConnectionException failure = assertThrows(HttpProtocolConnectionException.class, () -> fixture.end(input, output, send, frames));
                 assertEquals(Http2ErrorCode.PROTOCOL_ERROR, failure.errorCode());
             } finally {

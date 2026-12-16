@@ -185,8 +185,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
                 src.skipMessage(1);
             } catch (HttpProtocolStreamException failure) {
                 // Nothing of a rejected message reaches the connection.
-                this.failed = true;
-                this.outbox.clear();
+                this.abandon();
                 throw failure;
             }
             if (!this.drain(dst)) {
@@ -215,40 +214,36 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
 
     /** 在消息回调之外发送一个完整的对象，例如拒绝请求之前生成的协议响应。 */
     void send(ProtoContext context, HttpObject message) {
-        this.encode(message);
-        message.release();
+        try {
+            this.encode(message);
+        } finally {
+            message.release();
+        }
         this.emitNow(context);
     }
 
     // ========================= 消息状态机 =========================
 
+    /** 编码期间只借用消息。队列中的消息由 skipMessage 释放，协议生成的响应由 send 释放。 */
     private void encode(HttpObject message) {
-        boolean consumed = false;
-        try {
-            if (message.isBad()) {
-                throw this.error("cannot send a malformed message");
-            }
-            if (this.stream.sendClosed && !this.stream.sentTrailers) {
-                throw this.error("the sending direction of the stream is already closed");
-            }
-            if (message instanceof FullHttpRequest || message instanceof FullHttpResponse) {
-                this.fullMessage(message);
-            } else if (message instanceof HttpRequest request) {
-                this.stageRequest(request);
-            } else if (message instanceof HttpResponse response) {
-                this.stageResponse(response);
-            } else if (message instanceof HttpHeaders) {
-                this.headers((HttpHeaders) message);
-            } else if (message instanceof HttpContent || message instanceof HttpByteBuf) {
-                this.content(message);
-            } else {
-                throw this.error("unsupported outgoing object " + message.getClass().getName());
-            }
-            consumed = true;
-        } finally {
-            if (consumed) {
-                message.release();
-            }
+        if (message.isBad()) {
+            throw this.error("cannot send a malformed message");
+        }
+        if (this.stream.sendClosed && !this.stream.sentTrailers) {
+            throw this.error("the sending direction of the stream is already closed");
+        }
+        if (message instanceof FullHttpRequest || message instanceof FullHttpResponse) {
+            this.fullMessage(message);
+        } else if (message instanceof HttpRequest request) {
+            this.stageRequest(request);
+        } else if (message instanceof HttpResponse response) {
+            this.stageResponse(response);
+        } else if (message instanceof HttpHeaders) {
+            this.headers((HttpHeaders) message);
+        } else if (message instanceof HttpContent || message instanceof HttpByteBuf) {
+            this.content(message);
+        } else {
+            throw this.error("unsupported outgoing object " + message.getClass().getName());
         }
     }
 
@@ -279,7 +274,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
         if (this.stream.startLinePending) {
             throw this.error("a start line is still waiting for its headers");
         }
-        if (this.stream.sentFinal) {
+        if (this.stream.sentHeaders) {
             // RFC 9114 Section 4.1: a single final response follows any interim responses.
             throw this.error("a final response was already sent on this stream");
         }
@@ -321,7 +316,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
         if (!(headers instanceof TrailerHttpHeaders)) {
             throw this.error("headers without a start line");
         }
-        if (this.serverMode ? !stream.sentFinal : !stream.sentHeaders) {
+        if (!stream.sentHeaders) {
             throw this.error("trailers require a message that has started");
         }
         if (stream.sentTrailers) {
@@ -352,7 +347,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
             }
             throw this.error("content after trailers");
         }
-        if (this.serverMode ? !stream.sentFinal : !stream.sentHeaders) {
+        if (!stream.sentHeaders) {
             // Only an interim response can precede the final one, and it carries no content.
             throw this.error("content before the headers were sent");
         }
@@ -385,7 +380,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
             if (!this.serverMode) {
                 throw this.error("a client cannot send a response on a request stream");
             }
-            if (stream.sentFinal) {
+            if (stream.sentHeaders) {
                 throw this.error("a final response was already sent on this stream");
             }
         }
@@ -444,7 +439,7 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
         Http3Stream stream = this.stream;
         stream.sentHeaders = true;
         stream.state(Http3StreamState.OPEN);
-        stream.request(fields.method, fields.isExtendedConnect());
+        stream.request(fields.method);
         // A request that declares a Content-Length must send exactly that much content.
         stream.outContentLength = fields.contentLength;
         stream.sentBody = Math.max(0L, bodyLength);
@@ -459,7 +454,6 @@ public class Http3ObjectEncoder implements ProtoHandler<HttpObject, Http3Frame> 
             // An interim response does not start a message: the final response is still to come.
             return;
         }
-        stream.sentFinal = true;
         stream.sentHeaders = true;
         stream.state(Http3StreamState.OPEN);
         // A response that is defined as never having content may declare a Content-Length without sending it.

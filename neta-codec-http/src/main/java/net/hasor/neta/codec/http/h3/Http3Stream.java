@@ -34,28 +34,23 @@ public final class Http3Stream {
     // ---- 入站消息：对端发来的 ----
     /** 请求头，或者最终响应的头，已经解出。 */
     boolean headersReceived;
-    /** 客户端方向：最终响应已经到达，之后的 HEADERS 是 trailer。 */
-    boolean finalResponse;
     /** trailer 已经解出，之后不能再有 HEADERS 或 DATA。 */
     boolean trailersReceived;
     /** 消息的最后一个对象已经交给应用。 */
     boolean terminalReceived;
     /** CONNECT 的 2xx 响应之后，DATA 承载的是隧道数据。 */
     boolean tunnel;
-    /** 对端声明的 Content-Length。 */
+    /** 接收时需要核对的 Content-Length，未声明或不适用时为 -1。 */
     long    contentLength = -1;
     /** 已经收到的 DATA 字节数。 */
     long    received;
-    /** 消息按照定义带有内容，收到的字节数必须等于 Content-Length。 */
-    boolean lengthApplies;
 
     // ---- 这条 stream 上的请求：收到的，或者本端发出的 ----
-    private String  requestMethod   = "";
-    private boolean extendedConnect = false;
+    private String requestMethod = "";
 
     // ---- 出站消息：本端发出的 ----
+    /** 已经发送请求头或者最终响应头，临时响应不计入。 */
     boolean sentHeaders;
-    boolean sentFinal;
     boolean sentTrailers;
     /** 发送方向已经结束：FIN、RESET，或者对端要求停止发送。 */
     boolean sendClosed;
@@ -99,18 +94,12 @@ public final class Http3Stream {
     }
 
     /** 记录这条 stream 上的请求：服务端收到的请求，或者客户端发出的请求。 */
-    void request(String method, boolean extendedConnect) {
+    void request(String method) {
         this.requestMethod = method == null ? "" : method;
-        this.extendedConnect = extendedConnect;
     }
 
     boolean isRequestMethod(String method) {
         return this.requestMethod.equalsIgnoreCase(method);
-    }
-
-    /** 这条 stream 上的请求是 extended CONNECT（RFC 8441）。 */
-    boolean isExtendedConnect() {
-        return this.extendedConnect;
     }
 
     /** 响应按照定义不允许带内容：HEAD 请求，或者 204、304。 */

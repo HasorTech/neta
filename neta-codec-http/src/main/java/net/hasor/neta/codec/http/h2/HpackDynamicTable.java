@@ -20,7 +20,6 @@ package net.hasor.neta.codec.http.h2;
 class HpackDynamicTable {
     private HpackHeaderField[] table;
     private int                head;
-    private int                tail;
     private int                size;
     private int                count;
     private int                maxSize;
@@ -32,10 +31,6 @@ class HpackDynamicTable {
     public HpackDynamicTable(int maxSize) {
         this.maxSize = maxSize;
         this.table = new HpackHeaderField[16];
-        this.head = 0;
-        this.tail = 0;
-        this.size = 0;
-        this.count = 0;
     }
 
     /**
@@ -128,7 +123,6 @@ class HpackDynamicTable {
             table[i] = null;
         }
         head = 0;
-        tail = 0;
         count = 0;
         size = 0;
     }
@@ -141,9 +135,12 @@ class HpackDynamicTable {
             return;
         }
 
-        HpackHeaderField evicted = table[tail];
-        table[tail] = null;
-        tail = (tail + 1) % table.length;
+        int tail = this.head - this.count;
+        if (tail < 0) {
+            tail += this.table.length;
+        }
+        HpackHeaderField evicted = this.table[tail];
+        this.table[tail] = null;
         count--;
         size -= evicted.size();
     }
@@ -153,13 +150,11 @@ class HpackDynamicTable {
      */
     private void grow() {
         HpackHeaderField[] newTable = new HpackHeaderField[table.length * 2];
-        // Copy entries in order, from the oldest entry (tail) to the newest entry (head - 1).
-        for (int i = 0; i < count; i++) {
-            int idx = (tail + i) % table.length;
-            newTable[i] = table[idx];
-        }
-        tail = 0;
-        head = count;
-        table = newTable;
+        // Only a full ring grows, so head is also the oldest entry.
+        int firstLength = this.table.length - this.head;
+        System.arraycopy(this.table, this.head, newTable, 0, firstLength);
+        System.arraycopy(this.table, 0, newTable, firstLength, this.head);
+        this.head = this.count;
+        this.table = newTable;
     }
 }

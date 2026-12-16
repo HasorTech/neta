@@ -52,10 +52,8 @@ class HpackDecoder {
     private       int               maxHeaderTableSize;
     private final int               maxHeaderListSize;
     private       int               requiredTableSizeUpdate = -1;
-    // Reusable decoded-result fields to avoid array allocations on the hot path.
+    // The primitives return their value directly and leave the next byte position here.
     private       int               decodedPos;
-    private       int               decodedInt;
-    private       String            decodedString;
 
     /**
      * Creates a new HPACK decoder.
@@ -74,7 +72,6 @@ class HpackDecoder {
 
     void release() {
         this.dynamicTable.clear();
-        this.decodedString = null;
     }
 
     /**
@@ -110,86 +107,78 @@ class HpackDecoder {
         long totalSize = 0;
         boolean fieldSeen = false;
 
-        try {
-            if (this.requiredTableSizeUpdate >= 0 && (pos == end || (data[pos] & 0xE0) != 0x20)) {
-                throw new HpackDecodingException("HPACK: missing dynamic table size update after SETTINGS acknowledgment");
-            }
+        if (this.requiredTableSizeUpdate >= 0 && (pos == end || (data[pos] & 0xE0) != 0x20)) {
+            throw new HpackDecodingException("HPACK: missing dynamic table size update after SETTINGS acknowledgment");
+        }
 
-            while (pos < end) {
-                int b = data[pos] & 0xFF;
-                if ((b & 0xE0) == 0x20) {
-                    if (fieldSeen) {
-                        throw new HpackDecodingException("HPACK: dynamic table size update after a header field");
-                    }
-
-                    decodeInteger(data, pos, end, 5);
-                    pos = this.decodedPos;
-                    if (this.decodedInt > this.maxHeaderTableSize) {
-                        throw new HpackDecodingException("HPACK: dynamic table size exceeds advertised limit");
-                    }
-                    if (this.requiredTableSizeUpdate >= 0 && this.decodedInt > this.requiredTableSizeUpdate) {
-                        throw new HpackDecodingException("HPACK: dynamic table size does not reflect acknowledged reduction");
-                    }
-
-                    this.dynamicTable.setMaxSize(this.decodedInt);
-                    this.requiredTableSizeUpdate = -1;
-                    continue;
+        while (pos < end) {
+            int b = data[pos] & 0xFF;
+            if ((b & 0xE0) == 0x20) {
+                if (fieldSeen) {
+                    throw new HpackDecodingException("HPACK: dynamic table size update after a header field");
                 }
 
-                int nameIndex;
-                String name;
-                String value;
-                if ((b & 0x80) != 0) {
-                    decodeInteger(data, pos, end, 7);
-                    pos = this.decodedPos;
-                    if (this.decodedInt == 0) {
-                        throw new HpackDecodingException("HPACK: invalid indexed header field index 0");
-                    }
+                int tableSize = this.decodeInteger(data, pos, end, 5);
+                pos = this.decodedPos;
+                if (tableSize > this.maxHeaderTableSize) {
+                    throw new HpackDecodingException("HPACK: dynamic table size exceeds advertised limit");
+                }
+                if (this.requiredTableSizeUpdate >= 0 && tableSize > this.requiredTableSizeUpdate) {
+                    throw new HpackDecodingException("HPACK: dynamic table size does not reflect acknowledged reduction");
+                }
 
-                    nameIndex = this.decodedInt;
-                    HpackHeaderField entry = getEntry(nameIndex);
-                    name = entry.name();
-                    value = entry.value();
+                this.dynamicTable.setMaxSize(tableSize);
+                this.requiredTableSizeUpdate = -1;
+                continue;
+            }
+
+            int nameIndex;
+            String name;
+            String value;
+            if ((b & 0x80) != 0) {
+                nameIndex = this.decodeInteger(data, pos, end, 7);
+                pos = this.decodedPos;
+                if (nameIndex == 0) {
+                    throw new HpackDecodingException("HPACK: invalid indexed header field index 0");
+                }
+
+                HpackHeaderField entry = getEntry(nameIndex);
+                name = entry.name();
+                value = entry.value();
+            } else {
+                // All literal forms share the name/value grammar; only 01xxxxxx indexes.
+                boolean indexed = (b & 0x40) != 0;
+                nameIndex = this.decodeInteger(data, pos, end, indexed ? 6 : 4);
+                pos = this.decodedPos;
+                if (nameIndex > 0) {
+                    name = getEntry(nameIndex).name();
                 } else {
-                    // All literal forms share the name/value grammar; only 01xxxxxx indexes.
-                    boolean indexed = (b & 0x40) != 0;
-                    decodeInteger(data, pos, end, indexed ? 6 : 4);
+                    name = this.decodeString(data, pos, end, 0);
                     pos = this.decodedPos;
-                    nameIndex = this.decodedInt;
-                    if (nameIndex > 0) {
-                        name = getEntry(nameIndex).name();
-                    } else {
-                        decodeString(data, pos, end, 0);
-                        pos = this.decodedPos;
-                        name = this.decodedString;
-                    }
-                    decodeString(data, pos, end, nameIndex);
-                    pos = this.decodedPos;
-                    value = this.decodedString;
-                    if (indexed) {
-                        this.dynamicTable.add(new HpackHeaderField(name, value));
-                    }
                 }
-
-                fieldSeen = true;
-                totalSize += (long) name.length() + value.length() + 32;
-                if (totalSize > this.maxHeaderListSize) {
-                    throw new HttpHeaderTooLargeException("HPACK: header list size exceeds maximum: " + totalSize + " > " + this.maxHeaderListSize, this.maxHeaderListSize, totalSize);
-                }
-
-                if (headers != null) {
-                    // Semantic errors must not leave the shared compression dictionary half-decoded.
-                    boolean sensitive = (b & 0xf0) == 0x10;
-                    if (fields == null || fields.field(name, value, sensitive, nameIndex > 0 && nameIndex <= HpackStaticTable.LENGTH)) {
-                        headers.addHeader(name, value, sensitive);
-                    }
+                value = this.decodeString(data, pos, end, nameIndex);
+                pos = this.decodedPos;
+                if (indexed) {
+                    this.dynamicTable.add(new HpackHeaderField(name, value));
                 }
             }
-            if (fields != null) {
-                fields.finish();
+
+            fieldSeen = true;
+            totalSize += (long) name.length() + value.length() + 32;
+            if (totalSize > this.maxHeaderListSize) {
+                throw new HttpHeaderTooLargeException("HPACK: header list size exceeds maximum: " + totalSize + " > " + this.maxHeaderListSize, this.maxHeaderListSize, totalSize);
             }
-        } finally {
-            this.decodedString = null;
+
+            if (headers != null) {
+                // Semantic errors must not leave the shared compression dictionary half-decoded.
+                boolean sensitive = (b & 0xf0) == 0x10;
+                if (fields == null || fields.field(name, value, sensitive, nameIndex > 0 && nameIndex <= HpackStaticTable.LENGTH)) {
+                    headers.addHeader(name, value, sensitive);
+                }
+            }
+        }
+        if (fields != null) {
+            fields.finish();
         }
     }
 
@@ -219,15 +208,14 @@ class HpackDecoder {
     /**
      * Decodes an HPACK integer representation, see RFC 7541 Section 5.1.
      */
-    private void decodeInteger(byte[] data, int pos, int end, int prefixBits) {
+    private int decodeInteger(byte[] data, int pos, int end, int prefixBits) {
         int prefixMask = (1 << prefixBits) - 1;
         long value = data[pos] & prefixMask;
         pos++;
 
         if (value < prefixMask) {
             this.decodedPos = pos;
-            this.decodedInt = (int) value;
-            return;
+            return (int) value;
         }
 
         // Multi-byte integer encoding.
@@ -249,21 +237,20 @@ class HpackDecoder {
         } while ((b & 0x80) != 0);
 
         this.decodedPos = pos;
-        this.decodedInt = (int) value;
+        return (int) value;
     }
 
     /**
      * Decodes an HPACK string literal, see RFC 7541 Section 5.2.
      */
-    private void decodeString(byte[] data, int pos, int end, int nameIndex) {
+    private String decodeString(byte[] data, int pos, int end, int nameIndex) {
         if (pos >= end) {
             throw new HpackDecodingException("HPACK: truncated string");
         }
 
         boolean huffman = (data[pos] & 0x80) != 0;
-        decodeInteger(data, pos, end, 7);
+        int strLen = this.decodeInteger(data, pos, end, 7);
         pos = this.decodedPos;
-        int strLen = this.decodedInt;
 
         if (strLen > end - pos) {
             throw new HpackDecodingException("HPACK: string length exceeds available data");
@@ -273,10 +260,8 @@ class HpackDecoder {
         if (value == null) {
             value = huffman ? HpackHuffman.decode(data, pos, strLen) : new String(data, pos, strLen, StandardCharsets.ISO_8859_1);
         }
-        pos += strLen;
-
-        this.decodedPos = pos;
-        this.decodedString = value;
+        this.decodedPos = pos + strLen;
+        return value;
     }
 
 }

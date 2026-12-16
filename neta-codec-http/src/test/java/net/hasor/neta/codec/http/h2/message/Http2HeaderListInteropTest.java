@@ -258,10 +258,21 @@ public class Http2HeaderListInteropTest extends AbstractHttpTest {
 
                     @Override
                     public void onGoAway(Session session, GoAwayFrame frame) {
-                        goaways.add(frame);
                         if (!closing && frame.getError() != expectedGoaway) {
                             errors.add(new AssertionError("unexpected GOAWAY: " + frame));
+                        } else if (!closing) {
+                            // Raw HEADERS bypass Jetty's stream registry. With no open streams Jetty
+                            // can disconnect as soon as this callback returns, before Neta sends FIN.
+                            try {
+                                if (!waitUntil(channel::isOutputClosed, 4000)) {
+                                    errors.add(new AssertionError("Neta output did not close after GOAWAY"));
+                                }
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                errors.add(interrupted);
+                            }
                         }
+                        goaways.add(frame);
                     }
 
                     @Override

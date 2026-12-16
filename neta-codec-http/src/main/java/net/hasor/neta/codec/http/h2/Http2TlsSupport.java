@@ -19,20 +19,23 @@ final class Http2TlsSupport {
     private enum Phase {
         WAITING,
         READY,
+        PREFACE_SENT,
         RENEGOTIATING,
         REJECTED
     }
 
-    private Phase   phase = Phase.WAITING;
-    private boolean prefaceSent;
+    private Phase phase = Phase.WAITING;
 
     void attach(ProtoContext context) {
         context.rootContext(Http2TlsSupport.class, this);
     }
 
     boolean isReady(ProtoContext context) {
-        if (this.phase == Phase.READY || this.phase == Phase.REJECTED) {
-            return this.phase == Phase.READY;
+        if (this.phase == Phase.READY || this.phase == Phase.PREFACE_SENT) {
+            return true;
+        }
+        if (this.phase == Phase.REJECTED) {
+            return false;
         }
 
         SslContext ssl = context.context(SslContext.class);
@@ -61,7 +64,6 @@ final class Http2TlsSupport {
         }
 
         this.phase = Phase.READY;
-        this.prefaceSent = false;
         return true;
     }
 
@@ -99,7 +101,7 @@ final class Http2TlsSupport {
 
     void frameSent() {
         if (this.phase == Phase.READY) {
-            this.prefaceSent = true;
+            this.phase = Phase.PREFACE_SENT;
         }
     }
 
@@ -107,7 +109,7 @@ final class Http2TlsSupport {
         if (event.isInitial() || this.isRejected() || event.context() != context.context(SslContext.class)) {
             return;
         }
-        if (!this.prefaceSent) {
+        if (this.phase != Phase.PREFACE_SENT) {
             this.phase = Phase.RENEGOTIATING;
             return;
         }

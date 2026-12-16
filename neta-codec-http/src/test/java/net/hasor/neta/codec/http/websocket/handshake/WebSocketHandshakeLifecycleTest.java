@@ -97,7 +97,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
             AtomicReference<String> requestExtensions = new AtomicReference<>();
             AtomicReference<String> requestKey = new AtomicReference<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     requestStreamId.set(request.streamId());
                     requestVersion.set(request.version());
                     requestPath.set(request.requestPath());
@@ -154,7 +154,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             AtomicReference<WebSocketHandshakeRequest> requestRef = new AtomicReference<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     requestRef.set(request);
                     callback.accept();
                 };
@@ -219,7 +219,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
     public void testAuthorizerAcceptsAndAppendsResponseHeaders() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     assertEquals("/chat", request.requestPath());
                     DefaultHttpHeaders headers = new DefaultHttpHeaders();
                     headers.setHeader("X-Accept", "ok");
@@ -253,7 +253,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
     public void testAuthorizerSelectingUnsupportedSubProtocolBecomesBadRequest() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     DefaultHttpHeaders headers = new DefaultHttpHeaders();
                     headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, "mqtt");
                     callback.accept(headers);
@@ -278,7 +278,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
     public void testAuthorizerRejectsWithDefaultForbidden() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> callback.reject();
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> callback.reject();
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
             }, VrtSoConfig.asServer());
 
@@ -299,7 +299,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
     public void testMethodNotAllowedRequiresAllowBeforeCompletingAuthorization() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     HttpStatus status = HttpStatus.METHOD_NOT_ALLOWED;
                     assertThrows(IllegalArgumentException.class, () -> callback.reject(status));
                     assertThrows(IllegalArgumentException.class, () -> callback.reject(status, null, null));
@@ -330,7 +330,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
     public void testAuthorizerExceptionTurnsInto500AndClosesChannel() throws Throwable {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     throw new IllegalStateException("boom");
                 };
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
@@ -360,7 +360,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
             AtomicInteger outboundCountAtError = new AtomicInteger(-1);
             AtomicInteger encodedCount = new AtomicInteger();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> {
                     throw new IllegalStateException("boom");
                 };
                 ctx.addLastEncoder("encoded-probe", (context, src, dst) -> {
@@ -412,7 +412,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             AtomicReference<WebSocketHandshakeCallback> asyncCallback = new AtomicReference<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> asyncCallback.set(callback);
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> asyncCallback.set(callback);
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
             }, VrtSoConfig.asServer());
 
@@ -437,7 +437,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             AtomicReference<WebSocketHandshakeCallback> asyncCallback = new AtomicReference<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> asyncCallback.set(callback);
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> asyncCallback.set(callback);
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
             }, VrtSoConfig.asServer());
 
@@ -468,7 +468,7 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
         autoCloseNeta(neta -> {
             List<WebSocketHandshakeCallback> asyncCallback = new ArrayList<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
-                WebSocketHandshakeAuthorizer authorizer = (request, callback) -> asyncCallback.add(callback);
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> asyncCallback.add(callback);
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
             }, VrtSoConfig.asServer());
 
@@ -495,6 +495,46 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
             HttpResponse successResponse = (HttpResponse) success.get(0);
             assertEquals(101, successResponse.status().code());
         });
+    }
+
+    @Test
+    public void lateRejectionCannotResolveTheNextAuthorizationOnTheSameConnection() throws Throwable {
+        NetConfig config = new NetConfig();
+        config.setTaskThreads(1);
+        try (NetManager neta = new NetManager(config)) {
+            List<WebSocketHandshakeCallback> attempts = new ArrayList<>();
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
+                WebSocketHandshakeAuthorizer authorizer = (scope, request, callback) -> attempts.add(callback);
+                ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, authorizer));
+            }, VrtSoConfig.asServer());
+
+            // 额外输入会中止第一次授权，但应用仍可持有旧回调。
+            assertTrue(receiveAndIntBound(pipe, WebSocketUtils.createHandshake(WebSocketVersion.V13, WS_URI)).isEmpty());
+            assertTrue(receiveAndIntBound(pipe, new DefaultHttpByteBuf(ascii("abc"))).isEmpty());
+            assertTrue(waitUntil(() -> pipe.channelOutbound().size() == 3, 1000L));
+            List<Object> rejected = drainQueue(pipe.channelOutbound());
+            try {
+                assertEquals(400, assertInstanceOf(HttpResponse.class, rejected.get(0)).status().code());
+            } finally {
+                free(rejected);
+            }
+
+            // 单工作线程按提交顺序处理旧拒绝和新接受。
+            assertTrue(receiveAndIntBound(pipe, WebSocketUtils.createHandshake(WebSocketVersion.V13, WS_URI)).isEmpty());
+            assertEquals(2, attempts.size());
+            attempts.get(0).reject();
+            attempts.get(1).accept();
+
+            assertTrue(waitUntil(() -> pipe.channelOutbound().size() >= 3, 1000L));
+            List<Object> response = drainQueue(pipe.channelOutbound());
+            try {
+                assertEquals(3, response.size());
+                assertEquals(101, assertInstanceOf(HttpResponse.class, response.get(0)).status().code());
+                assertTrue(waitUntil(() -> WebSocketUtils.isReady(pipe.channel()), 1000L));
+            } finally {
+                free(response);
+            }
+        }
     }
 
     @Test

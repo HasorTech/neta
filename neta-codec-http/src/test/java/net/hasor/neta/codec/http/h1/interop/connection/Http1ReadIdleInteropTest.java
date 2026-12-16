@@ -103,6 +103,8 @@ public class Http1ReadIdleInteropTest extends AbstractHttpTest {
 
                 assertEquals("200:data", streamed.get(5, TimeUnit.SECONDS));
                 assertEquals(1, endpoint.connections.get(), "a reconnect masked the read failure");
+                // Finish the connection while Jetty can still process TLS close_notify.
+                endpoint.ready.get(5, TimeUnit.SECONDS).close().get(5, TimeUnit.SECONDS);
             } finally {
                 client.stop();
             }
@@ -215,7 +217,7 @@ public class Http1ReadIdleInteropTest extends AbstractHttpTest {
         private final BlockingQueue<FullHttpResponse> responses   = new LinkedBlockingQueue<>();
         private final BlockingQueue<Integer>          fragments   = new LinkedBlockingQueue<>();
         private final AtomicInteger                   connections = new AtomicInteger();
-        private final CompletableFuture<Void>         ready       = new CompletableFuture<>();
+        private final CompletableFuture<SoChannel<?>> ready       = new CompletableFuture<>();
         private final NetManager                      manager;
         private final TcpSoConfig                     config      = TcpProvider.newConfig();
         private final boolean                         server;
@@ -272,14 +274,14 @@ public class Http1ReadIdleInteropTest extends AbstractHttpTest {
                     public void onActive(ProtoContext context) {
                         connections.incrementAndGet();
                         if (tls == null) {
-                            ready.complete(null);
+                            ready.complete(context.getChannel());
                         }
                     }
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
                         if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
-                            ready.complete(null);
+                            ready.complete(context.getChannel());
                         }
                         return true;
                     }

@@ -58,7 +58,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     private static final VarHandle            MASK_INT_BE             = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
     private static final VarHandle            MASK_LONG_BE            = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
     private final        byte[]               maskKeyBuf              = new byte[4];
-    private final        byte[]               headerBuf               = new byte[14]; // 2 base + 8 ext-len + 4 mask-key
+    private final        byte[]               headerBuf               = new byte[10]; // 2 base + 8 ext-len
     private final        byte[]               xorScratch              = new byte[XOR_SCRATCH_SIZE];
     private final        Consumer<HttpObject> inboundBatchSizer       = this::addInboundBatchCapacity;
     private final        WebSocketVersion     defaultVersion;
@@ -70,8 +70,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     private              Rfc6455PayloadState  streamingState;
     private              byte                 inboundMaskRule;
     private              long                 currentStreamId;
-    private              int                  inboundBatchCapacity;
-    private              boolean              inboundBatchValid;
+    private              long                 inboundBatchCapacity;
     private              boolean              streamInputEnded;
 
     /**
@@ -79,52 +78,11 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
      * frame slices.
      */
     private static final class Rfc6455PayloadState {
-        /** Opcode of the original wire frame being streamed. */
-        private final WebSocketOpcode opcode;
-        /** Whether the original wire frame carries FIN. */
-        private final boolean         finalFragment;
-        /** Cached RSV1 bit from the wire frame header. */
-        private final boolean         rsv1;
-        /** Cached RSV2 bit from the wire frame header. */
-        private final boolean         rsv2;
-        /** Cached RSV3 bit from the wire frame header. */
-        private final boolean         rsv3;
-        /** Whether the original frame is masked. */
-        private final boolean         masked;
-        /** First byte of masking key copied from the original header when MASK is present. */
-        private final byte            maskKey0;
-        /** Second byte of masking key copied from the original header when MASK is present. */
-        private final byte            maskKey1;
-        /** Third byte of masking key copied from the original header when MASK is present. */
-        private final byte            maskKey2;
-        /** Fourth byte of masking key copied from the original header when MASK is present. */
-        private final byte            maskKey3;
-        /** Remaining bytes still to be emitted. */
-        private       long            remainingPayloadLength;
-        /** Payload bytes that have already been emitted. */
-        private       long            emittedPayloadLength;
+        private final long payloadLength;
+        private       long emittedPayloadLength;
 
-        private Rfc6455PayloadState(WebSocketOpcode opcode, byte flags, boolean masked, byte[] maskKey, long payloadLength) {
-            this.opcode = opcode;
-            this.finalFragment = (flags & 0x80) != 0;
-            this.rsv1 = (flags & 0x40) != 0;
-            this.rsv2 = (flags & 0x20) != 0;
-            this.rsv3 = (flags & 0x10) != 0;
-            this.masked = masked;
-            this.remainingPayloadLength = payloadLength;
-
-            // The decoder reuses its header scratch space between slices.
-            this.maskKey0 = maskKey[0];
-            this.maskKey1 = maskKey[1];
-            this.maskKey2 = maskKey[2];
-            this.maskKey3 = maskKey[3];
-        }
-
-        private void copyMaskingKeyTo(byte[] target) {
-            target[0] = this.maskKey0;
-            target[1] = this.maskKey1;
-            target[2] = this.maskKey2;
-            target[3] = this.maskKey3;
+        private Rfc6455PayloadState(long payloadLength) {
+            this.payloadLength = payloadLength;
         }
     }
 
@@ -349,36 +307,24 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         }
 
         this.inboundBatchCapacity = 0;
-        this.inboundBatchValid = true;
         src.peekEachMessage(this.inboundBatchSizer);
-        int capacity = this.inboundBatchCapacity;
-        boolean valid = this.inboundBatchValid;
-        this.inboundBatchCapacity = 0;
-        this.inboundBatchValid = false;
-        if (!valid || capacity <= 0) {
+        if (this.inboundBatchCapacity <= 0 || this.inboundBatchCapacity > MAX_CUMULATION_PREALLOC) {
             return null;
         }
 
+        int capacity = (int) this.inboundBatchCapacity;
         return context.byteBufAllocator().buffer(capacity, capacity);
     }
 
     private void addInboundBatchCapacity(HttpObject object) {
-        if (!this.inboundBatchValid || object == null) {
+        if (this.inboundBatchCapacity > MAX_CUMULATION_PREALLOC || object == null) {
             return;
         }
 
         ByteBuf content = rawContent(object);
-        if (content == null) {
-            return;
+        if (content != null) {
+            this.inboundBatchCapacity += content.readableBytes();
         }
-
-        int readable = content.readableBytes();
-        if (readable > MAX_CUMULATION_PREALLOC - this.inboundBatchCapacity) {
-            this.inboundBatchValid = false;
-            return;
-        }
-
-        this.inboundBatchCapacity += readable;
     }
 
     private ByteBuf newBatchPayload(ProtoContext context) {
@@ -557,7 +503,6 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     @Override
     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         this.resetAccumulator();
-        this.streamingState = null;
 
         long channelID = context.getChannel().getChannelId();
         if (context.getConfig().isPrintLog()) {
@@ -575,7 +520,6 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     @Override
     public void onClose(ProtoContext context) {
         this.resetAccumulator();
-        this.streamingState = null;
     }
 
     // =========================================================================
@@ -583,6 +527,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     // =========================================================================
 
     private boolean decodeRfc6455Frame(ProtoContext context, ProtoSndQueue<WebSocketFrame> dst, ByteBuf batchPayload) {
+        // Retain the header and masking key until the last slice. Each emitted frame copies its key.
         if (this.streamingState != null) {
             return emitRfc6455PayloadSlice(context, dst);
         }
@@ -684,7 +629,7 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
         }
 
         if (streamPayload) {
-            this.streamingState = new Rfc6455PayloadState(opcode, byte0, masked, this.maskKeyBuf, payloadLen);
+            this.streamingState = new Rfc6455PayloadState(payloadLen);
             return emitRfc6455PayloadSlice(context, dst);
         }
 
@@ -767,32 +712,26 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
     }
 
     private boolean emitRfc6455PayloadSlice(ProtoContext context, ProtoSndQueue<WebSocketFrame> dst) {
-        if (this.streamingState == null) {
-            return false;
-        }
-        if (this.streamingState.remainingPayloadLength <= 0L) {
-            this.streamingState = null;
-            return false;
-        }
-        if (this.accumulator.readableBytes() <= 0) {
+        int readable = this.accumulator.readableBytes();
+        if (readable <= 0) {
             return false;
         }
 
-        int chunkLength = (int) Math.min(this.accumulator.readableBytes(), Math.min(this.maxPayloadChunkLength, this.streamingState.remainingPayloadLength));
+        Rfc6455PayloadState state = this.streamingState;
+        long remainingPayload = state.payloadLength - state.emittedPayloadLength;
+        int chunkLength = (int) Math.min(remainingPayload, Math.min(this.maxPayloadChunkLength, readable));
+        boolean masked = (this.headerBuf[1] & 0x80) != 0;
         ByteBuf contentBuf;
-        if (chunkLength == 0) {
-            contentBuf = ByteBuf.EMPTY;
-        } else if (this.streamingState.masked) {
+        if (masked) {
             contentBuf = context.byteBufAllocator().buffer(chunkLength, chunkLength);
 
-            this.streamingState.copyMaskingKeyTo(this.maskKeyBuf);
             int remaining = chunkLength;
             int emittedOffset = 0;
 
             while (remaining > 0) {
                 int chunk = Math.min(remaining, XOR_SCRATCH_SIZE);
                 this.accumulator.readBytes(this.xorScratch, 0, chunk);
-                long payloadOffset = this.streamingState.emittedPayloadLength + emittedOffset;
+                long payloadOffset = state.emittedPayloadLength + emittedOffset;
                 unmaskPayload(this.xorScratch, chunk, this.maskKeyBuf, (int) payloadOffset);
                 contentBuf.writeBytes(this.xorScratch, 0, chunk);
                 emittedOffset += chunk;
@@ -805,22 +744,20 @@ public class WebSocketFrameDecoder implements ProtoHandler<HttpObject, WebSocket
             contentBuf.markWriter();
         }
 
-        boolean firstSlice = this.streamingState.emittedPayloadLength == 0L;
-        boolean lastSlice = this.streamingState.remainingPayloadLength == chunkLength;
-        WebSocketOpcode emittedOpcode = firstSlice ? this.streamingState.opcode : WebSocketOpcode.CONTINUATION;
-        boolean finalFragment = lastSlice && this.streamingState.finalFragment;
-        byte[] maskKey = null;
-        if (this.streamingState.masked) {
-
-            this.streamingState.copyMaskingKeyTo(this.maskKeyBuf);
-            maskKey = this.maskKeyBuf;
-        }
-        WebSocketFrame frame = WebSocketFrame.create(emittedOpcode, finalFragment, firstSlice && this.streamingState.rsv1, firstSlice && this.streamingState.rsv2, firstSlice && this.streamingState.rsv3, this.streamingState.masked, maskKey, contentBuf, chunkLength);
+        byte flags = this.headerBuf[0];
+        boolean firstSlice = state.emittedPayloadLength == 0;
+        boolean lastSlice = remainingPayload == chunkLength;
+        WebSocketOpcode opcode = firstSlice ? WebSocketOpcode.of(flags & 0x0F) : WebSocketOpcode.CONTINUATION;
+        boolean fin = lastSlice && (flags & 0x80) != 0;
+        boolean rsv1 = firstSlice && (flags & 0x40) != 0;
+        boolean rsv2 = firstSlice && (flags & 0x20) != 0;
+        boolean rsv3 = firstSlice && (flags & 0x10) != 0;
+        WebSocketFrame frame = WebSocketFrame.create(opcode, fin, rsv1, rsv2, rsv3, masked, //
+                masked ? this.maskKeyBuf : null, contentBuf, chunkLength);
         frame.streamId(this.currentStreamId);
 
-        this.streamingState.emittedPayloadLength += chunkLength;
-        this.streamingState.remainingPayloadLength -= chunkLength;
-        if (this.streamingState.remainingPayloadLength == 0L) {
+        state.emittedPayloadLength += chunkLength;
+        if (lastSlice) {
             this.streamingState = null;
         }
 

@@ -15,6 +15,12 @@ import net.hasor.neta.codec.http.headers.HttpContentRange;
 
 /** Per-stream encoder cursor; queued objects still consume their source queue's capacity. */
 final class Http2OutboundStream {
+    private enum HeadersPhase {
+        AWAITING,
+        INFORMATIONAL,
+        FINAL
+    }
+
     final Http2Stream stream;
     ProtoRcvQueueView<HttpObject> input;
     final String queueKey;
@@ -26,26 +32,22 @@ final class Http2OutboundStream {
     boolean            pathSensitive;
     boolean            schemeSensitive;
     boolean            statusSensitive;
-    boolean            requestPending;
     boolean            http1Message;
-    boolean            responsePending;
     boolean            trailersSent;
     DefaultHttpHeaders pendingHeaders;
     Set<String>        connectionFields = Set.of();
-    private boolean finalHeadersSent;
-    boolean informational;
+    private HeadersPhase headersPhase = HeadersPhase.AWAITING;
     boolean tunnel;
     boolean handshakePending;
-    boolean bodyForbidden;
+    private boolean bodyForbidden;
     private boolean trailersForbidden;
     private boolean traceRequest;
-    private boolean optionsRequest;
-    private boolean validContentType;
+    private boolean optionsWithoutContentType;
     private long    singletonFields;
     private boolean contentValidated;
-    boolean expectContinue;
-    private long contentLength = -1;
-    private long sentContentLength;
+    private boolean expectContinue;
+    private long    contentLength = -1;
+    private long    sentContentLength;
     boolean canceled;
     int     phase;
     private int bodyOffset;
@@ -57,14 +59,24 @@ final class Http2OutboundStream {
     }
 
     boolean hasStartLine() {
-        return this.requestPending || this.responsePending;
+        return this.method != null || this.statusCode != null;
+    }
+
+    boolean isInformational() {
+        return this.headersPhase == HeadersPhase.INFORMATIONAL;
+    }
+
+    void finishInformational() {
+        if (this.isInformational()) {
+            this.headersPhase = HeadersPhase.AWAITING;
+        }
     }
 
     void requireStart() {
-        if (this.hasStartLine() || this.finalHeadersSent || !this.stream.canSendData()) {
+        if (this.hasStartLine() || this.headersPhase == HeadersPhase.FINAL || !this.stream.canSendData()) {
             throw error("unexpected request/response start-line");
         }
-        this.informational = false;
+        this.finishInformational();
     }
 
     void stageRequest(HttpRequest request) {
@@ -75,7 +87,6 @@ final class Http2OutboundStream {
         this.methodSensitive = request.isMethodSensitive();
         this.pathSensitive = request.isUriSensitive();
         this.schemeSensitive = request.isSchemeSensitive();
-        this.requestPending = true;
         this.trailersSent = false;
     }
 
@@ -83,7 +94,6 @@ final class Http2OutboundStream {
         this.statusCode = response.status().codeAsString();
         this.statusSensitive = response.isStatusSensitive();
         this.http1Message = response.protocolVersion().majorVersion() == 1;
-        this.responsePending = true;
         this.trailersSent = false;
     }
 
@@ -104,9 +114,9 @@ final class Http2OutboundStream {
             throw error("invalid outgoing status");
         }
 
-        this.informational = fields.status > 0 && fields.status < 200;
+        boolean informational = fields.status > 0 && fields.status < 200;
         this.tunnel = StringUtils.equals("CONNECT", fields.method) || (this.stream.isRequestMethod(HttpMethod.CONNECT) && fields.status >= 200 && fields.status < 300);
-        this.trailersForbidden = this.informational || fields.status == 204 || fields.status == 304;
+        this.trailersForbidden = informational || fields.status == 204 || fields.status == 304;
         boolean statusForbidsBody = this.trailersForbidden || fields.status == 205;
         boolean headResponse = !this.tunnel && !statusForbidsBody && fields.status > 0 && this.stream.isRequestMethod(HttpMethod.HEAD);
         this.bodyForbidden = !this.tunnel && (statusForbidsBody || headResponse);
@@ -114,8 +124,6 @@ final class Http2OutboundStream {
         this.sentContentLength = 0;
         this.expectContinue = fields.expectContinue;
         this.traceRequest = StringUtils.equals("TRACE", fields.method);
-        this.optionsRequest = StringUtils.equals("OPTIONS", fields.method);
-        this.validContentType = false;
         if (this.traceRequest && this.contentLength > 0) {
             throw error("TRACE requests must not contain content");
         }
@@ -123,7 +131,7 @@ final class Http2OutboundStream {
             throw error("100-continue requires request content");
         }
         boolean connectResponse = this.tunnel && fields.status > 0;
-        boolean contentLengthForbidden = this.informational || fields.status == 204 || connectResponse;
+        boolean contentLengthForbidden = informational || fields.status == 204 || connectResponse;
         if (this.contentLength >= 0 && contentLengthForbidden) {
             throw error("Content-Length is prohibited for this response");
         }
@@ -139,11 +147,13 @@ final class Http2OutboundStream {
             }
         }
         this.checkFields(headers, false);
+        this.optionsWithoutContentType = StringUtils.equals("OPTIONS", fields.method) && !HttpHeaderUtils.validOptionsContentType(headers.getString(HttpHeaderNames.CONTENT_TYPE));
+        this.checkOptionsContent(this.contentLength);
 
         if (fields.method != null) {
             this.stream.recordRequestMethod(fields.method);
         }
-        this.finalHeadersSent = !this.informational;
+        this.headersPhase = informational ? HeadersPhase.INFORMATIONAL : HeadersPhase.FINAL;
         if (this.tunnel && fields.status >= 200 && fields.status < 300) {
             this.stream.establishTunnel();
         }
@@ -173,7 +183,7 @@ final class Http2OutboundStream {
         if (this.traceRequest && length != 0) {
             throw error("TRACE requests must not contain content");
         }
-        boolean missingResponseHeaders = (!this.finalHeadersSent && !this.informational);
+        boolean missingResponseHeaders = this.headersPhase == HeadersPhase.AWAITING;
         if (missingResponseHeaders || (this.bodyForbidden && length != 0) || length > Long.MAX_VALUE - this.sentContentLength) {
             throw error("unexpected message content");
         }
@@ -190,7 +200,7 @@ final class Http2OutboundStream {
     }
 
     void requireTrailers(int remaining) {
-        boolean trailersDisallowed = !this.finalHeadersSent || this.trailersForbidden || this.tunnel;
+        boolean trailersDisallowed = this.headersPhase != HeadersPhase.FINAL || this.trailersForbidden || this.tunnel;
         if (trailersDisallowed || !this.stream.canSendData() || this.trailersSent) {
             throw this.error("unexpected trailers");
         }
@@ -236,10 +246,6 @@ final class Http2OutboundStream {
         } catch (HttpProtocolStateException failure) {
             throw error(failure.getMessage());
         }
-        if (!trailers && this.optionsRequest) {
-            this.validContentType = HttpHeaderUtils.validOptionsContentType(fields.getString(HttpHeaderNames.CONTENT_TYPE));
-            this.checkOptionsContent(this.contentLength);
-        }
         if (this.traceRequest) {
             fields.forEachHeader((name, value, sensitive) -> {
                 if (sensitive || StringUtils.equals(name, HttpHeaderNames.AUTHORIZATION) || StringUtils.equals(name, HttpHeaderNames.PROXY_AUTHORIZATION) || StringUtils.equals(name, HttpHeaderNames.COOKIE)) {
@@ -250,7 +256,7 @@ final class Http2OutboundStream {
     }
 
     private void checkOptionsContent(long length) {
-        if (this.optionsRequest && length > 0 && !this.validContentType) {
+        if (this.optionsWithoutContentType && length > 0) {
             throw error("OPTIONS content requires a valid Content-Type");
         }
     }
@@ -260,9 +266,7 @@ final class Http2OutboundStream {
     }
 
     void clearStartLine() {
-        this.requestPending = false;
         this.http1Message = false;
-        this.responsePending = false;
         this.method = null;
         this.path = null;
         this.scheme = null;

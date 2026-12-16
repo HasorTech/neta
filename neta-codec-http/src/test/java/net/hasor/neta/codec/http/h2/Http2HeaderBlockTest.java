@@ -186,7 +186,7 @@ public class Http2HeaderBlockTest extends AbstractHttp2Test {
     public void receiveFailureImmediatelyReleasesOpenHeaderBlock() {
         Http2DecoderContent state = new Http2DecoderContent(true, Http2Settings.defaultLocalSettings(true));
         ByteBuf pending = ByteBuf.wrap(new byte[] { 1, 2 });
-        state.openHeaderBlockOn(1, Http2FrameType.HEADERS, -1, pending, false, -1);
+        state.openHeaderBlockOn(1, -1, pending, false, -1);
         try {
             state.failReceiving();
             assertFalse(state.hasOpenHeaderBlock());

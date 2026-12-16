@@ -118,7 +118,7 @@ public class WebSocketExtensionOrderInteropTest {
             OrderedTestExtension a = new OrderedTestExtension('A');
             OrderedTestExtension b = new OrderedTestExtension('B');
             String order = this.reversed ? b.extensionName() + ", " + a.extensionName() : a.extensionName() + ", " + b.extensionName();
-            WebSocketSettings settings = WebSocketSettings.of(net.hasor.neta.codec.http.websocket.WebSocketVersion.V13).extensionSupport(a).extensionSupport(b).handshakeAuthorizer((request, callback) -> {
+            WebSocketSettings settings = WebSocketSettings.of(net.hasor.neta.codec.http.websocket.WebSocketVersion.V13).extensionSupport(a).extensionSupport(b).handshakeAuthorizer((scope, request, callback) -> {
                 DefaultHttpHeaders headers = new DefaultHttpHeaders();
                 headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS, order);
                 callback.accept(headers);

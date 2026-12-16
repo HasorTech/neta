@@ -6,6 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.h2;
+import java.util.Base64;
+import net.hasor.neta.channel.ProtoConfig;
+
 /**
  * HTTP/2 SETTINGS parameters and local connection receive-credit policy.
  * SETTINGS parameters follow RFC 9113 Section 6.5.2; local connection credit is
@@ -18,28 +21,31 @@ package net.hasor.neta.codec.http.h2;
  */
 public class Http2Settings {
     /** SETTINGS_HEADER_TABLE_SIZE (0x01), the HPACK header table size, defaulting to 4096. */
-    public static final int     SETTINGS_HEADER_TABLE_SIZE       = 0x01;
+    public static final int         SETTINGS_HEADER_TABLE_SIZE       = 0x01;
     /** SETTINGS_ENABLE_PUSH (0x02), the server push switch, defaulting to 1 (enabled). */
-    public static final int     SETTINGS_ENABLE_PUSH             = 0x02;
+    public static final int         SETTINGS_ENABLE_PUSH             = 0x02;
     /** SETTINGS_MAX_CONCURRENT_STREAMS (0x03), the maximum concurrent stream count, unlimited by default. */
-    public static final int     SETTINGS_MAX_CONCURRENT_STREAMS  = 0x03;
+    public static final int         SETTINGS_MAX_CONCURRENT_STREAMS  = 0x03;
     /** SETTINGS_INITIAL_WINDOW_SIZE (0x04), the initial flow-control window size, defaulting to 65535. */
-    public static final int     SETTINGS_INITIAL_WINDOW_SIZE     = 0x04;
+    public static final int         SETTINGS_INITIAL_WINDOW_SIZE     = 0x04;
     /** SETTINGS_MAX_FRAME_SIZE (0x05), the maximum frame payload size, defaulting to 16384. */
-    public static final int     SETTINGS_MAX_FRAME_SIZE          = 0x05;
+    public static final int         SETTINGS_MAX_FRAME_SIZE          = 0x05;
     /** SETTINGS_MAX_HEADER_LIST_SIZE (0x06), the maximum header list size, unlimited by default. */
-    public static final int     SETTINGS_MAX_HEADER_LIST_SIZE    = 0x06;
+    public static final int         SETTINGS_MAX_HEADER_LIST_SIZE    = 0x06;
     /** SETTINGS_ENABLE_CONNECT_PROTOCOL (0x08), the RFC 8441 extended CONNECT capability flag, disabled by default. */
-    public static final int     SETTINGS_ENABLE_CONNECT_PROTOCOL = 0x08;
+    public static final int         SETTINGS_ENABLE_CONNECT_PROTOCOL = 0x08;
     /** Default values defined by RFC 9113. */
-    private             long    headerTableSize                  = 4096;
-    private             boolean enablePush                       = true;
-    private             long    maxConcurrentStreams             = Long.MAX_VALUE;
-    private             int     initialWindowSize                = 65535;
-    private             int     connectionWindowSize             = 65535;
-    private             int     maxFrameSize                     = 16384;
-    private             long    maxHeaderListSize                = Long.MAX_VALUE;
-    private             boolean enableConnectProtocol;
+    private             long        headerTableSize                  = 4096;
+    private             boolean     enablePush                       = true;
+    private             long        maxConcurrentStreams             = Long.MAX_VALUE;
+    private             int         initialWindowSize                = 65535;
+    private             int         connectionWindowSize             = 65535;
+    private             int         maxFrameSize                     = 16384;
+    private             long        maxHeaderListSize                = Long.MAX_VALUE;
+    private             boolean     enableConnectProtocol;
+    // Local codec options, never sent in SETTINGS.
+    private             boolean     ignoreResponseTe;
+    private             ProtoConfig streamQueues                     = ProtoConfig.DEFAULT;
 
     public Http2Settings() {
     }
@@ -53,6 +59,8 @@ public class Http2Settings {
         this.enablePush = other.enablePush;
         this.maxConcurrentStreams = other.maxConcurrentStreams;
         this.initialWindowSize = other.initialWindowSize;
+        this.ignoreResponseTe = other.ignoreResponseTe;
+        this.streamQueues = other.streamQueues;
         this.connectionWindowSize = other.connectionWindowSize;
         this.maxFrameSize = other.maxFrameSize;
         this.maxHeaderListSize = other.maxHeaderListSize;
@@ -323,8 +331,33 @@ public class Http2Settings {
         }
     }
 
+    /** HTTP2-Settings uses the same payload as the connection preface. */
+    public String toUpgradeHeader() {
+        byte[] payload = Http2ObjectEncoder.localSettingsFrame(this).payload();
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(payload);
+    }
+
     @Override
     public String toString() {
         return "Http2Settings{" + "headerTableSize=" + headerTableSize + ", enablePush=" + enablePush + ", maxConcurrentStreams=" + maxConcurrentStreams + ", initialWindowSize=" + initialWindowSize + ", connectionWindowSize=" + this.connectionWindowSize() + ", maxFrameSize=" + maxFrameSize + ", maxHeaderListSize=" + maxHeaderListSize + ", enableConnectProtocol=" + enableConnectProtocol + '}';
+    }
+
+    public boolean ignoreResponseTe() {
+        return this.ignoreResponseTe;
+    }
+
+    /** Discard only te: trailers in initial client response headers. */
+    public Http2Settings ignoreResponseTe(boolean value) {
+        this.ignoreResponseTe = value;
+        return this;
+    }
+
+    public ProtoConfig streamQueues() {
+        return this.streamQueues;
+    }
+
+    public Http2Settings streamQueues(ProtoConfig value) {
+        this.streamQueues = java.util.Objects.requireNonNull(value);
+        return this;
     }
 }

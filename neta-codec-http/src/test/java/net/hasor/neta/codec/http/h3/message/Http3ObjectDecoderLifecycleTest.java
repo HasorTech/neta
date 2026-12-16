@@ -79,6 +79,27 @@ public class Http3ObjectDecoderLifecycleTest extends Http3CodecTestSupport {
     }
 
     @Test
+    void localInputCloseEndsAnIncompleteRequestOnce() throws Exception {
+        Http3Loopback.Stream stream = this.loop().request();
+        DefaultHttpRequest start = new DefaultHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.POST, "/stopped");
+        start.scheme("https");
+        assertTrue(stream.send(start, new DefaultLastHttpHeaders()));
+        stream.takeRemote().forEach(HttpObject::release);
+
+        stream.remote.closeInput(true);
+        stream.remote.process();
+
+        List<HttpObject> decoded = stream.takeRemote();
+        try {
+            assertEquals(1, decoded.size());
+            LastHttpContent last = assertInstanceOf(LastHttpContent.class, decoded.get(0));
+            assertTrue(last.isBad());
+        } finally {
+            decoded.forEach(HttpObject::release);
+        }
+    }
+
+    @Test
     public void testTrailersArriveAsTheirOwnObject() throws Exception {
         Http3Loopback loop = this.loop();
         Http3Loopback.Stream stream = loop.request();

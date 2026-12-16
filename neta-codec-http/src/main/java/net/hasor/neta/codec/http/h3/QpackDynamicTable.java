@@ -31,7 +31,6 @@ public final class QpackDynamicTable {
     private       int                capacity;  // 当前容量
     private final int                maxCapacity;
     private       long               insertCount;
-    private       long               droppedCount;
 
     /**
      * 创建一个新的 QPACK 动态表。
@@ -83,7 +82,7 @@ public final class QpackDynamicTable {
      * 返回历史累计驱逐条目数，绝对索引小于该值的条目已不可用。
      */
     public long droppedCount() {
-        return this.droppedCount;
+        return this.insertCount - this.count;
     }
 
     /**
@@ -110,7 +109,7 @@ public final class QpackDynamicTable {
      * @return 字段行；条目尚未插入或已被驱逐时返回 {@code null}
      */
     public QpackHeaderField get(long absoluteIndex) {
-        long relative = absoluteIndex - this.droppedCount;
+        long relative = absoluteIndex - this.droppedCount();
         if (relative < 0 || relative >= this.count) {
             return null;
         }
@@ -187,7 +186,6 @@ public final class QpackDynamicTable {
         this.head = (this.head + 1) % this.entries.length;
         this.count--;
         this.size -= evicted.size();
-        this.droppedCount++;
         return evicted;
     }
 
@@ -198,7 +196,6 @@ public final class QpackDynamicTable {
         this.count = 0;
         this.size = 0;
         this.insertCount = 0;
-        this.droppedCount = 0;
     }
 
     private void grow() {

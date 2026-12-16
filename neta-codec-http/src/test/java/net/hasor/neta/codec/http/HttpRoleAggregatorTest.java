@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import net.hasor.cobble.ref.Tuple;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -14,6 +15,40 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class HttpRoleAggregatorTest extends AbstractHttpTest {
+    @Test
+    public void fragmentedBodyAtLimitCountsOnlyReadableBytesAndTransfersOwnership() throws Throwable {
+        autoCloseNeta(neta -> {
+            VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
+                ctx.addLast("server-agg", new HttpServerDuplexAggregator(5));
+            }, VrtSoConfig.asServer());
+            try {
+                // 首片跳过前缀，后两片恰好填满聚合上限。
+                ByteBuf first = ascii("xAB");
+                first.skipReadableBytes(1);
+                ByteBuf middle = ascii("CD");
+                ByteBuf last = ascii("E");
+                List<HttpObject> messages = receiveAndIntBound(pipe, //
+                        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/parts"), //
+                        new DefaultLastHttpHeaders(), new DefaultHttpContent(first), //
+                        new DefaultHttpContent(middle), new DefaultLastHttpContent(last));
+                try {
+                    assertEquals(1, messages.size());
+                    FullHttpRequest request = assertInstanceOf(FullHttpRequest.class, messages.get(0));
+                    assertEquals("5", request.getString(HttpHeaderNames.CONTENT_LENGTH));
+                    assertEquals("ABCDE", request.content().getString(0, 5, StandardCharsets.US_ASCII));
+                } finally {
+                    free(messages);
+                }
+
+                assertEquals(0, first.refCnt());
+                assertEquals(0, middle.refCnt());
+                assertEquals(0, last.refCnt());
+            } finally {
+                pipe.channel().closeNow();
+            }
+        });
+    }
+
     @Test
     public void testServerDuplexeAggregatorAggregatesInboundRequests() throws Throwable {
         autoCloseNeta(neta -> {

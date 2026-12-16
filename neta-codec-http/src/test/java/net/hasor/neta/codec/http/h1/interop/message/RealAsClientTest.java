@@ -68,14 +68,14 @@ public class RealAsClientTest extends AbstractHttpTest {
     @Test
     public void testNetaClientReceivesBasicResponseFromRawHttpServer() throws Exception {
         // server
-        int port = findFreePort();
-        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(port, request -> {
+        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(0, request -> {
             assertEquals("GET", request.method);
             assertEquals("/hello", request.path);
             return new RawHttpResponse(200, "OK", "text/plain", "hello-jdk");
         });
         // client
         NetManager neta = new NetManager();
+        int port = server.getLocalPort();
         NetaClientHarness client = netaClient(neta, port);
 
         try {
@@ -96,8 +96,7 @@ public class RealAsClientTest extends AbstractHttpTest {
     @Test
     public void testNetaClientPostsFormToRawHttpServer() throws Exception {
         // server
-        int port = findFreePort();
-        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(port, request -> {
+        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(0, request -> {
             assertEquals("POST", request.method);
             assertEquals("/form", request.path);
             assertEquals(HttpHeaderValues.APPLICATION_X_WWW_FORM_URLENCODED, request.contentType);
@@ -105,6 +104,7 @@ public class RealAsClientTest extends AbstractHttpTest {
         });
         // client
         NetManager neta = new NetManager();
+        int port = server.getLocalPort();
         NetaClientHarness client = netaClient(neta, port);
 
         try {
@@ -128,8 +128,7 @@ public class RealAsClientTest extends AbstractHttpTest {
     @Test
     public void testNetaClientUploadsMultipartToRawHttpServer() throws Exception {
         // server
-        int port = findFreePort();
-        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(port, request -> {
+        SimpleHttpPeerServer server = SimpleHttpPeerServer.start(0, request -> {
             assertEquals("POST", request.method);
             assertEquals("/upload", request.path);
             boolean multipart = request.contentType != null && request.contentType.startsWith(HttpHeaderValues.MULTIPART_FORM_DATA);
@@ -139,6 +138,7 @@ public class RealAsClientTest extends AbstractHttpTest {
         });
         // client
         NetManager neta = new NetManager();
+        int port = server.getLocalPort();
         NetaClientHarness client = netaClient(neta, port);
 
         try {

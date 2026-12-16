@@ -1,0 +1,430 @@
+/*
+ * Copyright 2008-2009 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * See the LICENSE.txt file for the full license.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+package net.hasor.neta.codec.http;
+import java.util.Objects;
+import java.util.function.Consumer;
+import net.hasor.cobble.StringUtils;
+import net.hasor.cobble.concurrent.future.BasicFuture;
+import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
+import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.codec.http.h2.*;
+import net.hasor.neta.codec.http.routing.*;
+import net.hasor.neta.codec.http.websocket.*;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
+import static net.hasor.neta.codec.http.routing.HttpRouteKey.*;
+
+/**
+ * Assembles HTTP/1.1 connections and HTTP/2 stream pipelines. The application
+ * receives HTTP objects or, after a successful handshake, WebSocket frames or messages. Install TLS before this initializer.
+ * A built initializer can be reused across connections.
+ */
+public final class HttpBoot {
+    private HttpBoot() {
+    }
+
+    public static HttpServerBuilder server() {
+        return new HttpServerBuilder();
+    }
+
+    public static HttpClientBuilder client() {
+        return new HttpClientBuilder();
+    }
+
+    /** For custom HTTP/2 frame and object pipelines that need the standard stream lifecycle. */
+    public static ProtoInitializer http2Streams(ProtoInitializer application) {
+        return http2Streams(ProtoConfig.DEFAULT, application);
+    }
+
+    private static ProtoInitializer http2Streams(ProtoConfig queues, ProtoInitializer application) {
+        Objects.requireNonNull(application);
+        return ProtoHelper.standard(queues).nextPartition("h2-stream", new Http2ObjectPartitionSelector(), p -> {
+            var policy = new Http2ObjectPartitionPolicy();
+            var lifecycle = p.control();
+            p.policy(policy).byDefault(root -> {
+                root.addLast("h2-control-lifecycle", queues, new Http2ObjectStreamManager(lifecycle, policy));
+            }).byInitializer(application);
+        }).build();
+    }
+
+    /** For h2c send the upgrade request first. HTTP/2 waits for peer SETTINGS. */
+    public static Future<HttpVersion> whenProtocolReady(NetChannel channel) {
+        Ready ready = channel.findProtoContext(Ready.class);
+        if (ready == null) {
+            return Futures.buildFailed(new IllegalStateException("No HttpBoot client on this connection"));
+        }
+        // A caller timing out or cancelling must not cancel connection negotiation.
+        BasicFuture<HttpVersion> waiter = new BasicFuture<>();
+        ready.onCompleted(f -> waiter.completed(f.getResult())).onFailed(f -> waiter.failed(f.getCause()));
+        return waiter;
+    }
+
+    private static final class Ready extends BasicFuture<HttpVersion> {
+    }
+
+    public static final class HttpClientBuilder extends Builder<HttpClientBuilder> {
+        private HttpClientBuilder() {
+            super(false);
+        }
+    }
+
+    public static final class HttpServerBuilder extends Builder<HttpServerBuilder> {
+        private HttpServerBuilder() {
+            super(true);
+        }
+    }
+
+    public abstract static class Builder<T extends Builder<T>> {
+        private final boolean           server;
+        private       boolean           h1;
+        private       boolean           h2;
+        private       Http1Settings     http1;
+        private       Http2Settings     http2;
+        private       WebSocketSettings ws;
+        private       ProtoInitializer  http;
+        private       ProtoInitializer  socket;
+        private       ProtoConfig       queues = ProtoConfig.DEFAULT;
+
+        private Builder(boolean server) {
+            this.server = server;
+        }
+
+        @SuppressWarnings("unchecked")
+        private T self() {
+            return (T) this;
+        }
+
+        public T http1() {
+            this.h1 = true;
+            return self();
+        }
+
+        public T http1(Http1Settings settings) {
+            if (this.http1 != null) {
+                throw new IllegalArgumentException("Duplicate http1 settings");
+            }
+            this.http1 = Objects.requireNonNull(settings);
+            return http1();
+        }
+
+        public T http1(Consumer<Http1Settings> configure) {
+            Http1Settings settings = new Http1Settings();
+            configure.accept(settings);
+            return http1(settings);
+        }
+
+        public T http2() {
+            this.h2 = true;
+            return self();
+        }
+
+        public T http2(Http2Settings settings) {
+            if (this.http2 != null) {
+                throw new IllegalArgumentException("Duplicate http2 settings");
+            }
+            this.http2 = Objects.requireNonNull(settings);
+            return http2();
+        }
+
+        public T http2(Consumer<Http2Settings> configure) {
+            Http2Settings settings = Http2Settings.defaultLocalSettings(this.server);
+            configure.accept(settings);
+            return http2(settings);
+        }
+
+        public T webSocket() {
+            if (this.ws == null) {
+                this.ws = WebSocketSettings.of(WebSocketVersion.V13);
+            }
+            return self();
+        }
+
+        public T webSocket(WebSocketSettings settings) {
+            if (this.ws != null) {
+                throw new IllegalArgumentException("Duplicate webSocket settings");
+            }
+            this.ws = Objects.requireNonNull(settings);
+            return webSocket();
+        }
+
+        public T webSocket(Consumer<WebSocketSettings> configure) {
+            WebSocketSettings settings = WebSocketSettings.of(WebSocketVersion.V13);
+            configure.accept(settings);
+            return webSocket(settings);
+        }
+
+        /** Bound the connection-level queues independently of each stream. */
+        public T queues(ProtoConfig config) {
+            this.queues = Objects.requireNonNull(config);
+            return self();
+        }
+
+        /** Configure the HTTP/1 connection or each HTTP/2 stream. */
+        public T onHttp(ProtoInitializer application) {
+            if (this.http != null) {
+                throw new IllegalArgumentException("Duplicate http application");
+            }
+
+            this.http = Objects.requireNonNull(application);
+            return self();
+        }
+
+        /** Receive frames by default, or messages when WebSocketSettings.messageMode is enabled. */
+        public T onWebSocket(ProtoInitializer application) {
+            if (this.socket != null) {
+                throw new IllegalArgumentException("Duplicate WebSocket application");
+            }
+            this.socket = Objects.requireNonNull(application);
+            return self();
+        }
+
+        public ProtoInitializer build() {
+            if (this.http == null && this.socket == null) {
+                throw new IllegalStateException("Expected http or webSocket application");
+            }
+            if (!this.server && this.http == null && this.http1 != null && this.http1.h2c()) {
+                throw new IllegalStateException("h2c requires an HTTP upgrade request");
+            }
+            if (this.ws != null && this.socket == null) {
+                throw new IllegalStateException("WebSocket requires onWebSocket");
+            }
+            return new Pipeline(this);
+        }
+    }
+
+    private static final class Pipeline implements ProtoInitializer {
+        private final boolean           server;
+        private final boolean           h1;
+        private final boolean           h2;
+        private final Http1Settings     http1Settings;
+        private final Http2Settings     http2Settings;
+        private final ProtoConfig       queues;
+        private final ProtoInitializer  http;
+        private final ProtoInitializer  socket;
+        private final WebSocketSettings ws;
+
+        private Pipeline(Builder<?> builder) {
+            this.server = builder.server;
+            this.queues = builder.queues;
+            this.http = builder.http;
+            this.socket = builder.socket;
+            this.http1Settings = builder.http1 == null ? new Http1Settings() : new Http1Settings(builder.http1);
+            this.h1 = builder.h1 || !builder.h2;
+            this.h2 = builder.h2 || this.http1Settings.h2c();
+            this.http2Settings = builder.http2 == null ? Http2Settings.defaultLocalSettings(this.server) : new Http2Settings(builder.http2);
+            this.ws = builder.ws == null ? WebSocketSettings.of(WebSocketVersion.V13) : new WebSocketSettings(builder.ws);
+            if (this.ws.autoHandshakeConfig() != null || !this.server && this.ws.hasHandshakeAuthorizer()) {
+                throw new IllegalArgumentException("Client handshakes must be sent explicitly and authorized by the server");
+            }
+            if (this.server && this.h2 && this.socket != null && !this.http2Settings.enableConnectProtocol()) {
+                throw new IllegalArgumentException("HTTP/2 WebSocket requires extended CONNECT");
+            }
+        }
+
+        @Override
+        public void config(ProtoBuildContext ctx) {
+            if (!this.server) {
+                Ready ready = new Ready();
+                ctx.rootContext(Ready.class, ready);
+                ctx.getChannel().onClose(channel -> {
+                    if (!ready.isDone()) {
+                        ready.failed(new HttpProtocolStateException("Connection closed before HTTP was ready"));
+                    }
+                });
+            }
+
+            if (!this.server && this.http1Settings.h2c()) {
+                clientUpgrade(ctx);
+            } else if (this.h1 && this.h2) {
+                protocols(ctx);
+            } else if (this.h2) {
+                http2(ctx, null);
+            } else {
+                http1(ctx, null);
+            }
+        }
+
+        private void protocols(ProtoBuildContext ctx) {
+            ctx.addLastDecoder("http-probe", this.queues, new HttpRouteDecoder(this.http1Settings.maxInitialLineLength(), this.http1Settings.maxHeaderSize()) {
+                @Override
+                public void onInit(String name, int size, ProtoContext context) {
+                    boolean tls = context.context(SslContext.class) != null;
+                    if (tls && http1Settings.h2c()) {
+                        throw new IllegalStateException("h2c requires cleartext");
+                    }
+                    if (tls) {
+                        skipProbe();
+                    } else if (!server) {
+                        throw new IllegalStateException("Select a single cleartext client protocol");
+                    }
+                }
+            });
+
+            var probe = new HttpAggregatorRoute();
+            var alpn = new Http2OverTlsRoute();
+            var routes = ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsStatic((context, input, output) -> {
+                if (context.context(SslContext.class) != null) {
+                    return alpn.route(context, input, output);
+                }
+
+                String key = probe.route(context, input, output);
+                return !this.http1Settings.h2c() && StringUtils.equals(BRANCH_H2C, key) ? BRANCH_H1 : key;
+            });
+
+            var control = routes.control();
+            routes.branchByInitializer(BRANCH_H1, b -> http1(b, control));
+            routes.branchByInitializer(BRANCH_H2, b -> http2(b, control));
+            if (this.http1Settings.h2c()) {
+                // The upgrade branch hands stream 1 to H2 without waiting for the next socket read.
+                routes.branchByInitializer(BRANCH_H2C, b -> {
+                    b.addLast("http-codec", this.queues, new HttpServerDuplex(this.http1Settings.maxInitialLineLength(), this.http1Settings.maxHeaderSize(), this.http1Settings.maxChunkSize()));
+                    b.addLast("h2c-upgrade", this.queues, new H2CUpgradeServerDuplex(control, this.http1Settings.h2cMaxContentLength(), this::admit, this.http2Settings));
+                });
+            }
+            ctx.addLast("protocol-detect", this.queues, routes.build());
+        }
+
+        private HttpStatus admit(ProtoContext context, HttpRequest request, HttpHeaders headers) {
+            HttpStatus expected = HttpHeaderUtils.evaluateRequestExpectation(headers);
+            if (this.http1Settings.h2cUpgradePolicy() == null || expected != null && expected.code() != 100) {
+                return expected;
+            }
+
+            HttpStatus result = this.http1Settings.h2cUpgradePolicy().check(context, request, headers);
+            return result == null ? expected : result;
+        }
+
+        private void http1(ProtoBuildContext ctx, ProtoRoutingControl control) {
+            if (this.server) {
+                ctx.addLast("http-codec", this.queues, new HttpServerDuplex(this.http1Settings.maxInitialLineLength(), this.http1Settings.maxHeaderSize(), this.http1Settings.maxChunkSize()));
+                if (this.http1Settings.h2c()) {
+                    ctx.addLast("h2c-upgrade", this.queues, new H2CUpgradeServerDuplex(control, this.http1Settings.h2cMaxContentLength(), this::admit, this.http2Settings));
+                }
+            } else {
+                ctx.addLast("http-codec", this.queues, new HttpClientDuplex(this.http1Settings, false));
+                ctx.addLastDecoder("http-ready", this.queues, new ClientReady(false));
+            }
+
+            application(ctx, this.queues);
+        }
+
+        private void clientUpgrade(ProtoBuildContext ctx) {
+            ctx.addLast("http-codec", this.queues, new HttpClientDuplex(this.http1Settings, true));
+            var routes = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault(BRANCH_H1, b -> application(b, this.queues));
+            routes.branchByInitializer(BRANCH_H2, b -> {
+                b.addLast("h2c-bytes", this.queues, H2CUpgradeClientDuplex.tunnel());
+                http2(b, null);
+            });
+
+            ctx.addLast("h2c-upgrade", this.queues, new H2CUpgradeClientDuplex(routes.control(), this.http2Settings, ctx.rootContext(Ready.class)));
+            ctx.addLast("protocol-detect", this.queues, routes.build());
+        }
+
+        private void http2(ProtoBuildContext ctx, ProtoRoutingControl control) {
+            ctx.addLast("h2-frame", this.queues, new Http2FrameDuplex(this.server, this.http2Settings));
+            ctx.addLast("h2-object", this.queues, new Http2ObjectDuplex(this.server, this.http2Settings, control));
+            if (!this.server) {
+                ctx.addLastDecoder("http-ready", this.queues, new ClientReady(true));
+            }
+
+            ProtoConfig stream = this.http2Settings.streamQueues();
+            http2Streams(stream, b -> application(b, stream)).config(ctx);
+        }
+
+        private void application(ProtoBuildContext ctx, ProtoConfig queues) {
+            if (this.socket == null) {
+                this.http.config(ctx);
+                return;
+            }
+            var routes = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsStatic((context, input, output) -> BRANCH_H1);
+            var control = routes.control();
+            routes.branchByInitializer(BRANCH_H1, b -> {
+                if (this.server) {
+                    b.addLast("ws-upgrade", queues, new WebSocketServerUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET, ctx));
+                } else {
+                    b.addLast("ws-upgrade", queues, new WebSocketClientUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET));
+                }
+                if (this.http != null) {
+                    this.http.config(b);
+                } else {
+                    b.addLastDecoder("ws-only", queues, new WebSocketOnly(this.server));
+                }
+            });
+            routes.branchByInitializer(BRANCH_SOCKET, b -> {
+                b.addLast("ws-frame", queues, new WebSocketFrameDuplex(this.ws.version(), this.ws.maxPayloadChunkLength()));
+                if (!this.ws.extensionSupports().isEmpty()) {
+                    b.addLast("ws-extensions", queues, new WebSocketExtensionDuplex());
+                }
+                if (this.ws.messageMode()) {
+                    b.addLast("ws-message", queues, new WebSocketMessageDuplex(this.ws.aggregateFragments(), this.ws.maxMessagePayloadLength(), this.ws.maxFramePayloadLength()));
+                }
+                this.socket.config(b);
+            });
+            ctx.addLast("websocket-route", queues, routes.build());
+        }
+    }
+
+    /** A route can be initialized long before ALPN or the h2c response selects it. */
+    private record ClientReady(boolean h2) implements ProtoHandler<HttpObject, HttpObject> {
+
+        @Override
+        public void onActive(ProtoContext context) {
+            Ready ready = context.rootContext(Ready.class);
+            if (this.h2) {
+                Http2Context connection = context.rootContext(Http2Context.class);
+                connection.whenPeerSettingsReceived().onCompleted(f -> ready.completed(HttpVersion.HTTP_2_0));
+                // A client waiting for peer SETTINGS has no business write to drive its preface.
+                if (context.context(SslContext.class) == null) {
+                    context.flush();
+                }
+            } else if (context.context(SslContext.class) == null || context.context(SslContext.class).isReady()) {
+                ready.completed(HttpVersion.HTTP_1_1);
+            }
+        }
+
+        @Override
+        public boolean onEvent(ProtoContext context, SoEvent event) {
+            if (!this.h2 && event.getData() instanceof SslHandshakeEvent handshake && handshake.isInitial() && handshake.isComplete()) {
+                context.rootContext(Ready.class).completed(HttpVersion.HTTP_1_1);
+            }
+            return true;
+        }
+
+        @Override
+        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> source, ProtoSndQueue<HttpObject> target) {
+            return target.offerMessage(source) ? ProtoStatus.Next : ProtoStatus.Stop;
+        }
+    }
+
+    private record WebSocketOnly(boolean server) implements ProtoHandler<HttpObject, Object> {
+
+        @Override
+        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> source, ProtoSndQueue<Object> target) {
+            while (source.hasMore()) {
+                HttpObject object = source.takeMessage();
+                try {
+                    if (this.server && object instanceof HttpRequest request) {
+                        var response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.NOT_FOUND);
+                        response.streamId(request.streamId());
+                        context.sendData(response);
+                    } else if (!this.server && object instanceof HttpResponse response) {
+                        throw new HttpProtocolStateException("WebSocket handshake failed: " + response.status());
+                    }
+                } finally {
+                    object.release();
+                }
+            }
+            return ProtoStatus.Next;
+        }
+    }
+}

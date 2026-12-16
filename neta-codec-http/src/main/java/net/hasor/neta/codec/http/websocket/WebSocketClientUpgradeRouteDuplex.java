@@ -6,10 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.websocket;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueue;
@@ -35,12 +34,10 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     private final        String                         targetRoute;
 
     private static final class RouteState {
-        private final HttpMessageParts requestParts         = new HttpMessageParts();
-        private final List<HttpObject> bufferedRequestParts = new ArrayList<>();
-        private       boolean          handshakePending;
-        private       Boolean          currentRequestHandshake;
-        /** Buffered request parts that must be retried before consuming new input. */
-        private       boolean          pendingFlush;
+        private final HttpMessageParts       requestParts    = new HttpMessageParts();
+        private final ProtoQueue<HttpObject> bufferedRequest = new ProtoQueue<>(-1);
+        private       boolean                handshakePending;
+        private       Boolean                currentRequestHandshake;
     }
 
     private static final class RouteStateStore {
@@ -54,7 +51,12 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
      * @param targetRoute route name to switch to after a successful handshake
      */
     public WebSocketClientUpgradeRouteDuplex(ProtoRoutingControl control, WebSocketVersion version, String targetRoute) {
-        this.delegate = new WebSocketClientHandshakeDuplex(version);
+        this(control, WebSocketSettings.of(version), targetRoute);
+    }
+
+    /** Share the handshake configuration with the frame extension pipeline. */
+    public WebSocketClientUpgradeRouteDuplex(ProtoRoutingControl control, WebSocketSettings settings, String targetRoute) {
+        this.delegate = new WebSocketClientHandshakeDuplex(settings);
         this.control = java.util.Objects.requireNonNull(control, "control is null");
         this.targetRoute = targetRoute;
     }
@@ -103,7 +105,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         RouteState state = state(context);
         state.handshakePending = false;
-        this.resetRequestRoutingState(state, true);
+        this.resetRequestRoutingState(state);
         return this.delegate.onError(context, isRcv, e, eh);
     }
 
@@ -114,7 +116,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     public void onClose(ProtoContext context) {
         RouteState state = state(context);
         state.handshakePending = false;
-        this.resetRequestRoutingState(state, true);
+        this.resetRequestRoutingState(state);
         removeState(context);
         this.delegate.onClose(context);
     }
@@ -154,6 +156,11 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
     }
 
     private ProtoStatus handleSend(ProtoContext context, ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<HttpObject> sndDown) throws Throwable {
+        // The last input part may already be buffered when a downstream slot reopens.
+        if (!this.flushPendingRequest(state(context), sndDown)) {
+            return ProtoStatus.Next;
+        }
+
         while (sndUp.hasMore()) {
             HttpObject msg = sndUp.peekMessage();
             if (msg == null) {
@@ -162,114 +169,94 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
             }
 
             RouteState state = state(context, msg);
-
-            // Retry a deferred buffered flush before consuming new request parts.
-            if (state.pendingFlush) {
-                if (sndDown.slotSize() < state.bufferedRequestParts.size()) {
-                    return ProtoStatus.Stop;
-                }
-
-                sndDown.offerMessage(state.bufferedRequestParts);
-                state.pendingFlush = false;
-                this.resetRequestRoutingState(state, false);
+            if (!this.flushPendingRequest(state, sndDown)) {
+                return ProtoStatus.Next;
             }
 
             if (state.currentRequestHandshake != null) {
+                if (!sndDown.hasSlot()) {
+                    return ProtoStatus.Next;
+                }
                 if (state.currentRequestHandshake) {
                     ProtoStatus status = this.forwardSingleToHandshake(context, sndUp, sndDown);
                     if (status != ProtoStatus.Next) {
                         return status;
                     }
+                } else if (sndDown.offerMessage(msg)) {
+                    sndUp.takeMessage();
                 } else {
-                    if (!sndDown.hasSlot()) {
-                        return ProtoStatus.Stop;
-                    }
-
-                    HttpObject forward = sndUp.takeMessage();
-                    if (forward != null) {
-                        sndDown.offerMessage(forward);
-                    }
+                    return ProtoStatus.Next;
                 }
+
                 if (HttpMessageParts.isRequestComplete(msg)) {
-                    this.resetRequestRoutingState(state, false);
+                    this.resetRequestRoutingState(state);
                 }
                 continue;
             }
 
             if (!state.requestParts.isActive() && !(msg instanceof HttpRequest)) {
-                if (!sndDown.hasSlot()) {
-                    return ProtoStatus.Stop;
+                if (!sndDown.offerMessage(msg)) {
+                    return ProtoStatus.Next;
                 }
-
-                HttpObject forward = sndUp.takeMessage();
-                if (forward != null) {
-                    sndDown.offerMessage(forward);
-                }
+                sndUp.takeMessage();
                 continue;
             }
 
-            msg = sndUp.takeMessage();
-            state.bufferedRequestParts.add(msg);
+            state.bufferedRequest.offerMessage(sndUp.takeMessage());
             state.requestParts.appendRequest(msg);
+            boolean headersComplete = HttpMessageParts.isHeaderSectionClosed(msg);
+            if (!headersComplete && !state.requestParts.isComplete()) {
+                continue;
+            }
 
-            if (!HttpMessageParts.isHeaderSectionClosed(msg)) {
-                if (HttpMessageParts.isRequestComplete(msg)) {
-                    // Keep buffered parts in memory and retry the flush on the next tick.
-                    if (sndDown.slotSize() < state.bufferedRequestParts.size()) {
-                        state.pendingFlush = true;
-                        return ProtoStatus.Stop;
-                    }
-
-                    sndDown.offerMessage(state.bufferedRequestParts);
-                    this.resetRequestRoutingState(state, false);
+            state.currentRequestHandshake = headersComplete && state.requestParts.isHandshakeRequest();
+            if (!state.currentRequestHandshake) {
+                if (!this.flushPendingRequest(state, sndDown)) {
+                    return ProtoStatus.Next;
                 }
                 continue;
             }
 
-            boolean handshakeRequest = state.requestParts.isHandshakeRequest();
-            boolean requestComplete = HttpMessageParts.isRequestComplete(msg);
-
-            if (handshakeRequest) {
-                RouteState handshakeState = bindHandshakeState(context, state);
-                handshakeState.handshakePending = true;
-                for (HttpObject buffered : state.bufferedRequestParts) {
-                    ProtoStatus status = this.delegate.onSendMessage(context, buffered, sndDown);
-                    if (status != ProtoStatus.Next) {
-                        return status;
-                    }
+            RouteState handshakeState = bindHandshakeState(context, state);
+            handshakeState.handshakePending = true;
+            while (state.bufferedRequest.hasMore()) {
+                HttpObject buffered = state.bufferedRequest.takeMessage();
+                ProtoStatus status = this.delegate.onSendMessage(context, buffered, sndDown);
+                if (status != ProtoStatus.Next) {
+                    this.resetRequestRoutingState(state);
+                    return status;
                 }
-            } else {
-                // Keep buffered parts in memory and retry the flush on the next tick.
-                if (sndDown.slotSize() < state.bufferedRequestParts.size()) {
-                    state.pendingFlush = true;
-                    return ProtoStatus.Stop;
-                }
-                sndDown.offerMessage(state.bufferedRequestParts);
             }
-
-            if (requestComplete) {
-                this.resetRequestRoutingState(state, false);
-            } else {
-                state.currentRequestHandshake = handshakeRequest;
-                state.bufferedRequestParts.clear();
-                state.requestParts.reset();
-            }
+            this.finishRequestHead(state);
         }
 
         return ProtoStatus.Next;
     }
 
-    private void resetRequestRoutingState(RouteState state, boolean releaseBuffered) {
-        if (releaseBuffered) {
-            for (HttpObject msg : state.bufferedRequestParts) {
-                if (msg != null) {
-                    msg.release();
-                }
-            }
+    private boolean flushPendingRequest(RouteState state, ProtoSndQueue<HttpObject> down) {
+        if (!Boolean.FALSE.equals(state.currentRequestHandshake) || !state.bufferedRequest.hasMore()) {
+            return true;
         }
 
-        state.bufferedRequestParts.clear();
-        state.pendingFlush = false;
+        while (state.bufferedRequest.hasMore()) {
+            if (!down.offerMessage(state.bufferedRequest.peekMessage())) {
+                return false;
+            }
+            state.bufferedRequest.takeMessage();
+        }
+        this.finishRequestHead(state);
+        return true;
+    }
+
+    private void finishRequestHead(RouteState state) {
+        if (state.requestParts.isComplete()) {
+            state.currentRequestHandshake = null;
+        }
+        state.requestParts.reset();
+    }
+
+    private void resetRequestRoutingState(RouteState state) {
+        state.bufferedRequest.clearAndRelease();
         state.requestParts.reset();
         state.currentRequestHandshake = null;
     }

@@ -293,6 +293,44 @@ public class Http3ContextImplTest extends Http3CodecTestSupport {
     // ========================= QPACK 阻塞与唤醒 =========================
 
     @Test
+    void closingBlockedStreamReturnsItsQpackBudgetOnce() throws Exception {
+        Http3Settings settings = Http3Settings.defaultLocalSettings(true).qpackBlockedStreams(1);
+        Http3Loopback loop = new Http3Loopback(this::openCodecContext, CLIENT_H3_SETTINGS, settings).start();
+        loop.client.holdEncoderInstructions();
+        Http3Loopback.Stream first = loop.request();
+        FullHttpRequest request = this.getRequest();
+        request.addHeader("x-dynamic", "first");
+        assertTrue(first.send(request));
+        assertTrue(first.takeRemote().isEmpty());
+
+        // 关闭管线时，decoder stream 只通知一次取消。
+        long decoderId = loop.server.uniStreamId(Http3Loopback.DECODER);
+        List<byte[]> instructions = loop.client.receiver(decoderId).wire;
+        int before = instructions.size();
+        first.remote.objects.onClose(first.remote.context);
+        first.remote.objects.onClose(first.remote.context);
+        assertEquals(before + 1, instructions.size());
+        assertArrayEquals(hex("40"), instructions.get(before));
+
+        // 后一条请求可以再次使用唯一的阻塞额度。
+        Http3Loopback.Stream next = loop.request();
+        FullHttpRequest second = this.getRequest();
+        second.addHeader("x-dynamic", "next");
+        assertTrue(next.send(second));
+        assertTrue(next.takeRemote().isEmpty());
+        loop.client.releaseEncoderInstructions();
+        next.remote.process();
+
+        List<HttpObject> decoded = next.takeRemote();
+        try {
+            assertEquals(3, decoded.size());
+            assertEquals("next", assertInstanceOf(HttpHeaders.class, decoded.get(1)).getString("x-dynamic"));
+        } finally {
+            decoded.forEach(HttpObject::release);
+        }
+    }
+
+    @Test
     public void testBlockedSectionWaitsForEncoderInstructions() throws Exception {
         Http3Loopback loop = this.blockingLoop();
         // The client keeps its QPACK encoder stream instructions: the server cannot decode the field section.

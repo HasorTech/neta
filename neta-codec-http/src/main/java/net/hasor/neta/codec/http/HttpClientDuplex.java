@@ -72,6 +72,11 @@ public class HttpClientDuplex implements ProtoDuplex<ByteBuf, HttpObject, HttpOb
         this.encoder = new HttpRequestEncoder();
     }
 
+    HttpClientDuplex(Http1Settings settings, boolean upgrade) {
+        this.decoder = new HttpResponseDecoder(settings.maxInitialLineLength(), settings.maxHeaderSize(), settings.maxChunkSize(), !upgrade && !settings.keepAlive());
+        this.encoder = new HttpRequestEncoder();
+    }
+
     /**
      * Creates a client codec with explicit decoding limits.
      * @param maxInitialLineLength the maximum length of the status line

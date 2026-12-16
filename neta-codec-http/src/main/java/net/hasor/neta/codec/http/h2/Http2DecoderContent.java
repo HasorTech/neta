@@ -8,6 +8,8 @@
 package net.hasor.neta.codec.http.h2;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.concurrent.future.BasicFuture;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
@@ -32,6 +34,18 @@ import net.hasor.neta.codec.http.*;
  * @version : 2026-02-28
  */
 class Http2DecoderContent {
+    private enum SettingsPhase {
+        UNSENT,
+        AWAITING_ACK,
+        ACKNOWLEDGED
+    }
+
+    private enum InputPhase {
+        OPEN,
+        DRAINING,
+        ENDED
+    }
+
     private static final int                                                            MAX_RESERVED_PUSH_STREAMS  = 1024;
     private static final int                                                            MAX_RESET_PUSH_PARENTS     = 4096;
     private static final int                                                            MAX_PENDING_CONTROLS       = 1024;
@@ -50,17 +64,16 @@ class Http2DecoderContent {
     private final        Http2Settings                                                  localSettings;
     private final        Http2Settings                                                  remoteSettings             = new Http2Settings();
     private final        boolean                                                        serverMode;
+    private final        BasicFuture<Void>                                              peerSettings               = new BasicFuture<>();
     private              boolean                                                        prefaceReceived;
     private              int                                                            pendingSettingsAcks;
     private              long                                                           pendingHeaderTableSize     = Long.MAX_VALUE;
-    private              boolean                                                        localSettingsSent;
-    private              boolean                                                        localSettingsAcknowledged;
+    private              SettingsPhase                                                  settingsPhase              = SettingsPhase.UNSENT;
     /** RFC 9113 Section 6.5.3: an unacknowledged SETTINGS frame must time out, see checkSettingsTimeout. */
     private              long                                                           localSettingsSentAtNanos;
     /** RFC 9113 Section 6.5.3 enforcement window for a SETTINGS acknowledgement. */
     static final         long                                                           SETTINGS_ACK_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
     private              long                                                           openHeaderBlockStreamId    = -1;
-    private              int                                                            openHeaderBlockType        = -1;
     private              long                                                           openPromisedStreamId       = -1;
     private              ByteBuf                                                        openHeaderBlock;
     private              boolean                                                        openHeaderEndStream;
@@ -81,8 +94,7 @@ class Http2DecoderContent {
     private final        Deque<HttpObject>                                              pendingReceived            = new ArrayDeque<>();
     private              long                                                           pendingReceiveWeight;
     private              boolean                                                        receiveFailed;
-    private              boolean                                                        inputClosing;
-    private              boolean                                                        inputEnded;
+    private              InputPhase                                                     inputPhase                 = InputPhase.OPEN;
     private final        ArrayDeque<Http2Stream>                                        pendingCreditStreams       = new ArrayDeque<>();
     private              boolean                                                        creditDeliveryPending;
     private              boolean                                                        creditDeliveryClosed;
@@ -100,7 +112,9 @@ class Http2DecoderContent {
         this.prefaceReceived = !serverMode;
     }
 
-    // append (called by Http2ObjectDecoder)
+    boolean isServer() {
+        return this.serverMode;
+    }
 
     boolean hasTrackedStreams() {
         return !this.streams.isEmpty();
@@ -345,6 +359,36 @@ class Http2DecoderContent {
         }
 
         return active < limit;
+    }
+
+    // h2c has already consumed the HTTP/1 request on stream 1.
+    void openH2cUpgradeStream(long streamId) {
+        if (streamId != 1) {
+            throw new HttpProtocolStateException("HTTP/2: the h2c upgrade request must use stream 1");
+        }
+
+        Http2Stream stream = this.getOrCreateStream(streamId);
+        if (stream.state() != Http2StreamState.IDLE) {
+            throw new HttpProtocolStateException("HTTP/2: the h2c upgrade stream is already open");
+        }
+
+        if (this.serverMode) {
+            stream.state(Http2StreamState.HALF_CLOSED_REMOTE);
+            this.recordRemoteStreamOpened(streamId);
+            this.offerResponseStreamId(streamId);
+        } else {
+            stream.state(Http2StreamState.HALF_CLOSED_LOCAL);
+            this.recordLocalStreamOpened(streamId);
+        }
+    }
+
+    void finishH2cUpgradeDelivery() {
+        this.setLastEmittedStreamId(1);
+        Http2Stream stream = this.getStream(1);
+        if (this.serverMode && stream != null) {
+            stream.finishUpgradeDelivery();
+            this.retireCompletedStream(stream);
+        }
     }
 
     void recordRemoteStreamOpened(long streamId) {
@@ -721,19 +765,21 @@ class Http2DecoderContent {
     }
 
     boolean inputClosing() {
-        return this.inputClosing;
+        return this.inputPhase != InputPhase.OPEN;
     }
 
     void beginInputClose() {
-        this.inputClosing = true;
+        if (this.inputPhase == InputPhase.OPEN) {
+            this.inputPhase = InputPhase.DRAINING;
+        }
     }
 
     boolean inputEnded() {
-        return this.inputEnded;
+        return this.inputPhase == InputPhase.ENDED;
     }
 
     void endInput() {
-        this.inputEnded = true;
+        this.inputPhase = InputPhase.ENDED;
     }
 
     boolean hasPendingReceived() {
@@ -846,6 +892,28 @@ class Http2DecoderContent {
         responseStreamIdQueue.offer(streamId);
     }
 
+    // A caller can cancel its own wait without cancelling connection-wide readiness.
+    Future<Void> whenPeerSettingsReceived() {
+        BasicFuture<Void> waiter = new BasicFuture<>();
+        this.peerSettings.onCompleted(f -> waiter.completed(null));
+        this.peerSettings.onFailed(f -> waiter.failed(f.getCause()));
+        return waiter;
+    }
+
+    // Only a non-ACK SETTINGS frame counts. The h2c HTTP2-Settings header does not.
+    void settingsReceived() {
+        this.markSettingsAckPending();
+        if (!this.peerSettings.isDone()) {
+            this.peerSettings.completed(null);
+        }
+    }
+
+    void connectionClosed() {
+        if (!this.peerSettings.isDone()) {
+            this.peerSettings.failed(new HttpProtocolStateException("Connection closed before HTTP/2 SETTINGS"));
+        }
+    }
+
     /**
      * Marks that the next SND cycle must send a SETTINGS ACK.
      */
@@ -857,9 +925,8 @@ class Http2DecoderContent {
     /**
      * Marks that the given stream currently owns an open fragmented header block.
      */
-    void openHeaderBlockOn(long streamId, int frameType, long promisedStreamId, ByteBuf block, boolean endStream, long errorCode) {
+    void openHeaderBlockOn(long streamId, long promisedStreamId, ByteBuf block, boolean endStream, long errorCode) {
         this.openHeaderBlockStreamId = streamId;
-        this.openHeaderBlockType = frameType;
         this.openPromisedStreamId = promisedStreamId;
         this.openHeaderBlock = block;
         this.openHeaderEndStream = endStream;
@@ -887,7 +954,6 @@ class Http2DecoderContent {
             this.openHeaderBlock = null;
         }
         this.openHeaderBlockStreamId = -1;
-        this.openHeaderBlockType = -1;
         this.openPromisedStreamId = -1;
         this.openHeaderEndStream = false;
         this.openHeaderErrorCode = -1;
@@ -938,23 +1004,23 @@ class Http2DecoderContent {
 
     void markLocalSettingsSent(int advertisedHeaderTableSize) {
         this.localSettings.headerTableSize(advertisedHeaderTableSize);
-        this.localSettingsSent = true;
+        this.settingsPhase = SettingsPhase.AWAITING_ACK;
         this.localSettingsSentAtNanos = System.nanoTime();
         this.applyInitialReceiveWindow(Math.max(65535, this.localSettings.initialWindowSize()));
     }
 
     /** RFC 9113 Section 6.5.3: a peer that never acknowledges our SETTINGS is closed with SETTINGS_TIMEOUT. */
     void checkSettingsTimeout() {
-        if (this.localSettingsSent && !this.localSettingsAcknowledged && System.nanoTime() - this.localSettingsSentAtNanos > SETTINGS_ACK_TIMEOUT_NANOS) {
+        if (this.settingsPhase == SettingsPhase.AWAITING_ACK && System.nanoTime() - this.localSettingsSentAtNanos > SETTINGS_ACK_TIMEOUT_NANOS) {
             throw new HttpProtocolConnectionException(Http2ErrorCode.SETTINGS_TIMEOUT, "HTTP/2: SETTINGS not acknowledged within 15 seconds");
         }
     }
 
     void acknowledgeLocalSettings() {
-        if (this.localSettingsSent && !this.localSettingsAcknowledged) {
+        if (this.settingsPhase == SettingsPhase.AWAITING_ACK) {
             // RFC 9113 §4.3.1 makes both table size increases and reductions effective on ACK.
             this.hpackDecoder.setMaxHeaderTableSize((int) this.localSettings.headerTableSize());
-            this.localSettingsAcknowledged = true;
+            this.settingsPhase = SettingsPhase.ACKNOWLEDGED;
             this.applyInitialReceiveWindow(this.localSettings.initialWindowSize());
         }
     }
@@ -1002,7 +1068,7 @@ class Http2DecoderContent {
     }
 
     boolean localPushDisabledAndAcknowledged() {
-        return this.localSettingsAcknowledged && !this.localSettings.enablePush();
+        return this.settingsPhase == SettingsPhase.ACKNOWLEDGED && !this.localSettings.enablePush();
     }
 
     /**
@@ -1033,13 +1099,6 @@ class Http2DecoderContent {
      */
     public long openHeaderBlockStreamId() {
         return this.openHeaderBlockStreamId;
-    }
-
-    /**
-     * Returns the frame type of the currently open header block, or -1 if none exists.
-     */
-    public int openHeaderBlockType() {
-        return this.openHeaderBlockType;
     }
 
     /**

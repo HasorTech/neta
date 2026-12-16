@@ -14,6 +14,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.bytebuf.QueueByteBuf;
 import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.ProtoFullException;
 import net.hasor.neta.channel.SoException;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoRcvQueueView;
@@ -65,7 +66,6 @@ class HttpContextImpl implements HttpContext {
     private long                        receivedResponseCount;
     private long                        publishedResponseCount;
     private List<HttpRequestAggregator> responseWaiters;
-    private boolean                     responseUpgradeMode;
     private Http1Upgrade                upgradingRequest;
     //
     private long                        sentCloseRequest     = -1;
@@ -79,9 +79,15 @@ class HttpContextImpl implements HttpContext {
     private boolean      connectRequestPending;
     private boolean      connectRequestComplete;
     private ProtoContext connectReadContext;
-    private boolean      sentConnect;
-    private boolean      sentConnectHeadersComplete;
-    private boolean      sentConnectClose;
+    private SentConnect  sentConnect = SentConnect.NONE;
+
+    // Manual tunnel entry requires a completed CONNECT header block with Connection: close.
+    private enum SentConnect {
+        NONE,
+        WRITING_HEADERS,
+        WAIT_RESPONSE,
+        WAIT_RESPONSE_WITH_CLOSE
+    }
 
     HttpContextImpl() {
     }
@@ -95,23 +101,22 @@ class HttpContextImpl implements HttpContext {
         }
 
         HttpMethod method = request.method();
+        HttpVersion version = request.protocolVersion();
+        boolean connect = HttpMethod.CONNECT.equals(method) && HttpVersion.HTTP_1_1.equals(version);
         if (sent) {
-            // RFC 9112 Section 9.3.6 (and RFC 7230 Appendix A wording): a tunnel CONNECT occupies
-            // the connection, no further request may be pipelined before its 2xx response arrives.
-            if (this.sentConnect && !this.sentConnectHeadersComplete) {
+            // A new request cannot replace a CONNECT whose headers are still being written.
+            if (this.sentConnect == SentConnect.WRITING_HEADERS) {
                 throw new HttpProtocolStateException("cannot pipeline a request after an unconfirmed CONNECT");
             }
-            if (method == HttpMethod.CONNECT && request.protocolVersion() == HttpVersion.HTTP_1_1) {
-                this.sentConnect = true;
-                this.sentConnectHeadersComplete = false;
-                this.sentConnectClose = false;
+            if (connect) {
+                this.sentConnect = SentConnect.WRITING_HEADERS;
             }
             if (this.sentMethods == null) {
                 this.sentMethods = new ArrayDeque<>();
                 this.sentVersions = new ArrayDeque<>();
             }
             this.sentMethods.add(method);
-            this.sentVersions.add(request.protocolVersion());
+            this.sentVersions.add(version);
             this.sentRequestCount++;
         } else {
             if (this.receivedMethods == null) {
@@ -119,9 +124,9 @@ class HttpContextImpl implements HttpContext {
                 this.receivedVersions = new ArrayDeque<>();
             }
             this.receivedMethods.add(method);
-            this.receivedVersions.add(request.protocolVersion());
+            this.receivedVersions.add(version);
             this.receivedRequestCount++;
-            this.connectRequestPending |= method == HttpMethod.CONNECT && request.protocolVersion() == HttpVersion.HTTP_1_1;
+            this.connectRequestPending |= connect;
         }
     }
 
@@ -201,10 +206,8 @@ class HttpContextImpl implements HttpContext {
     }
 
     void recordRequestPersistence(FramingState request, boolean sent) {
-        boolean sentConnectRequest = sent && this.sentConnect;
-        if (sentConnectRequest && this.reqEnc.connectRequest && request.protocolVersion == HttpVersion.HTTP_1_1) {
-            this.sentConnectHeadersComplete = true;
-            this.sentConnectClose = request.connectionClose;
+        if (sent && this.sentConnect == SentConnect.WRITING_HEADERS) {
+            this.sentConnect = request.connectionClose ? SentConnect.WAIT_RESPONSE_WITH_CLOSE : SentConnect.WAIT_RESPONSE;
         }
         if (request.isPersistent()) {
             return;
@@ -223,12 +226,10 @@ class HttpContextImpl implements HttpContext {
     }
 
     void receivedResponseHeaders(ResponseDecodeState response) {
-        boolean bodyAllowed = !response.informational && !response.bodyForbidden;
-        boolean closeDelimited = bodyAllowed && !response.chunked && response.contentLength < 0;
-        // Tunnels and protocol switches take over the connection.
-        if (!response.tunnel && !response.switching &&
-                // An ordinary response can disable reuse through framing or persistence.
-                (!response.isPersistent() || closeDelimited)) {
+        if (response.tunnel || response.status.code() == 101) {
+            return;
+        }
+        if (!response.isPersistent() || response.isCloseDelimited(response.bodyForbidden)) {
             this.receivedResponseClose = true;
             this.requestOutputClosed = true;
         }
@@ -241,10 +242,10 @@ class HttpContextImpl implements HttpContext {
 
     boolean finishResponseHeaders(EncodeState response) {
         response.finishHeaders();
-        if (response.tunnel || response.switching) {
+        if (response.tunnel || response.status.code() == 101) {
             return false;
         }
-        if (response.informational) {
+        if (response.status.isInterim()) {
             if (response.connectionClose) {
                 this.sentResponseClose = true;
                 this.requestInputClosed = true;
@@ -252,10 +253,10 @@ class HttpContextImpl implements HttpContext {
             return false;
         }
 
-        boolean closesConnection = response.closeDelimited || !response.isPersistent() || this.responseClosesConnection(false);
+        boolean closesConnection = response.isCloseDelimited(response.bodyForbidden) || !response.isPersistent() || this.responseClosesConnection(false);
 
         // RFC 9931: a rejected HTTP/1.1 CONNECT must not expose buffered tunnel bytes as requests.
-        response.closeAfterMessage = closesConnection || (this.responseMethod(false) == HttpMethod.CONNECT && this.responseRequestVersion() == HttpVersion.HTTP_1_1);
+        response.closeAfterMessage = closesConnection || (HttpMethod.CONNECT.equals(this.responseMethod(false)) && HttpVersion.HTTP_1_1.equals(this.responseRequestVersion()));
         if (response.closeAfterMessage) {
             this.requestInputClosed = true;
         }
@@ -358,7 +359,6 @@ class HttpContextImpl implements HttpContext {
             this.transparentMode = true;
         } else {
             // A peer can confirm the response direction before the original request body ends.
-            this.responseUpgradeMode = true;
             this.upgradingRequest = request;
         }
     }
@@ -400,15 +400,12 @@ class HttpContextImpl implements HttpContext {
         this.connectRequestPending = false;
         this.connectRequestComplete = false;
         this.connectReadContext = null;
-        this.sentConnect = false;
-        this.sentConnectHeadersComplete = false;
-        this.sentConnectClose = false;
+        this.sentConnect = SentConnect.NONE;
     }
 
     void enterTunnel() {
         ProtoContext reader = this.connectReadContext;
         this.transparentMode = true;
-        this.responseUpgradeMode = false;
         this.transparentStreamId = 0;
         this.clearRequests();
         // Resume buffered tunnel input only after the successful response has been published.
@@ -434,7 +431,7 @@ class HttpContextImpl implements HttpContext {
     /** Returns whether the response direction can carry opaque bytes, including an early 101. */
     @Override
     public boolean isTransparentMode() {
-        return this.transparentMode || this.responseUpgradeMode;
+        return this.transparentMode || this.upgradingRequest != null;
     }
 
     @Override
@@ -516,13 +513,15 @@ class HttpContextImpl implements HttpContext {
      */
     public boolean switchTransparentMode(boolean enabled, long streamId) {
         // Both toggles reset correlation; neither may erase an unconfirmed CONNECT's admission policy.
-        if (this.sentConnect && !enabled) {
-            throw new ModeSwitchRejectedException("cannot reset an unconfirmed CONNECT to HTTP mode");
+        if (this.sentConnect != SentConnect.NONE) {
+            if (!enabled) {
+                throw new ModeSwitchRejectedException("cannot reset an unconfirmed CONNECT to HTTP mode");
+            }
+            if (this.sentConnect != SentConnect.WAIT_RESPONSE_WITH_CLOSE) {
+                throw new ModeSwitchRejectedException("CONNECT mode reset requires a successful response or complete Connection: close request");
+            }
         }
-        if (this.sentConnect && (!this.sentConnectHeadersComplete || !this.sentConnectClose)) {
-            throw new ModeSwitchRejectedException("CONNECT mode reset requires a successful response or complete Connection: close request");
-        }
-        if (this.upgradingRequest != null && !this.upgradingRequest.isRequestComplete()) {
+        if (this.upgradingRequest != null) {
             throw new ModeSwitchRejectedException("cannot reset the HTTP mode before the upgraded request ends");
         }
         if (CollectionUtils.isNotEmpty(this.responseWaiters)) {
@@ -531,7 +530,6 @@ class HttpContextImpl implements HttpContext {
 
         boolean changed = this.transparentMode != enabled;
         this.transparentMode = enabled;
-        this.responseUpgradeMode = false;
         this.transparentStreamId = streamId;
 
         this.req.abandonIncompleteMessage();
@@ -599,7 +597,6 @@ class HttpContextImpl implements HttpContext {
     public enum DecodePhase {
         READ_INITIAL,
         READ_HEADER,
-        DONE_HEADER,
         READ_FIXED_LENGTH_CONTENT,
         READ_VARIABLE_LENGTH_CONTENT,
         READ_CHUNK_SIZE,
@@ -801,6 +798,10 @@ class HttpContextImpl implements HttpContext {
             return value == ' ' || value == '\t';
         }
 
+        final boolean isCloseDelimited(boolean bodyForbidden) {
+            return !bodyForbidden && !this.chunked && this.contentLength < 0;
+        }
+
         boolean isPersistent() {
             // Neither HTTP/0.9 nor an explicit close is persistent.
             return !HttpVersion.HTTP_0_9.equals(this.protocolVersion) && !this.connectionClose &&
@@ -823,23 +824,20 @@ class HttpContextImpl implements HttpContext {
     }
 
     public static class DecodeState<T extends HttpObject> extends FramingState {
-        DecodePhase        decoderPhase          = DecodePhase.READ_INITIAL;
+        DecodePhase        decoderPhase = DecodePhase.READ_INITIAL;
         T                  currentMessage;
         boolean            currentMessageOwned;
         boolean            messageComplete;
-        DefaultHttpHeaders currentHeaders;
-        boolean            currentHeadersOwned;
-        boolean            currentHeadersTrailer = false;
-        // A framing failure cannot be reset into another message on this connection.
+        // The decoder only owns a header block until it is offered downstream.
+        DefaultHttpHeaders pendingHeaders;
+        // EOF and framing failures belong to the connection and survive a message reset.
+        boolean            inputEnded;
         boolean            failed;
-        long               bytesRead             = 0;
-        long               currentChunkSize      = 0;
-        boolean            chunkSizeReady        = false;
-        boolean            chunkDelimiterReady   = false;
+        int                leadingEmptyLines;
+        long               bytesRead;
+        long               currentChunkSize;
         boolean            chunkDelimiterCR;
-        boolean            trailerComplete       = false;
-        boolean            emitEmptyEndContent   = false;
-        long               packetSequence        = 0;
+        long               packetSequence;
 
         final Http1LineScanner scanner = new Http1LineScanner();
         HeaderEntryStore headerEntries;
@@ -853,17 +851,11 @@ class HttpContextImpl implements HttpContext {
             this.protocolVersion = null;
             this.currentMessageOwned = false;
             this.messageComplete = false;
-            this.currentHeaders = null;
-            this.currentHeadersOwned = false;
-            this.currentHeadersTrailer = false;
+            this.pendingHeaders = null;
             super.resetFraming();
             this.bytesRead = 0;
             this.currentChunkSize = 0;
-            this.chunkSizeReady = false;
-            this.chunkDelimiterReady = false;
             this.chunkDelimiterCR = false;
-            this.trailerComplete = false;
-            this.emitEmptyEndContent = false;
             this.packetSequence = 0;
             this.scanner.reset();
             this.releaseHeaderEntries();
@@ -888,12 +880,10 @@ class HttpContextImpl implements HttpContext {
             if (this.currentMessageOwned && this.currentMessage != null) {
                 this.currentMessage.release();
             }
-            if (this.currentHeadersOwned && this.currentHeaders != null) {
-                this.currentHeaders.release();
+            if (this.pendingHeaders != null) {
+                this.pendingHeaders.release();
             }
             this.releaseAccumulator();
-            this.scanner.releaseHeaderScratch();
-            this.releaseHeaderEntries();
             this.reset();
         }
 
@@ -938,6 +928,86 @@ class HttpContextImpl implements HttpContext {
             super.readTransferEncoding(line, offset, length, true);
         }
 
+        final HttpHeaders takeHeaderEntries(boolean last) {
+            HeaderEntryStore entries = this.headerEntries;
+            this.headerEntries = null;
+            if (entries == null) {
+                this.pendingHeaders = last ? HttpObjectUtils.newLastHeaders() : null;
+            } else {
+                this.pendingHeaders = last ? new DefaultLastHttpHeaders(entries) : new DefaultHttpHeaders(entries);
+            }
+
+            if (this.pendingHeaders != null) {
+                this.pendingHeaders.streamId(this.currentMessage.streamId());
+            }
+            return this.pendingHeaders;
+        }
+
+        final void beginBody(DecodePhase unspecifiedLength) {
+            if (this.chunked) {
+                this.decoderPhase = DecodePhase.READ_CHUNK_SIZE;
+            } else if (this.contentLength > 0) {
+                this.decoderPhase = DecodePhase.READ_FIXED_LENGTH_CONTENT;
+            } else {
+                this.decoderPhase = this.contentLength == 0 ? DecodePhase.READ_END : unspecifiedLength;
+            }
+        }
+
+        final HttpContent readContent(ByteBuf input, int maxChunkSize) {
+            boolean fixed = this.decoderPhase == DecodePhase.READ_FIXED_LENGTH_CONTENT;
+            long remaining = (fixed ? this.contentLength : this.currentChunkSize) - this.bytesRead;
+            int length = (int) Math.min(remaining, Math.min(input.readableBytes(), maxChunkSize));
+            if (length <= 0) {
+                return null;
+            }
+
+            ByteBuf content = input.slice(0, length);
+            input.skipReadableBytes(length);
+            markReaderDeferred(input);
+            this.bytesRead += length;
+            // Chunked bodies end after the trailers, never at a data chunk boundary.
+            return fixed && length == remaining ? HttpObjectUtils.newLastContent(content) : HttpObjectUtils.newContent(content);
+        }
+
+        final TrailerHttpHeaders readTrailers(ProtoRcvQueue<ByteBuf> src, int maxHeaderSize, boolean unfold) {
+            if (this.pendingHeaders == null) {
+                this.pendingHeaders = HttpObjectUtils.newTrailers();
+            }
+            boolean complete = this.scanner.scanHeaderLines(src, this.pendingHeaders, maxHeaderSize, unfold, true, (headers, line, nameStart, nameLength, valueStart, valueLength) -> {
+                HttpHeaderUtils.validateInboundFramingTrailers(line, nameStart, nameLength);
+                headers.addDecodedHeader(line, nameStart, nameLength, valueStart, valueLength);
+            });
+            if (!complete) {
+                return null;
+            }
+
+            DefaultTrailerHttpHeaders trailers = (DefaultTrailerHttpHeaders) this.pendingHeaders;
+            trailers.streamId(this.currentMessage.streamId());
+            this.pendingHeaders = null;
+            return trailers;
+        }
+
+        final void offer(ProtoSndQueue<HttpObject> dst, HttpObject part) throws ProtoFullException {
+            boolean offered = dst.offerMessage(part);
+            if (part == this.currentMessage) {
+                this.currentMessageOwned = false;
+            }
+            if (part == this.pendingHeaders) {
+                this.pendingHeaders = null;
+            }
+            if (!offered) {
+                part.release();
+                throw ProtoFullException.INSTANCE;
+            }
+
+            if (part instanceof LastHttpContent) {
+                this.messageComplete = true;
+                this.decoderPhase = DecodePhase.READ_END;
+            } else if (this.decoderPhase == DecodePhase.READ_CHUNKED_CONTENT && this.bytesRead == this.currentChunkSize) {
+                this.decoderPhase = DecodePhase.READ_CHUNK_DELIMITER;
+            }
+        }
+
         final boolean readChunkSize(ProtoRcvQueue<ByteBuf> src, int limit) {
             ByteBuf line = this.scanner.readChunkSizeLine(src, limit);
             if (line == null) {
@@ -952,7 +1022,7 @@ class HttpContextImpl implements HttpContext {
 
                 this.currentChunkSize = this.readChunkSizeValue(line, end - 1, limit);
                 this.bytesRead = 0;
-                this.chunkSizeReady = true;
+                this.decoderPhase = this.currentChunkSize == 0 ? DecodePhase.READ_HEADER_TRAILER : DecodePhase.READ_CHUNKED_CONTENT;
                 return true;
             } finally {
                 this.scanner.consumeFramingLine(line, end + 1);
@@ -1021,7 +1091,7 @@ class HttpContextImpl implements HttpContext {
                 markReaderDeferred(input);
                 if (this.chunkDelimiterCR && next == '\n') {
                     this.chunkDelimiterCR = false;
-                    this.chunkDelimiterReady = true;
+                    this.decoderPhase = DecodePhase.READ_CHUNK_SIZE;
                     return true;
                 }
                 if (next != '\r' || this.chunkDelimiterCR) {
@@ -1067,9 +1137,6 @@ class HttpContextImpl implements HttpContext {
     }
 
     public static class RequestDecodeState extends DecodeState<HttpRequest> {
-        boolean               inputEnded;
-        /** RFC 9112 Section 2.2 tolerates a small number of empty lines before the request line. */
-        int                   leadingEmptyLines;
         boolean               hostSeen;
         boolean               contentLengthRequired;
         HttpProtocolException pendingError;
@@ -1098,15 +1165,10 @@ class HttpContextImpl implements HttpContext {
     }
 
     public static class ResponseDecodeState extends DecodeState<HttpResponse> {
-        /** RFC 9112 Section 2.2 tolerates a small number of empty lines before the status line. */
-        int     leadingEmptyLines;
-        int     statusPrefixState;
-        // EOF belongs to the connection and survives each completed response reset.
-        boolean inputEnded;
-        boolean bodyForbidden;
-        boolean informational;
-        boolean tunnel;
-        boolean switching;
+        int        statusPrefixState;
+        HttpStatus status;
+        boolean    bodyForbidden;
+        boolean    tunnel;
         private ByteBuf statusPrefix;
 
         ByteBuf statusPrefix() {
@@ -1158,9 +1220,8 @@ class HttpContextImpl implements HttpContext {
             this.releaseStatusPrefix();
             this.statusPrefixState = 0;
             this.bodyForbidden = false;
-            this.informational = false;
+            this.status = null;
             this.tunnel = false;
-            this.switching = false;
         }
     }
 
@@ -1173,44 +1234,33 @@ class HttpContextImpl implements HttpContext {
     }
 
     public static class EncodeState extends FramingState implements Http1Writer.FieldObserver {
+        // Keep the immutable start-line values. The original message may already be released.
+        private HttpMethod requestMethod;
         HttpVersion requestVersion;
-        boolean     failed;
-        boolean     trailerStarted = false;
+        HttpStatus  status;
         boolean     bodyForbidden;
-        boolean     suppressFraming;
-        boolean     informational;
         boolean     tunnel;
-        boolean     switching;
-        boolean     upgradeRequired;
-        boolean     partialContent;
-        private String partialContentType;
-        private String partialContentRange;
-        String requiredChallengeField;
-        private boolean challengeSeen;
-        boolean allowRequired;
-        private boolean allowSeen;
-        boolean emptyContentResponse;
+        boolean     failed;
+        boolean     closePending;
         private EncodePhase phase = EncodePhase.INITIAL;
-        private boolean     request;
-        private boolean     hostSeen;
-        private boolean     teSeen;
-        private boolean     traceRequest;
-        private boolean     contentLengthRequired;
-        private boolean     optionsRequest;
-        private boolean     validContentType;
-        private boolean     connectRequest;
-        private String      targetAuthority;
-        private boolean     closeDelimited;
         private boolean     closeAfterMessage;
-        boolean closePending;
-        private long writtenBytes;
-        private long singletonFields;
+        private long        writtenBytes;
+        private long        singletonFields;
+
+        private boolean hostSeen;
+        private boolean teSeen;
+        private boolean validContentType;
+        private String  targetAuthority;
+        private String  partialContentType;
+        private String  partialContentRange;
+        private boolean challengeSeen;
+        private boolean allowSeen;
 
         private final List<ByteBuf>                 outputs = new ArrayList<>(4);
         private       ProtoRcvQueueView<HttpObject> pendingInput;
         private       int                           outputIndex;
 
-        void begin(HttpVersion version, boolean request) {
+        void begin(HttpVersion version) {
             if (this.phase != EncodePhase.INITIAL) {
                 throw new HttpProtocolStateException("new HTTP message before the previous message has ended");
             }
@@ -1219,7 +1269,6 @@ class HttpContextImpl implements HttpContext {
             this.failed = false;
             this.closePending = false;
             this.protocolVersion = version;
-            this.request = request;
             this.phase = EncodePhase.HEADERS;
         }
 
@@ -1230,15 +1279,12 @@ class HttpContextImpl implements HttpContext {
         }
 
         void beginRequest(HttpRequest request) {
-            this.begin(request.protocolVersion(), true);
-            this.traceRequest = HttpMethod.TRACE.equals(request.method());
-            this.contentLengthRequired = HttpVersion.HTTP_1_0.equals(this.protocolVersion) && HttpMethod.POST.equals(request.method());
-            this.optionsRequest = HttpMethod.OPTIONS.equals(request.method());
-            this.connectRequest = HttpMethod.CONNECT.equals(request.method());
+            this.begin(request.protocolVersion());
+            this.requestMethod = request.method();
 
             String target = request.uri();
             boolean notOriginForm = StringUtils.isNotEmpty(target) && target.charAt(0) != '/';
-            if (notOriginForm && !StringUtils.equals(target, "*") && !HttpMethod.CONNECT.equals(request.method())) {
+            if (notOriginForm && !StringUtils.equals(target, "*") && !HttpMethod.CONNECT.equals(this.requestMethod)) {
                 int start = target.indexOf(':') + 1;
                 this.targetAuthority = "";
                 if (start > 0 && target.startsWith("//", start)) {
@@ -1255,6 +1301,21 @@ class HttpContextImpl implements HttpContext {
             }
         }
 
+        boolean suppressFraming() {
+            return this.status != null && (this.status.isInformational() || this.status.code() == 204 || this.tunnel);
+        }
+
+        private boolean partialContent() {
+            return this.status != null && this.status.code() == 206 && !this.tunnel && this.protocolVersion != HttpVersion.HTTP_0_9;
+        }
+
+        private String requiredChallengeField() {
+            if (this.status == null || this.protocolVersion == HttpVersion.HTTP_0_9) {
+                return null;
+            }
+            return HttpHeaderUtils.requiredAuthenticationChallenge(this.status.codeAsString());
+        }
+
         @Override
         public void fieldEncoded(String name, ByteBuf buffer, int offset, int length) {
             this.singletonFields = HttpHeaderUtils.addSingletonField(this.singletonFields, name, false);
@@ -1266,27 +1327,28 @@ class HttpContextImpl implements HttpContext {
             }
 
             // Select likely field names by length before comparing their text.
+            boolean request = this.requestMethod != null;
             int nameLength = name.length();
             switch (nameLength) {
                 case 2:
-                    if (this.request && StringUtils.equalsIgnoreCase(HttpHeaderNames.TE, name)) {
+                    if (request && StringUtils.equalsIgnoreCase(HttpHeaderNames.TE, name)) {
                         buffer.markWriter();
                         HttpHeaderUtils.validateRequestTe(buffer, offset, length);
                         this.teSeen = true;
                     }
                     return;
                 case 4:
-                    if (!this.request || !StringUtils.equalsIgnoreCase(HttpHeaderNames.HOST, name)) {
+                    if (!request || !StringUtils.equalsIgnoreCase(HttpHeaderNames.HOST, name)) {
                         return;
                     }
                     break;
                 case 5:
-                    if (this.allowRequired && StringUtils.equalsIgnoreCase(HttpHeaderNames.ALLOW, name)) {
+                    if (this.status != null && this.status.code() == 405 && StringUtils.equalsIgnoreCase(HttpHeaderNames.ALLOW, name)) {
                         this.allowSeen = true;
                     }
                     return;
                 case 6:
-                    if (this.request && StringUtils.equalsIgnoreCase(HttpHeaderNames.EXPECT, name)) {
+                    if (request && StringUtils.equalsIgnoreCase(HttpHeaderNames.EXPECT, name)) {
                         buffer.markWriter();
                         this.expectContinue |= HttpCharSequences.containsTokenIgnoreCase(buffer, offset, length, "100-continue");
                     }
@@ -1307,15 +1369,15 @@ class HttpContextImpl implements HttpContext {
                     }
                     return;
                 case 12:
-                    if ((this.optionsRequest || this.partialContent) && StringUtils.equalsIgnoreCase(HttpHeaderNames.CONTENT_TYPE, name)) {
+                    if ((HttpMethod.OPTIONS.equals(this.requestMethod) || this.partialContent()) && StringUtils.equalsIgnoreCase(HttpHeaderNames.CONTENT_TYPE, name)) {
                         buffer.markWriter();
                         String value = buffer.getString(offset, length, StandardCharsets.ISO_8859_1);
-                        if (this.optionsRequest) {
+                        if (HttpMethod.OPTIONS.equals(this.requestMethod)) {
                             this.validContentType = HttpHeaderUtils.validOptionsContentType(value);
                         } else {
                             this.partialContentType = value;
                         }
-                    } else if (this.request && StringUtils.equalsIgnoreCase(HttpHeaderNames.MAX_FORWARDS, name)) {
+                    } else if (request && StringUtils.equalsIgnoreCase(HttpHeaderNames.MAX_FORWARDS, name)) {
                         buffer.markWriter();
                         String value = buffer.getString(offset, length, StandardCharsets.ISO_8859_1);
                         if (HttpHeaderUtils.normalizeMaxForwards(value) == null) {
@@ -1324,7 +1386,7 @@ class HttpContextImpl implements HttpContext {
                     }
                     return;
                 case 13:
-                    if (this.partialContent && StringUtils.equalsIgnoreCase(HttpHeaderNames.CONTENT_RANGE, name)) {
+                    if (this.partialContent() && StringUtils.equalsIgnoreCase(HttpHeaderNames.CONTENT_RANGE, name)) {
                         buffer.markWriter();
                         this.partialContentRange = buffer.getString(offset, length, StandardCharsets.ISO_8859_1);
                     }
@@ -1336,11 +1398,12 @@ class HttpContextImpl implements HttpContext {
                     break;
                 case 16:
                 case 18:
-                    if (this.requiredChallengeField != null && StringUtils.equalsIgnoreCase(this.requiredChallengeField, name)) {
+                    String requiredChallengeField = this.requiredChallengeField();
+                    if (requiredChallengeField != null && StringUtils.equalsIgnoreCase(requiredChallengeField, name)) {
                         buffer.markWriter();
                         String value = buffer.getString(offset, length, StandardCharsets.ISO_8859_1);
                         if (!HttpHeaderUtils.hasValidAuthenticationChallenges(value)) {
-                            throw new HttpProtocolStateException("invalid challenge in " + this.requiredChallengeField);
+                            throw new HttpProtocolStateException("invalid challenge in " + requiredChallengeField);
                         }
                         this.challengeSeen = true;
                     }
@@ -1382,7 +1445,7 @@ class HttpContextImpl implements HttpContext {
             } else if (nameLength == HttpHeaderNames.CONTENT_LENGTH.length()) {
                 this.readContentLength(buffer, offset, end - offset);
             } else {
-                if (!this.request && HttpVersion.HTTP_1_0.equals(this.requestVersion)) {
+                if (!request && HttpVersion.HTTP_1_0.equals(this.requestVersion)) {
                     throw new HttpProtocolStateException("Transfer-Encoding requires an HTTP/1.1 request");
                 }
                 this.readTransferEncoding(buffer, offset, end - offset, false);
@@ -1391,51 +1454,67 @@ class HttpContextImpl implements HttpContext {
 
         void finishHeaders() {
             this.requireHeaders();
-            if (this.request && HttpVersion.HTTP_1_1.equals(this.protocolVersion) && !this.hostSeen) {
+            boolean request = this.requestMethod != null;
+            if (request && HttpVersion.HTTP_1_1.equals(this.protocolVersion) && !this.hostSeen) {
                 throw new HttpProtocolStateException("missing Host field in an outbound HTTP/1.1 request");
             }
-            if (this.contentLengthRequired && this.contentLength < 0) {
+            if (HttpVersion.HTTP_1_0.equals(this.protocolVersion) && HttpMethod.POST.equals(this.requestMethod) && this.contentLength < 0) {
                 throw new HttpProtocolStateException("missing Content-Length field in an outbound HTTP/1.0 POST request");
             }
-            if (this.traceRequest && this.contentLength > 0) {
+            if (HttpMethod.TRACE.equals(this.requestMethod) && this.contentLength > 0) {
                 throw new HttpProtocolStateException("TRACE requests must not contain content");
             }
 
             this.checkOptionsContent(this.contentLength);
-            if (this.connectRequest && (this.contentLength > 0 || this.transferEncoding)) {
+            if (HttpMethod.CONNECT.equals(this.requestMethod) && (this.contentLength > 0 || this.transferEncoding)) {
                 throw new HttpProtocolStateException("CONNECT requests must not encode HTTP content");
             }
-            if (this.emptyContentResponse && this.contentLength > 0) {
+            // 205 still uses ordinary message framing but forbids nonempty content.
+            if (this.status != null && this.status.code() == 205 && !this.tunnel && this.contentLength > 0) {
                 throw new HttpProtocolStateException("205 responses must not declare nonempty content");
             }
             if (this.upgrade != null && !this.connectionUpgrade) {
                 throw new HttpProtocolStateException("Upgrade requires a Connection: upgrade option");
             }
-            if (this.upgradeRequired && (this.upgrade == null || !this.upgrade.hasProtocols())) {
-                throw new HttpProtocolStateException("426 requires a nonempty Upgrade field");
-            }
-            if (this.requiredChallengeField != null && !this.challengeSeen) {
-                throw new HttpProtocolStateException("missing required " + this.requiredChallengeField + " challenge");
-            }
-            if (this.allowRequired && !this.allowSeen) {
-                throw new HttpProtocolStateException("405 requires an Allow field");
-            }
-            if (this.partialContent) {
-                this.configurePartialContent();
+            if (this.status != null && this.protocolVersion != HttpVersion.HTTP_0_9) {
+                this.validateResponseHeaders();
             }
             if (this.teSeen && !this.connectionTe) {
                 throw new HttpProtocolStateException("TE requires a Connection: TE option");
             }
-            if (this.transferEncoding && !this.chunked && (this.request || this.chunkedSeen)) {
+            if (this.transferEncoding && !this.chunked && (request || this.chunkedSeen)) {
                 throw new HttpProtocolStateException("outbound chunked coding must be final");
             }
-            if (this.request && this.expectContinue && !this.chunked && this.contentLength <= 0) {
+            if (request && this.expectContinue && !this.chunked && this.contentLength <= 0) {
                 throw new HttpProtocolStateException("100-continue requires request content");
             }
 
-            boolean responseNeedsFraming = !this.request && !this.bodyForbidden && !this.suppressFraming;
-            this.closeDelimited = responseNeedsFraming && !this.chunked && this.contentLength < 0;
             this.phase = EncodePhase.BODY;
+        }
+
+        private void validateResponseHeaders() {
+            switch (this.status.code()) {
+                case 206 -> {
+                    if (!this.tunnel) {
+                        this.configurePartialContent();
+                    }
+                }
+                case 401, 407 -> {
+                    if (!this.challengeSeen) {
+                        throw new HttpProtocolStateException("missing required " + this.requiredChallengeField() + " challenge");
+                    }
+                }
+                case 405 -> {
+                    if (!this.allowSeen) {
+                        throw new HttpProtocolStateException("405 requires an Allow field");
+                    }
+                }
+                case 426 -> {
+                    if (this.upgrade == null || !this.upgrade.hasProtocols()) {
+                        throw new HttpProtocolStateException("426 requires a nonempty Upgrade field");
+                    }
+                }
+            }
         }
 
         private void configurePartialContent() {
@@ -1453,7 +1532,12 @@ class HttpContextImpl implements HttpContext {
             }
         }
 
-        void beginTrailers(HttpHeaders headers) {
+        boolean hasTrailers() {
+            return this.phase == EncodePhase.TRAILERS;
+        }
+
+        /** Returns whether this block must write the zero chunk before the trailer fields. */
+        boolean beginTrailers(HttpHeaders headers) {
             boolean outsideBodyOrTrailers = (this.phase != EncodePhase.BODY && this.phase != EncodePhase.TRAILERS);
             if (outsideBodyOrTrailers || !this.chunked || this.bodyForbidden) {
                 throw new HttpProtocolStateException("trailers require a completed chunked header section");
@@ -1462,15 +1546,17 @@ class HttpContextImpl implements HttpContext {
             HttpHeaderUtils.validateOutgoingTrailer(headers);
             this.singletonFields = HttpHeaderUtils.addSingletonFields(this.singletonFields, headers, false);
             this.checkTraceFields(headers);
-            if (this.request && this.expectContinue && this.writtenBytes == 0) {
+            if (this.requestMethod != null && this.expectContinue && this.writtenBytes == 0) {
                 throw new HttpProtocolStateException("100-continue requires request content");
             }
 
+            boolean first = this.phase == EncodePhase.BODY;
             this.phase = EncodePhase.TRAILERS;
+            return first;
         }
 
         void checkTraceFields(HttpHeaders headers) {
-            if (this.traceRequest) {
+            if (HttpMethod.TRACE.equals(this.requestMethod)) {
                 headers.forEachHeader((name, value, sensitive) -> {
                     if (sensitive || StringUtils.equalsIgnoreCase(HttpHeaderNames.AUTHORIZATION, name) || StringUtils.equalsIgnoreCase(HttpHeaderNames.PROXY_AUTHORIZATION, name) || StringUtils.equalsIgnoreCase(HttpHeaderNames.COOKIE, name)) {
                         throw new HttpProtocolStateException("TRACE requests must not contain sensitive fields");
@@ -1480,7 +1566,7 @@ class HttpContextImpl implements HttpContext {
         }
 
         private void checkOptionsContent(long length) {
-            if (this.optionsRequest && length > 0 && !this.validContentType) {
+            if (HttpMethod.OPTIONS.equals(this.requestMethod) && length > 0 && !this.validContentType) {
                 throw new HttpProtocolStateException("OPTIONS content requires a valid Content-Type");
             }
         }
@@ -1492,15 +1578,15 @@ class HttpContextImpl implements HttpContext {
             if (this.phase != EncodePhase.BODY && !(this.phase == EncodePhase.TRAILERS && last && size == 0)) {
                 throw new HttpProtocolStateException("HTTP content outside the body section");
             }
-            if (this.traceRequest && size > 0) {
+            if (HttpMethod.TRACE.equals(this.requestMethod) && size > 0) {
                 throw new HttpProtocolStateException("TRACE requests must not contain content");
             }
 
             this.checkOptionsContent(size);
-            if (this.bodyForbidden || this.suppressFraming) {
+            if (this.bodyForbidden || this.suppressFraming()) {
                 return;
             }
-            if (this.emptyContentResponse && size > 0) {
+            if (this.status != null && this.status.code() == 205 && size > 0) {
                 throw new HttpProtocolStateException("205 responses must not contain content");
             }
             if (size > Long.MAX_VALUE - this.writtenBytes) {
@@ -1508,12 +1594,12 @@ class HttpContextImpl implements HttpContext {
             }
 
             long total = this.writtenBytes + size;
-            boolean waitingForContinue = this.request && this.expectContinue;
+            boolean waitingForContinue = this.requestMethod != null && this.expectContinue;
             if (waitingForContinue && last && total == 0) {
                 throw new HttpProtocolStateException("100-continue requires request content");
             }
 
-            long expected = this.chunked ? -1 : this.contentLength < 0 && this.request ? 0 : this.contentLength;
+            long expected = this.chunked ? -1 : this.contentLength < 0 && this.requestMethod != null ? 0 : this.contentLength;
             if (expected >= 0) {
                 if (total > expected || last && total != expected) {
                     throw new HttpProtocolStateException("HTTP content does not match Content-Length");
@@ -1523,7 +1609,7 @@ class HttpContextImpl implements HttpContext {
         }
 
         void finishMessage() {
-            boolean close = this.closeDelimited || this.closeAfterMessage;
+            boolean close = this.closeAfterMessage;
             this.reset();
             if (close) {
                 // A terminal response cannot be followed by another HTTP message on this connection.
@@ -1579,35 +1665,22 @@ class HttpContextImpl implements HttpContext {
             this.protocolVersion = null;
             this.requestVersion = null;
             this.phase = EncodePhase.INITIAL;
-            this.request = false;
-            this.hostSeen = false;
-            this.teSeen = false;
-            this.traceRequest = false;
-            this.contentLengthRequired = false;
-            this.optionsRequest = false;
-            this.validContentType = false;
-            this.connectRequest = false;
-            this.targetAuthority = null;
-            this.closeDelimited = false;
+            this.requestMethod = null;
+            this.status = null;
+            this.bodyForbidden = false;
+            this.tunnel = false;
             this.closeAfterMessage = false;
             this.closePending = false;
             this.writtenBytes = 0;
-            this.trailerStarted = false;
             this.singletonFields = 0;
-            this.bodyForbidden = false;
-            this.suppressFraming = false;
-            this.informational = false;
-            this.tunnel = false;
-            this.switching = false;
-            this.upgradeRequired = false;
-            this.partialContent = false;
+            this.hostSeen = false;
+            this.teSeen = false;
+            this.validContentType = false;
+            this.targetAuthority = null;
             this.partialContentType = null;
             this.partialContentRange = null;
-            this.requiredChallengeField = null;
             this.challengeSeen = false;
-            this.allowRequired = false;
             this.allowSeen = false;
-            this.emptyContentResponse = false;
         }
 
         void releaseAndReset() {

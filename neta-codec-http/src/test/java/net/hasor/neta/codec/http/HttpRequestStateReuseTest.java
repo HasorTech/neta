@@ -51,7 +51,7 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
                 assertFalse(state.chunked);
                 assertEquals(-1, state.contentLength);
                 assertEquals(0, state.bytesRead);
-                assertFalse(state.currentHeadersTrailer);
+                assertNull(state.pendingHeaders);
                 assertEquals(1, state.packetSequence);
 
                 List<HttpObject> end = receiveAndIntBound(pipe, ascii("Host: example.test\r\nContent-Length: 2\r\n\r\nxy"));
@@ -130,13 +130,11 @@ public class HttpRequestStateReuseTest extends AbstractHttpTest {
         assertEquals(-1, state.contentLength);
         assertEquals(0, state.bytesRead);
         assertEquals(0, state.packetSequence);
-        assertFalse(state.currentHeadersTrailer);
-        assertFalse(state.chunkSizeReady);
-        assertFalse(state.chunkDelimiterReady);
-        assertFalse(state.trailerComplete);
-        assertFalse(state.emitEmptyEndContent);
+        assertEquals(0, state.currentChunkSize);
+        assertFalse(state.chunkDelimiterCR);
+        assertFalse(state.messageComplete);
         assertNull(state.currentMessage);
-        assertNull(state.currentHeaders);
+        assertNull(state.pendingHeaders);
         assertNull(state.headerEntries);
     }
 }

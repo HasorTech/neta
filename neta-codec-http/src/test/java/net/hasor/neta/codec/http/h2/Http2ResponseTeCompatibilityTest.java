@@ -288,10 +288,8 @@ public class Http2ResponseTeCompatibilityTest extends AbstractHttp2Test {
     }
 
     private VirtualPipe open(NetManager neta, boolean server, boolean compatible) throws Throwable {
-        Http2ObjectDuplex codec = new Http2ObjectDuplex(server);
-        if (compatible) {
-            codec.ignoreResponseTe(true);
-        }
+        Http2Settings settings = Http2Settings.defaultLocalSettings(server).ignoreResponseTe(compatible);
+        Http2ObjectDuplex codec = new Http2ObjectDuplex(server, settings);
         VrtSoConfig config = server ? VrtSoConfig.asServer() : VrtSoConfig.asClient();
         VirtualPipe pipe = openVirtualPipe(neta, context -> context.addLast("h2", codec), config);
         free(receiveAndOutBound(pipe, Http2Frame.settings(0, new byte[0]), Http2Frame.settingsAck()));

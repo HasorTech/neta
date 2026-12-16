@@ -92,7 +92,7 @@ public class Http2ObjectStreamManager implements ProtoDuplex<HttpObject, HttpObj
         // The local side can already be closed (notably h2c stream 1). The codec
         // can also retire a completed stream before this marker reaches us.
         Http2Stream stream = this.connection.getStream(streamId);
-        if (stream == null || stream.state() == Http2StreamState.CLOSED || stream.state() == Http2StreamState.HALF_CLOSED_LOCAL) {
+        if (stream == null || !stream.canSendData()) {
             this.control.requestClose(key);
         }
     }

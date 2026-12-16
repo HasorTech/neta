@@ -17,6 +17,7 @@ package net.hasor.neta.codec.http.h3.frames;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.quic.QuicVarInt;
 import net.hasor.neta.codec.http.h3.Http3CodecTestSupport;
 import net.hasor.neta.codec.http.h3.Http3Frame;
@@ -36,15 +37,20 @@ class Http3FrameEncoderTest extends Http3CodecTestSupport {
     private String encode(Http3Frame... frames) throws Throwable {
         Http3FrameEncoder encoder = new Http3FrameEncoder(SERVER_H3_SETTINGS);
         ProtoContext context = openCodecContext();
-        SimpleProtoRcvQueue<Http3Frame> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<Http3Frame> in = new ProtoQueue<>(-1);
         SimpleProtoSndQueue<ByteBuf> out = new SimpleProtoSndQueue<>();
         for (Http3Frame frame : frames) {
-            in.add(frame);
+            in.offerMessage(frame);
         }
         assertEquals(ProtoStatus.Next, encoder.onMessage(context, in, out));
         assertFalse(in.hasMore());
         assertEquals(1, out.size(), "without QUIC transport the frames of one round share one buffer");
-        return toHex(out.poll());
+        ByteBuf bytes = out.poll();
+        try {
+            return toHex(bytes);
+        } finally {
+            bytes.release();
+        }
     }
 
     @Test
@@ -118,17 +124,22 @@ class Http3FrameEncoderTest extends Http3CodecTestSupport {
     void encoderWaitsWhenTheOutputQueueIsFull() throws Throwable {
         Http3FrameEncoder encoder = new Http3FrameEncoder(SERVER_H3_SETTINGS);
         ProtoContext context = openCodecContext();
-        SimpleProtoRcvQueue<Http3Frame> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<Http3Frame> in = new ProtoQueue<>(-1);
         BoundedProtoSndQueue<ByteBuf> out = new BoundedProtoSndQueue<>(1);
-        in.add(Http3Frame.headers(0, true, hex("d1")));
+        in.offerMessage(Http3Frame.headers(0, true, hex("d1")));
         out.offerMessage(buf(new byte[0]));
 
         assertEquals(ProtoStatus.Next, encoder.onMessage(context, in, out));
         assertEquals(1, in.queueSize(), "the frame waits for a free slot");
-        out.poll();
+        out.poll().release();
 
         assertEquals(ProtoStatus.Next, encoder.onMessage(context, in, out));
-        assertEquals("0101d1", toHex(out.poll()));
+        ByteBuf bytes = out.poll();
+        try {
+            assertEquals("0101d1", toHex(bytes));
+        } finally {
+            bytes.release();
+        }
         assertFalse(in.hasMore());
     }
 }

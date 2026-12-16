@@ -7,7 +7,6 @@
  */
 package net.hasor.neta.codec.http.h3.interop;
 import java.io.IOException;
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
@@ -46,12 +45,6 @@ public class Http3UdpProtocolTest {
     private NetManager neta;
     private int        port;
 
-    private static int findFreePort() throws IOException {
-        try (DatagramSocket ss = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
-            return ss.getLocalPort();
-        }
-    }
-
     private static ByteBuf toBody(String text) {
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(text.length() + 16);
         buf.writeString(text, StandardCharsets.UTF_8);
@@ -68,8 +61,6 @@ public class Http3UdpProtocolTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        Thread.sleep(50);
-        port = findFreePort();
         neta = new NetManager();
     }
 
@@ -91,7 +82,7 @@ public class Http3UdpProtocolTest {
         };
         UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(65535);
-        neta.bind(new InetSocketAddress("127.0.0.1", port), serverProto, udpConfig);
+        port = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, udpConfig).getListenPort();
     }
 
     /**

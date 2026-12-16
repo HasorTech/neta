@@ -198,6 +198,43 @@ public class Http1ConnectManualAdmissionTest extends Http1ConnectManualModeTestS
 
     @Test
     @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void retriedConnectUsesTheNewRequestsCloseOption() throws Throwable {
+        autoCloseNeta(manager -> {
+            try (Harness h = new Harness(manager)) {
+                h.connect(null);
+                h.receive("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+                h.rejectReset();
+
+                // A retry may be built from text instead of the predefined method constant.
+                HttpMethod method = new HttpMethod("CONNECT");
+                h.send(new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, "target.example:443"));
+                h.rejectReset();
+                h.send(connectHeaders("close"));
+                h.mode(true);
+                h.raw();
+            }
+        });
+    }
+
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void equivalentHttp11ConnectStillRequiresConfirmation() throws Throwable {
+        autoCloseNeta(manager -> {
+            try (Harness h = new Harness(manager)) {
+                HttpVersion version = new HttpVersion("HTTP", 1, 1, true);
+                h.send(new DefaultHttpRequest(version, new HttpMethod("CONNECT"), "target.example:443"));
+                h.send(connectHeaders(null));
+                h.rejectReset();
+
+                h.receive("HTTP/1.1 200 Connected\r\n\r\n");
+                h.mode(true);
+                h.raw();
+            }
+        });
+    }
+
+    @Test
+    @Timeout(value = 15000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void aDifferentRequestsCloseOptionDoesNotAuthorizeConnectPayload() throws Throwable {
         autoCloseNeta(manager -> {
             try (Harness h = new Harness(manager)) {

@@ -107,9 +107,7 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
     private boolean                 currentFin;
     private boolean                 currentHasMeta;
     private boolean                 failed;
-    private boolean                 inputClosing;
-    private boolean                 localClosing;
-    private boolean                 remoteClosing;
+    private SoInputCloseEvent       inputClose;
     private CompletableFuture<Void> closeCompletion;
 
     /**
@@ -162,9 +160,7 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
         if (event.getData() instanceof SoInputCloseEvent close) {
-            this.inputClosing = true;
-            this.localClosing = close.isLocal();
-            this.remoteClosing = !close.isLocal();
+            this.inputClose = close;
             try {
                 // The end of the stream is acknowledged only after every buffered frame has been delivered.
                 this.closeCompletion = close.defer();
@@ -195,7 +191,8 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
             while (src.hasMore()) {
                 ByteBuf input = src.peekMessage();
                 // Nothing follows the last buffered message once the peer has finished the stream.
-                boolean whole = quicCarrier ? this.remoteClosing && src.queueSize() == 1 : this.fallbackMeta.isEmpty();
+                boolean whole = quicCarrier ? this.inputClose != null && !this.inputClose.isLocal() && src.queueSize() == 1 //
+                        : this.fallbackMeta.isEmpty();
                 if (this.currentStreamId < 0) {
                     this.beginMessage(quicStream, input, whole);
                     if (this.currentStreamId < 0) {
@@ -206,16 +203,17 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
                 }
 
                 StreamParser parser = this.parserFor(this.currentStreamId);
-                if (!this.drain(parser, input, dst, this.currentFin || whole, channelId, printLog)) {
+                boolean flush = this.currentFin || whole;
+                if (!this.drain(parser, input, dst, flush, channelId, printLog)) {
                     return ProtoStatus.Stop;
                 }
                 this.messageDone(src);
-                if (parser.ended) {
+                if (flush) {
                     this.parsers.remove(parser.streamId);
                 }
             }
 
-            if (this.inputClosing) {
+            if (this.inputClose != null) {
                 Iterator<StreamParser> iterator = this.parsers.values().iterator();
                 while (iterator.hasNext()) {
                     StreamParser parser = iterator.next();
@@ -328,10 +326,8 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
                     byte[] bytes = new byte[readable];
                     input.getBytes(0, bytes, 0, readable);
                     consume(input, readable);
-                    boolean fin = flush;
-                    dst.offerMessage(new Http3Frame(Http3Frame.RAW, parser.streamId, parser.streamType, bytes, 0, readable, fin));
-                    if (fin) {
-                        parser.ended = true;
+                    dst.offerMessage(new Http3Frame(Http3Frame.RAW, parser.streamId, parser.streamType, bytes, 0, readable, flush));
+                    if (flush) {
                         return true;
                     }
                 }
@@ -379,12 +375,11 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
                     dst.offerMessage(new Http3Frame(parser.frameType, parser.streamId, parser.streamType, bytes, 0, count, fin));
                     logFrame(channelId, printLog, parser.frameType, parser.streamId, fin, count);
                     if (fin) {
-                        parser.ended = true;
                         return true;
                     }
                 }
                 case PH_DATA -> {
-                    long left = parser.frameLength - parser.emitted - parser.payloadRead;
+                    long left = parser.frameLength - parser.processed - parser.payloadRead;
                     int available = (int) Math.min(input.readableBytes(), left);
                     if (available < left && !flush) {
                         // Small pieces of a large DATA frame wait until a full batch has arrived.
@@ -396,33 +391,32 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
                         consume(input, available);
                         parser.payloadRead += available;
                     }
-                    boolean frameEnd2 = parser.emitted + parser.payloadRead == parser.frameLength;
-                    if (parser.payloadRead > 0 && (flush || frameEnd2 || parser.payloadRead >= DATA_BATCH_SIZE)) {
+                    boolean frameEnd = parser.processed + parser.payloadRead == parser.frameLength;
+                    if (parser.payloadRead > 0 && (flush || frameEnd || parser.payloadRead >= DATA_BATCH_SIZE)) {
                         if (!dst.hasSlot()) {
                             return false;
                         }
-                        boolean fin = flush && frameEnd2 && input.readableBytes() == 0;
+                        boolean fin = flush && frameEnd && input.readableBytes() == 0;
                         int count = parser.payloadRead;
                         byte[] bytes = parser.payload;
                         parser.payload = null;
                         parser.payloadRead = 0;
-                        parser.emitted += count;
-                        if (frameEnd2) {
+                        parser.processed += count;
+                        if (frameEnd) {
                             parser.phase = PH_FRAME_TYPE;
                         }
                         dst.offerMessage(new Http3Frame(Http3FrameType.DATA, parser.streamId, parser.streamType, bytes, 0, count, fin));
                         logFrame(channelId, printLog, Http3FrameType.DATA, parser.streamId, fin, count);
                         if (fin) {
-                            parser.ended = true;
                             return true;
                         }
                     }
                 }
                 default -> {
-                    int count = (int) Math.min(input.readableBytes(), parser.remaining);
+                    int count = (int) Math.min(input.readableBytes(), parser.frameLength - parser.processed);
                     consume(input, count);
-                    parser.remaining -= count;
-                    if (parser.remaining == 0) {
+                    parser.processed += count;
+                    if (parser.processed == parser.frameLength) {
                         parser.phase = PH_FRAME_TYPE;
                     }
                 }
@@ -448,9 +442,10 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
     /** Checks the announced length and selects how the payload of the frame is received. */
     private void beginPayload(StreamParser parser, long length) {
         long type = parser.frameType;
+        parser.frameLength = length;
+        parser.processed = 0;
         if (!Http3FrameType.isKnown(type)) {
             // Reserved and unknown frame types carry nothing this endpoint has to interpret.
-            parser.remaining = length;
             parser.phase = PH_SKIP;
             return;
         }
@@ -461,10 +456,8 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
             throw new HttpProtocolConnectionException(Http3ErrorCode.H3_FRAME_ERROR, "HTTP/3: " + Http3FrameType.name(type) + " frame of " + length + " bytes exceeds the limit of " + limit);
         }
 
-        parser.frameLength = length;
         parser.payload = null;
         parser.payloadRead = 0;
-        parser.emitted = 0;
         parser.phase = type == Http3FrameType.DATA && length > 0 ? PH_DATA : PH_PAYLOAD;
     }
 
@@ -473,9 +466,8 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
      * @return {@code false} when the output queue has no slot for the remaining events
      */
     private boolean endStream(StreamParser parser, ProtoSndQueue<Http3Frame> dst, long channelId, boolean printLog) throws Throwable {
-        if (this.localClosing) {
+        if (this.inputClose != null && this.inputClose.isLocal()) {
             // The application stopped reading; the stream is abandoned, not finished.
-            parser.ended = true;
             return true;
         }
 
@@ -483,7 +475,6 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
             case PH_STREAM_TYPE, PH_PUSH_ID -> {
                 // RFC 9114 Section 6.2: a peer may close or reset a unidirectional stream
                 // before its type or Push ID has been received.
-                parser.ended = true;
                 return true;
             }
             case PH_OPEN -> {
@@ -509,7 +500,6 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
                     byte[] bytes = parser.payload;
                     parser.payload = null;
                     parser.payloadRead = 0;
-                    parser.emitted += count;
                     dst.offerMessage(new Http3Frame(Http3FrameType.DATA, parser.streamId, parser.streamType, bytes, 0, count, false));
                     logFrame(channelId, printLog, Http3FrameType.DATA, parser.streamId, false, count);
                 }
@@ -525,7 +515,6 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
         if (printLog) {
             logger.info("[H3-RCV-FRAME] ch=" + channelId + " END_OF_STREAM stream=" + parser.streamId + " type=" + Http3StreamType.name(parser.streamType));
         }
-        parser.ended = true;
         return true;
     }
 
@@ -587,6 +576,7 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
     public void onClose(ProtoContext context) {
         this.fallbackMeta.clear();
         this.parsers.clear();
+        this.inputClose = null;
         this.closeCompletion = null;
     }
 
@@ -594,24 +584,21 @@ public class Http3FrameDecoder implements ProtoHandler<ByteBuf, Http3Frame> {
     private static final class StreamParser {
         final long streamId;
         /** 所在 stream 的类型，取值见 {@link Http3StreamType}；单向 stream 的类型读到之前没有意义。 */
-        long    streamType;
-        int     phase;
+        long streamType;
+        int  phase;
         /** 正在读取的可变长整数。 */
-        byte[]  varint     = new byte[8];
-        int     varintRead;
-        int     varintNeed = 1;
+        final byte[] varint = new byte[8];
+        int    varintRead;
+        int    varintNeed;
         /** push stream 的 Push ID。 */
-        byte[]  pushId     = new byte[0];
-        long    frameType;
-        long    frameLength;
+        byte[] pushId = new byte[0];
+        long   frameType;
+        long   frameLength;
         /** 已暂存但尚未输出的负载。 */
-        byte[]  payload;
-        int     payloadRead;
-        /** DATA frame 中已经输出的字节数。 */
-        long    emitted;
-        /** 丢弃中的 frame 剩余字节数。 */
-        long    remaining;
-        boolean ended;
+        byte[] payload;
+        int    payloadRead;
+        /** 已经输出的 DATA 或已经跳过的未知 frame 负载字节数，不含暂存的负载。 */
+        long   processed;
 
         StreamParser(long streamId, boolean uni) {
             this.streamId = streamId;

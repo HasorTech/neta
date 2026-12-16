@@ -14,14 +14,13 @@ final class Http1Upgrade {
     private       boolean      emptyField;
     private       long         requestSequence;
     private       boolean      connectionUpgrade;
-    private       boolean      expectContinue;
-    private       boolean      continued;
+    private       boolean      waitingForContinue;
     private       boolean      requestComplete;
 
     void recordRequest(long sequence, boolean connectionUpgrade, boolean expectContinue) {
         this.requestSequence = sequence;
         this.connectionUpgrade = connectionUpgrade;
-        this.expectContinue = expectContinue;
+        this.waitingForContinue = expectContinue;
     }
 
     boolean matchesRequest(long sequence) {
@@ -33,11 +32,11 @@ final class Http1Upgrade {
     }
 
     boolean isWaitingForContinue() {
-        return this.expectContinue && !this.continued;
+        return this.waitingForContinue;
     }
 
     void markContinued() {
-        this.continued = true;
+        this.waitingForContinue = false;
     }
 
     boolean isRequestComplete() {

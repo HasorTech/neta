@@ -3,7 +3,9 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.codec.http.h1.message;
+import net.hasor.neta.codec.http.HttpBadRequestException;
 import net.hasor.neta.codec.http.HttpMethod;
+import net.hasor.neta.codec.http.HttpUriUtils;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,6 +30,14 @@ public class HttpMethodConformanceTest {
             assertSame(method, HttpMethod.valueOf(method.name()));
             assertSame(method, HttpMethod.valueOf(new StringBuilder(method.name())));
         }
+    }
+
+    @Test
+    public void requestTargetRulesFollowMethodValueAndCase() {
+        HttpUriUtils.validateHttp1RequestTarget("example.test:443", new HttpMethod("CONNECT"));
+        assertThrows(HttpBadRequestException.class, () -> HttpUriUtils.validateHttp1RequestTarget("/", new HttpMethod("CONNECT")));
+        HttpUriUtils.validateHttp1RequestTarget("*", new HttpMethod("OPTIONS"));
+        assertThrows(HttpBadRequestException.class, () -> HttpUriUtils.validateHttp1RequestTarget("*", new HttpMethod("options")));
     }
 
     @Test

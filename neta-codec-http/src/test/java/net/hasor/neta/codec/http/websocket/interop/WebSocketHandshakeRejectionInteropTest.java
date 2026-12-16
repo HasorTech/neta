@@ -114,7 +114,7 @@ public class WebSocketHandshakeRejectionInteropTest {
                 }
 
                 ctx.addLast("http", new HttpServerDuplex());
-                ctx.addLast("handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (request, callback) -> {
+                ctx.addLast("handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (scope, request, callback) -> {
                     if (StringUtils.equals(request.requestPath(), "/accept")) {
                         callback.accept();
                     } else if (expected == HttpStatus.FORBIDDEN) {

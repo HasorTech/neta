@@ -60,8 +60,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
     private final ArrayDeque<HttpObject>    outbox = new ArrayDeque<>();
     private       ProtoSndQueue<HttpObject> downstream;
     private       CompletableFuture<Void>   closeCompletion;
-    private       boolean                   inputClosing;
-    private       boolean                   localClosing;
+    private       SoInputCloseEvent         inputClose;
     private       boolean                   failed;
 
     /**
@@ -101,8 +100,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
         if (event.getData() instanceof SoInputCloseEvent close) {
-            this.inputClosing = true;
-            this.localClosing = close.isLocal();
+            this.inputClose = close;
             try {
                 // The end of the input is acknowledged once every decoded object has been delivered.
                 this.closeCompletion = close.defer();
@@ -133,8 +131,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
             if (this.pending != null) {
                 Http3Frame frame = this.pending;
                 this.pending = null;
-                if (this.blocked(frame)) {
-                    this.pending = frame;
+                if (this.blocked(frame) && this.awaitSection(src)) {
                     return ProtoStatus.Stop;
                 }
             }
@@ -147,7 +144,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
                 // A blocked frame is kept in this.pending and retried on the next pass, it leaves the queue now.
                 boolean waiting = this.blocked(frame);
                 src.skipMessage(1);
-                if (waiting) {
+                if (waiting && this.awaitSection(src)) {
                     return ProtoStatus.Stop;
                 }
                 if (!this.drain(dst)) {
@@ -160,12 +157,15 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
             throw e;
         }
 
-        if (this.inputClosing) {
+        if (this.inputClose != null) {
             if (!this.drain(dst)) {
                 return ProtoStatus.Stop;
             }
-            if (this.localClosing) {
+            if (this.inputClose.isLocal()) {
                 this.inboundAborted("HTTP/3: reading was stopped before the message was complete");
+                if (!this.outbox.isEmpty()) {
+                    return ProtoStatus.Stop;
+                }
             }
             CompletableFuture<Void> completion = this.closeCompletion;
             this.closeCompletion = null;
@@ -174,6 +174,16 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
             }
         }
         return ProtoStatus.Next;
+    }
+
+    /** 对端 FIN 仍需等待 QPACK。本端停止读取时丢弃依赖该字段区段的后续帧。 */
+    private boolean awaitSection(ProtoRcvQueue<Http3Frame> src) {
+        if (this.inputClose == null || !this.inputClose.isLocal()) {
+            return true;
+        }
+        this.cancelPendingSection();
+        src.skipMessage(src.queueSize());
+        return false;
     }
 
     /** 处理一个 frame。返回 {@code true} 表示字段区段还在等待 QPACK 的动态表。 */
@@ -248,17 +258,12 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
             // RFC 9114 Section 4.4: only DATA frames are permitted once CONNECT has completed.
             throw unexpected("HEADERS frame on the CONNECT tunnel " + streamId);
         }
-        boolean trailers = stream.headersReceived && (request || stream.finalResponse);
+        boolean trailers = stream.headersReceived;
         boolean fin = frame.fin();
 
         Http3MessageFields fields = new Http3MessageFields(streamId, request, trailers, this.connection.acceptsExtendedConnect());
-        HttpHeaders headers;
-        try {
-            headers = this.connection.decodeSection(this.context, streamId, frame.payload(), frame.payloadOffset(), frame.payloadLength(), fields, fields::newHeaderBlock);
-        } catch (HttpHeaderTooLargeException tooLarge) {
-            // RFC 9114 Section 4.2.2: a header section above SETTINGS_MAX_FIELD_SECTION_SIZE is not processed.
-            throw new HttpProtocolStreamException(streamId, Http3ErrorCode.H3_REQUEST_CANCELLED, tooLarge.getMessage(), tooLarge);
-        }
+        HttpHeaders headers = this.connection.decodeSection(this.context, streamId, frame.payload(), //
+                frame.payloadOffset(), frame.payloadLength(), fields, fields::newHeaderBlock);
         if (headers == null) {
             // The field section waits for dynamic table entries that are still in flight.
             this.pending = frame;
@@ -267,7 +272,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
 
         boolean handedOver = false;
         try {
-            if (fields.mergeCookies) {
+            if (fields.cookieCount > 1) {
                 HttpHeaderUtils.combineCookieFields(headers);
             }
             if (fields.normalizeContentLength) {
@@ -289,9 +294,8 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
                 stream.headersReceived = true;
                 stream.state(Http3StreamState.OPEN);
                 stream.contentLength = fields.contentLength;
-                stream.lengthApplies = fields.contentLength >= 0;
                 stream.received = 0;
-                stream.request(fields.method, fields.protocol != null);
+                stream.request(fields.method);
 
                 DefaultHttpRequest start = new DefaultHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.valueOf(fields.method), fields.path != null ? fields.path : fields.authority);
                 start.method(start.method(), fields.methodSensitive);
@@ -323,14 +327,12 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
                 }
 
                 stream.headersReceived = true;
-                stream.finalResponse = true;
                 stream.state(Http3StreamState.OPEN);
                 boolean bodyForbidden = stream.isResponseContentForbidden(fields.status);
                 // RFC 9114 Section 4.4: after a 2xx response to CONNECT the stream carries tunnel data.
                 stream.tunnel = stream.isRequestMethod("CONNECT") && fields.status >= 200 && fields.status < 300;
-                stream.contentLength = fields.contentLength;
                 // A response that is defined as never having content may carry a Content-Length anyway.
-                stream.lengthApplies = fields.contentLength >= 0 && !bodyForbidden && !stream.tunnel;
+                stream.contentLength = bodyForbidden || stream.tunnel ? -1L : fields.contentLength;
                 stream.received = 0;
 
                 Http3Response start = new Http3Response(HttpVersion.HTTP_3_0, HttpStatus.valueOf(fields.status), bodyForbidden);
@@ -370,7 +372,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
 
         int length = frame.payloadLength();
         stream.received += length;
-        if (stream.lengthApplies && stream.received > stream.contentLength) {
+        if (stream.contentLength >= 0 && stream.received > stream.contentLength) {
             throw malformed(streamId, "content longer than Content-Length " + stream.contentLength);
         }
         boolean fin = frame.fin();
@@ -403,7 +405,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
     }
 
     private static void checkContentLength(Http3Stream stream) {
-        if (stream.lengthApplies && stream.received != stream.contentLength) {
+        if (stream.contentLength >= 0 && stream.received != stream.contentLength) {
             // RFC 9114 Section 4.1.2: Content-Length must equal the sum of the DATA frame lengths.
             throw malformed(stream.streamId(), "Content-Length " + stream.contentLength + " does not match the " + stream.received + " bytes of content received");
         }
@@ -475,12 +477,7 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
      * 已经开始的最后一个对象（标记为 bad 的 {@code LastHttpContent}）交给应用，未完成的字段区段通知对端回收引用。
      */
     void inboundAborted(String reason) {
-        boolean sectionPending = this.pending != null;
-        this.pending = null;
-        if (sectionPending) {
-            // A field section that was never decoded still holds references in the peer's dynamic table.
-            this.connection.cancelSection(this.streamId());
-        }
+        this.cancelPendingSection();
         Http3Stream stream = this.context != null ? this.context.context(Http3Stream.class) : null;
         if (stream == null || !stream.headersReceived || stream.terminalReceived) {
             return;
@@ -495,9 +492,13 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
         }
     }
 
-    private long streamId() {
-        Http3Stream stream = this.context != null ? this.context.context(Http3Stream.class) : null;
-        return stream != null ? stream.streamId() : -1L;
+    /** 放弃等待中的字段区段时，撤销唤醒登记并通知对端释放动态表引用。 */
+    private void cancelPendingSection() {
+        Http3Frame frame = this.pending;
+        if (frame != null) {
+            this.pending = null;
+            this.connection.cancelSection(this.context, frame.streamId());
+        }
     }
 
     // ========================= 错误与生命周期 =========================
@@ -515,8 +516,9 @@ public class Http3ObjectDecoder implements ProtoHandler<Http3Frame, HttpObject> 
         while (!this.outbox.isEmpty()) {
             this.outbox.poll().release();
         }
-        this.pending = null;
+        this.inputClose = null;
         this.closeCompletion = null;
+        this.cancelPendingSection();
     }
 
     /** 收到的响应：按解码结果决定这个响应是否允许带内容。 */

@@ -9,6 +9,7 @@ package net.hasor.neta.codec.http.websocket;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.SoCloseException;
 
 /**
  * Internal control-message wrapper that re-enters the normal message pipeline.
@@ -47,11 +48,16 @@ final class InternalWebSocketMessage extends AbstractWebSocketMessage {
     Future<?> send(ProtoContext context) {
         Future<?> sent = context.sendData(this);
         sent.onFinal(future -> {
-            if ((future.isCancelled() || future.getCause() != null) && context.getChannel().isClose()) {
-                // Failed sends may still be queued. Reclaim only after pipeline cleanup;
-                // this non-pooled message cannot have been recycled into a different send.
-                context.getChannel().close().onCompleted(closed -> {
-                    synchronized (context.getChannel()) {
+            if (!future.isCancelled() && future.getCause() == null) {
+                return;
+            }
+
+            var channel = context.getChannel();
+            if (future.getCause() instanceof SoCloseException || channel.isClose()) {
+                // Output shutdown can reject the reply before the connection closes. A queued
+                // message still belongs to the pipeline until close has released its queues.
+                channel.onClose(closed -> {
+                    synchronized (closed) {
                         this.release();
                     }
                 });

@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.quic.QuicVarInt;
 import net.hasor.neta.codec.http.HttpProtocolConnectionException;
 import net.hasor.neta.codec.http.h3.*;
@@ -76,28 +77,36 @@ class Http3FrameDecodeBoundaryTest extends Http3CodecTestSupport {
     }
 
     private ProtoStatus feed(long streamId, SimpleProtoSndQueue<Http3Frame> dst, ByteBuf... chunks) throws Throwable {
-        SimpleProtoRcvQueue<ByteBuf> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<ByteBuf> in = new ProtoQueue<>(-1);
         for (int i = 0; i < chunks.length; i++) {
             this.decoder.pushFallbackMeta(streamId, i == chunks.length - 1);
-            in.add(chunks[i]);
+            in.offerMessage(chunks[i]);
         }
-        ProtoStatus status = this.decoder.onMessage(this.context(), in, dst);
-        assertFalse(in.hasMore(), "the decoder consumed its input");
-        return status;
+        try {
+            ProtoStatus status = this.decoder.onMessage(this.context(), in, dst);
+            assertFalse(in.hasMore(), "the decoder consumed its input");
+            return status;
+        } finally {
+            in.clearAndRelease();
+        }
     }
 
     /** 交给解码器一块数据，fin 由参数决定。 */
     private ProtoStatus feedChunk(long streamId, boolean fin, ByteBuf chunk, SimpleProtoSndQueue<Http3Frame> dst) throws Throwable {
-        SimpleProtoRcvQueue<ByteBuf> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<ByteBuf> in = new ProtoQueue<>(-1);
         this.decoder.pushFallbackMeta(streamId, fin);
-        in.add(chunk);
-        ProtoStatus status = this.decoder.onMessage(this.context(), in, dst);
-        assertFalse(in.hasMore(), "the decoder consumed its input");
-        return status;
+        in.offerMessage(chunk);
+        try {
+            ProtoStatus status = this.decoder.onMessage(this.context(), in, dst);
+            assertFalse(in.hasMore(), "the decoder consumed its input");
+            return status;
+        } finally {
+            in.clearAndRelease();
+        }
     }
 
     private ProtoStatus processEmpty(SimpleProtoSndQueue<Http3Frame> dst) throws Throwable {
-        return this.decoder.onMessage(this.context(), new SimpleProtoRcvQueue<>(), dst);
+        return this.decoder.onMessage(this.context(), ProtoQueue.emptyRcv(), dst);
     }
 
     /** 投递输入结束事件，并返回它被推迟的完成 Future。 */
@@ -119,11 +128,11 @@ class Http3FrameDecodeBoundaryTest extends Http3CodecTestSupport {
     @Test
     void messageWithoutMetadataIsACompleteStream() throws Throwable {
         this.reset(true);
-        SimpleProtoRcvQueue<ByteBuf> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<ByteBuf> in = new ProtoQueue<>(-1);
         SimpleProtoSndQueue<Http3Frame> out = new SimpleProtoSndQueue<>();
-        in.add(buf(frame(HEADERS, "d1")));
-        in.add(buf(frame(DATA, "616263")));
-        in.add(buf(EMPTY));
+        in.offerMessage(buf(frame(HEADERS, "d1")));
+        in.offerMessage(buf(frame(DATA, "616263")));
+        in.offerMessage(buf(EMPTY));
 
         assertEquals(ProtoStatus.Next, this.decoder.onMessage(this.context(), in, out));
         assertEquals(List.of(request(HEADERS, true, "d1"), new Http3Frame(DATA, 4, true, hex("616263"))), take(out));
@@ -178,6 +187,16 @@ class Http3FrameDecodeBoundaryTest extends Http3CodecTestSupport {
         ByteBuf head = buf(Arrays.copyOfRange(reserved, 0, 3));
         ByteBuf tail = buf(join(Arrays.copyOfRange(reserved, 3, reserved.length), frame(HEADERS, "d1")));
         assertEquals(List.of(request(HEADERS, true, "d1")), this.feed(0, head, tail));
+    }
+
+    @Test
+    void skippingSplitUnknownFramePreservesDataOnBothSides() throws Throwable {
+        this.reset(true);
+        // 未知帧跨两个缓冲区，前后的 DATA 各自从零开始计算负载。
+        ByteBuf first = buf(join(frame(DATA, "0102"), hex("21 03 aa")));
+        ByteBuf last = buf(join(hex("bb cc"), frame(DATA, "0304")));
+        List<Http3Frame> frames = this.feed(0, first, last);
+        assertEquals(List.of(request(DATA, false, "0102"), request(DATA, true, "0304")), frames);
     }
 
     @Test
@@ -421,9 +440,9 @@ class Http3FrameDecodeBoundaryTest extends Http3CodecTestSupport {
     void decoderWaitsWhenTheOutputQueueIsFull() throws Throwable {
         this.reset(true);
         BoundedProtoSndQueue<Http3Frame> bounded = new BoundedProtoSndQueue<>(1);
-        SimpleProtoRcvQueue<ByteBuf> in = new SimpleProtoRcvQueue<>();
+        ProtoQueue<ByteBuf> in = new ProtoQueue<>(-1);
         this.decoder.pushFallbackMeta(0, false);
-        in.add(buf(join(frame(DATA, "01"), frame(DATA, "02"), frame(DATA, "03"))));
+        in.offerMessage(buf(join(frame(DATA, "01"), frame(DATA, "02"), frame(DATA, "03"))));
 
         assertEquals(ProtoStatus.Stop, this.decoder.onMessage(this.context(), in, bounded));
         assertEquals(1, bounded.size());

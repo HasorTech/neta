@@ -26,7 +26,7 @@ public final class HttpBodyCodingEncoder implements ProtoHandler<HttpObject, Htt
 
     @Override
     public void onInit(String name, int size, ProtoContext context) {
-        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext());
+        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(false));
     }
 
     @Override

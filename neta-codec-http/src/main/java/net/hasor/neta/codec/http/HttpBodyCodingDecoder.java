@@ -38,7 +38,7 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
 
     @Override
     public void onInit(String name, int size, ProtoContext context) {
-        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext());
+        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(false));
     }
 
     @Override
@@ -77,8 +77,13 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
         private final int               maxStageBytes;
         private       byte[]            input;
         private       int               activeStage = -1;
-        private       boolean           closed;
-        private       boolean           finished;
+        private       Lifecycle         lifecycle   = Lifecycle.OPEN;
+
+        private enum Lifecycle {
+            OPEN,
+            FINISHED,
+            CLOSED
+        }
 
         private DecodingStream(List<HttpBodyCoding> decodingOrder, int maxStageBytes, Consumer<ByteBuf> output) {
             if (decodingOrder.isEmpty()) {
@@ -141,10 +146,11 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
 
         /** Asserts that all codings completed and releases their native inflater state. */
         public void finish() {
-            if (this.finished) {
+            if (this.lifecycle == Lifecycle.FINISHED) {
                 return;
             }
             this.ensureOpen();
+            Lifecycle outcome = Lifecycle.CLOSED;
             try {
                 if (this.hasInput()) {
                     throw new IllegalStateException("HTTP body decoder still has pending input");
@@ -152,18 +158,21 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
                 for (Stage stage : this.stages) {
                     stage.finish();
                 }
-                this.finished = true;
+                outcome = Lifecycle.FINISHED;
             } finally {
-                this.close();
+                this.release(outcome);
             }
         }
 
         @Override
         public void close() {
-            if (this.closed) {
-                return;
+            if (this.lifecycle == Lifecycle.OPEN) {
+                this.release(Lifecycle.CLOSED);
             }
-            this.closed = true;
+        }
+
+        private void release(Lifecycle outcome) {
+            this.lifecycle = outcome;
             this.activeStage = -1;
             this.input = null;
             for (Stage stage : this.stages) {
@@ -172,7 +181,7 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
         }
 
         private void ensureOpen() {
-            if (this.closed) {
+            if (this.lifecycle != Lifecycle.OPEN) {
                 throw new IllegalStateException("HTTP body decoder is closed");
             }
         }
@@ -250,12 +259,11 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
             private       long           decodedBytes;
 
             // The gzip header and trailer can span input buffers. Optional strings are scanned in place.
-            private int     headerBytes;
-            private int     headerFlags;
-            private int     extraRemaining;
-            private int     fieldBytes;
-            private long    fieldValue;
-            private boolean memberComplete;
+            private int  headerBytes;
+            private int  headerFlags;
+            private int  extraRemaining;
+            private int  fieldBytes;
+            private long fieldValue;
 
             private Stage(HttpBodyCoding coding) {
                 this.coding = coding;
@@ -288,7 +296,13 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
                         case NAME, COMMENT -> this.skipTerminatedHeaderField();
                         case HEADER_CRC -> this.readHeaderChecksum();
                         case TRAILER -> this.readTrailer();
-                        case DONE -> throw this.invalid("unexpected bytes after the zlib stream");
+                        case DONE -> {
+                            if (this.coding != HttpBodyCoding.GZIP) {
+                                throw this.invalid("unexpected bytes after the zlib stream");
+                            }
+                            // Only incoming bytes start the next concatenated gzip member.
+                            this.state = State.HEADER;
+                        }
                         default -> throw new IllegalStateException("unexpected HTTP coding decoder state");
                     }
                 }
@@ -452,14 +466,12 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
                     this.inflater.reset();
                     this.checksum.reset();
                     this.headerBytes = 0;
-                    this.memberComplete = true;
-                    this.state = State.HEADER;
+                    this.state = State.DONE;
                 }
             }
 
             private void finish() {
-                boolean complete = this.coding == HttpBodyCoding.GZIP ? this.memberComplete && this.state == State.HEADER && this.headerBytes == 0 : this.state == State.DONE;
-                if (!complete) {
+                if (this.state != State.DONE) {
                     throw this.invalid("truncated compressed stream");
                 }
             }

@@ -83,7 +83,6 @@ final class Http3ContextImpl implements Http3Context {
     private              long                                peerEncoderStream = NO_ID;
     private              long                                peerDecoderStream = NO_ID;
     private              boolean                             settingsReceived;
-    private              long                                controlFrames;
     /** 目前见到的最大的请求 stream ID；还没有请求时为 -1。 */
     private              long                                lastRequestStream = NO_ID;
     /** 对端 GOAWAY 中的标识；没有收到过时为 -1。 */
@@ -454,7 +453,6 @@ final class Http3ContextImpl implements Http3Context {
         Http3CancelPushEvent cancelPush = null;
         synchronized (this) {
             this.ensureAlive();
-            this.controlFrames++;
             long type = frame.type();
             if (type == Http3FrameType.SETTINGS) {
                 this.receiveSettings(frame);
@@ -580,20 +578,31 @@ final class Http3ContextImpl implements Http3Context {
      * @return 解码后的字段；所需的动态表条目还没有到达时返回 {@code null}
      */
     HttpHeaders decodeSection(ProtoContext context, long streamId, byte[] data, int offset, int length, QpackDecoder.FieldSink sink, Supplier<DefaultHttpHeaders> headerBlock) {
-        Wake wake = null;
-        HttpHeaders headers;
-        synchronized (this) {
-            this.ensureAlive();
-            headers = this.qpackDecoder.decodeSection(streamId, data, offset, length, sink, headerBlock);
-            if (headers == null) {
-                // The stream stays blocked until the encoder stream delivers the missing entries.
-                wake = new Wake(context);
-                this.blocked.put(wake.channelId, wake);
-            } else {
-                this.blocked.remove(channelId(context));
+        try {
+            synchronized (this) {
+                this.ensureAlive();
+                return this.decodeSectionLocked(context, streamId, data, offset, length, sink, headerBlock);
             }
+        } finally {
+            // A rejected field section may also produce an acknowledgment or cancellation.
+            this.flushQpack();
         }
-        this.flushQpack();
+    }
+
+    /** 重试前先撤销上一次等待，只有仍然缺少动态表条目时才重新登记。 */
+    private HttpHeaders decodeSectionLocked(ProtoContext context, long streamId, byte[] data, int offset, int length, //
+            QpackDecoder.FieldSink sink, Supplier<DefaultHttpHeaders> headerBlock) {
+        this.blocked.remove(channelId(context));
+        HttpHeaders headers;
+        try {
+            headers = this.qpackDecoder.decodeSection(streamId, data, offset, length, sink, headerBlock);
+        } catch (HttpHeaderTooLargeException tooLarge) {
+            throw new HttpProtocolStreamException(streamId, Http3ErrorCode.H3_REQUEST_CANCELLED, tooLarge.getMessage(), tooLarge);
+        }
+        if (headers == null) {
+            Wake wake = new Wake(context);
+            this.blocked.put(wake.channelId, wake);
+        }
         return headers;
     }
 
@@ -603,50 +612,58 @@ final class Http3ContextImpl implements Http3Context {
      * @return 通知下游的事件；承诺的请求字段还在等待 QPACK 时返回 {@code null}
      */
     Http3PushPromiseEvent pushPromise(ProtoContext context, Http3Frame frame, QpackDecoder.FieldSink sink) {
-        long pushId = frame.id();
-        byte[] encoderBytes = null;
-        Http3PushPromiseEvent event = null;
-        synchronized (this) {
-            this.ensureAlive();
-            long requestStreamId = frame.streamId();
-            if (this.serverMode) {
-                throw frameUnexpected("a PUSH_PROMISE frame on the server side");
-            }
-            if (pushId < 0) {
-                throw frameError("PUSH_PROMISE frame without a Push ID");
-            }
-            if (pushId > this.maxPushId) {
-                throw new HttpProtocolConnectionException(Http3ErrorCode.H3_ID_ERROR, "HTTP/3: PUSH_PROMISE carries push ID " + pushId + ", which is not allowed (" + this.describeMaxPushId() + ")");
-            }
-
-            int offset = frame.payloadOffset() + frame.idLength();
-            HttpHeaders headers = this.qpackDecoder.decodeSection(requestStreamId, frame.payload(), offset, frame.payloadLength() - frame.idLength(), sink);
-            if (headers == null) {
-                Wake wake = new Wake(context);
-                this.blocked.put(wake.channelId, wake);
-            } else {
-                this.blocked.remove(channelId(context));
-                Promise existing = this.promises.get(pushId);
-                List<String[]> fields = fieldList(headers);
-                if (existing != null) {
-                    if (!existing.sameFields(fields)) {
-                        throw new HttpProtocolConnectionException(Http3ErrorCode.H3_GENERAL_PROTOCOL_ERROR, "HTTP/3: push ID " + pushId + " is promised again with different request fields");
-                    }
-                } else {
-                    this.promises.put(pushId, new Promise(requestStreamId, fields));
+        byte[] decoderBytes = null;
+        try {
+            synchronized (this) {
+                this.ensureAlive();
+                try {
+                    return this.receivePromise(context, frame, sink);
+                } finally {
+                    decoderBytes = this.qpackDecoder.takeInstructions();
                 }
-                event = Http3PushPromiseEvent.received(requestStreamId, pushId, headers);
             }
-            encoderBytes = this.qpackDecoder.takeInstructions();
+        } finally {
+            this.send(DECODER_STREAM, decoderBytes);
         }
-        this.send(DECODER_STREAM, encoderBytes);
-        return event;
+    }
+
+    private Http3PushPromiseEvent receivePromise(ProtoContext context, Http3Frame frame, QpackDecoder.FieldSink sink) {
+        long pushId = frame.id();
+        long requestStreamId = frame.streamId();
+        if (this.serverMode) {
+            throw frameUnexpected("a PUSH_PROMISE frame on the server side");
+        }
+        if (pushId < 0) {
+            throw frameError("PUSH_PROMISE frame without a Push ID");
+        }
+        if (pushId > this.maxPushId) {
+            throw new HttpProtocolConnectionException(Http3ErrorCode.H3_ID_ERROR, "HTTP/3: PUSH_PROMISE carries push ID " + pushId + ", which is not allowed (" + this.describeMaxPushId() + ")");
+        }
+
+        int offset = frame.payloadOffset() + frame.idLength();
+        HttpHeaders headers = this.decodeSectionLocked(context, requestStreamId, frame.payload(), offset, //
+                frame.payloadLength() - frame.idLength(), sink, HttpObjectUtils::newHeaders);
+        if (headers == null) {
+            return null;
+        }
+        Promise existing = this.promises.get(pushId);
+        List<String[]> fields = fieldList(headers);
+        if (existing != null) {
+            if (!existing.sameFields(fields)) {
+                headers.release();
+                throw new HttpProtocolConnectionException(Http3ErrorCode.H3_GENERAL_PROTOCOL_ERROR, "HTTP/3: push ID " + pushId + " is promised again with different request fields");
+            }
+        } else {
+            this.promises.put(pushId, new Promise(fields));
+        }
+        return Http3PushPromiseEvent.received(requestStreamId, pushId, headers);
     }
 
     /** 一个 stream 在所有字段区段处理完之前被放弃：通知编码端它可以回收这个 stream 上的动态表引用。 */
-    void cancelSection(long streamId) {
+    void cancelSection(ProtoContext context, long streamId) {
         byte[] decoderBytes = null;
         synchronized (this) {
+            this.blocked.remove(channelId(context));
             if (this.failure == null && !this.closed) {
                 this.qpackDecoder.cancelStream(streamId);
                 decoderBytes = this.qpackDecoder.takeInstructions();
@@ -671,21 +688,6 @@ final class Http3ContextImpl implements Http3Context {
         }
         this.send(ENCODER_STREAM, encoderBytes);
         return section;
-    }
-
-    /**
-     * 一条 stream 管线关闭：如果它在等待 QPACK 解除阻塞，不再需要唤醒；没有处理完的字段区段通知对端回收引用。
-     */
-    void forget(ProtoContext context, long streamId, boolean sectionPending) {
-        byte[] decoderBytes = null;
-        synchronized (this) {
-            this.blocked.remove(channelId(context));
-            if (sectionPending && this.failure == null && !this.closed) {
-                this.qpackDecoder.cancelStream(streamId);
-                decoderBytes = this.qpackDecoder.takeInstructions();
-            }
-        }
-        this.send(DECODER_STREAM, decoderBytes);
     }
 
     @Override
@@ -874,8 +876,8 @@ final class Http3ContextImpl implements Http3Context {
         return frame;
     }
 
-    /** 一个客户端请求的承诺：发起推送的请求 stream 和承诺的请求字段。 */
-    private record Promise(long requestStreamId, List<String[]> fields) {
+    /** 同一 Push ID 的承诺可以来自不同请求 stream，字段必须相同。 */
+    private record Promise(List<String[]> fields) {
         boolean sameFields(List<String[]> other) {
             if (this.fields.size() != other.size()) {
                 return false;

@@ -26,19 +26,24 @@ import net.hasor.neta.codec.http.h2.Http2ResetEvent;
 
 /** A connection's independently backpressured content-coding directions. */
 final class HttpBodyCodingContext {
-    final Exchange  exchange = new Exchange();
-    final Direction inbound  = new Direction(true, this.exchange);
-    final Direction outbound = new Direction(false, this.exchange);
+    final Exchange  exchange;
+    final Direction inbound;
+    final Direction outbound;
+
+    HttpBodyCodingContext(boolean negotiate) {
+        this.exchange = negotiate ? new Exchange() : null;
+        this.inbound = new Direction(true, this.exchange);
+        this.outbound = new Direction(false, this.exchange);
+    }
 
     static final class Exchange {
         private final ArrayDeque<Request> ordered = new ArrayDeque<>();
         private final Map<Long, Request>  streams = new HashMap<>();
-        boolean enabled;
 
-        private void remember(long streamId, Message message, HttpHeaders headers) {
+        private void remember(Message message, HttpHeaders headers) {
             Request entry = new Request(message.method, message.version, HttpHeaderUtils.selectContentCoding(headers));
-            if (streamId > 0) {
-                this.streams.put(streamId, entry);
+            if (message.id > 0) {
+                this.streams.put(message.id, entry);
             } else {
                 this.ordered.addLast(entry);
             }
@@ -61,16 +66,14 @@ final class HttpBodyCodingContext {
     static final class Direction {
         private static final int MAX_DECODED_CHUNK_BYTES = 64 * 1024;
 
-        private final boolean                   inbound;
-        private final Exchange                  exchange;
-        private final Map<Long, Message>        messages = new HashMap<>();
-        private final Map<Long, Input>          ready    = new LinkedHashMap<>();
-        private final ArrayDeque<HttpObject>    output   = new ArrayDeque<>();
-        private       ProtoRcvQueue<HttpObject> upstream;
-        private       Input                     fifo;
-        private       long                      currentId;
-        private       long                      processingId;
-        private       CompletableFuture<Void>   eof;
+        private final boolean                 inbound;
+        private final Exchange                exchange;
+        private final Map<Long, Message>      messages = new HashMap<>();
+        private final Map<Long, Input>        ready    = new LinkedHashMap<>();
+        private final ArrayDeque<HttpObject>  output   = new ArrayDeque<>();
+        private       Input                   fifo;
+        private       long                    currentId;
+        private       CompletableFuture<Void> eof;
 
         Direction(boolean inbound, Exchange exchange) {
             this.inbound = inbound;
@@ -78,8 +81,7 @@ final class HttpBodyCodingContext {
         }
 
         ProtoStatus process(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst, int limit, HttpBodyCoding coding) throws Throwable {
-            if (this.upstream == null) {
-                this.upstream = src;
+            if (this.fifo == null) {
                 this.fifo = new Input(0, src);
             }
             while (dst.hasSlot()) {
@@ -92,7 +94,6 @@ final class HttpBodyCodingContext {
                 }
 
                 Input input = this.nextInput(src);
-                this.processingId = input == null ? 0 : input.id;
                 try {
                     if (input == null) {
                         this.finishInput();
@@ -109,7 +110,7 @@ final class HttpBodyCodingContext {
                         this.reschedule(input);
                     }
                 } catch (IOException | RuntimeException failure) {
-                    long streamId = this.processingId;
+                    long streamId = input == null ? 0 : input.id;
                     Message interrupted = this.messages.get(streamId);
                     boolean multiplexed = streamId > 0 && interrupted != null && interrupted.version.majorVersion() == 2;
                     this.discardOutput();
@@ -120,7 +121,9 @@ final class HttpBodyCodingContext {
                     }
 
                     this.discardStreamInput(streamId, this.inbound);
-                    this.exchange.reset(streamId);
+                    if (this.exchange != null) {
+                        this.exchange.reset(streamId);
+                    }
                     context.fireEventSnd(Http2ResetEvent.class, new Http2ResetEvent(streamId, Http2ErrorCode.PROTOCOL_ERROR));
                 }
             }
@@ -203,7 +206,8 @@ final class HttpBodyCodingContext {
             } else if (message != null && item instanceof TrailerHttpHeaders trailer && message.stream != null) {
                 this.finishCoding(message);
                 HttpHeaderUtils.removeContentCodingIntegrityFields(trailer);
-            } else if (message != null && item instanceof HttpHeaders headers && !(item instanceof TrailerHttpHeaders) && !message.headersComplete) {
+            } else if (message != null && item instanceof HttpHeaders headers //
+                    && !(item instanceof TrailerHttpHeaders) && message.mode == BodyMode.HEADERS) {
                 if (message.initial == null) {
                     message.initial = HttpObjectUtils.newLastHeaders();
                     message.initial.streamId(input.id);
@@ -211,18 +215,17 @@ final class HttpBodyCodingContext {
 
                 message.initial.appendHeaders(headers);
                 if (item instanceof LastHttpHeaders) {
-                    message.headersComplete = true;
                     this.configure(context, message, message.initial, null, limit, coding);
                     this.output.add(message.initial);
                     message.initial = null;
                     this.publishCompressionPrefix(message);
-                    if (message.informational) {
+                    if (message.isInformational()) {
                         this.reset(input.id);
                     }
                 }
                 input.queue.skipMessage(1);
                 return;
-            } else if (message != null && item instanceof HttpContent && message.transformed) {
+            } else if (message != null && item instanceof HttpContent && message.mode == BodyMode.TRANSFORM) {
                 input.content = true;
                 return;
             } else if (item instanceof LastHttpContent) {
@@ -233,15 +236,16 @@ final class HttpBodyCodingContext {
         }
 
         private void configure(ProtoContext context, Message message, HttpHeaders headers, HttpContent full, int limit, HttpBodyCoding configured) throws IOException {
-            if (this.exchange.enabled && this.inbound && message.method != null && !message.bad) {
-                this.exchange.remember(this.processingId, message, headers);
+            message.mode = BodyMode.PASS_THROUGH;
+            if (this.exchange != null && this.inbound && message.method != null && !message.bad) {
+                this.exchange.remember(message, headers);
             }
 
             Request request = null;
-            if (this.exchange.enabled && !this.inbound && message.method == null && !message.informational) {
-                request = this.exchange.finish(this.processingId);
+            if (this.exchange != null && !this.inbound && message.method == null && !message.isInformational()) {
+                request = this.exchange.finish(message.id);
             }
-            boolean advertiseDecoding = this.exchange.enabled && !this.inbound && message.method != null;
+            boolean advertiseDecoding = this.exchange != null && !this.inbound && message.method != null;
             if (advertiseDecoding && !headers.containsHeader(HttpHeaderNames.ACCEPT_ENCODING)) {
                 headers.addHeader(HttpHeaderNames.ACCEPT_ENCODING, "gzip, deflate");
             }
@@ -305,7 +309,7 @@ final class HttpBodyCodingContext {
                 message.stream = new CodingStream(selected, message.compressed::addLast);
                 HttpHeaderUtils.rewriteEncodedContentHeaders(headers, selected, version);
             }
-            message.transformed = true;
+            message.mode = BodyMode.TRANSFORM;
         }
 
         private void publishCompressionPrefix(Message message) {
@@ -422,7 +426,9 @@ final class HttpBodyCodingContext {
                         return false;
                     });
                 }
-                this.exchange.reset(reset.streamId());
+                if (this.exchange != null) {
+                    this.exchange.reset(reset.streamId());
+                }
             }
             if (this.inbound && event.getData() instanceof SoInputCloseEvent close) {
                 if (close.isLocal()) {
@@ -457,10 +463,12 @@ final class HttpBodyCodingContext {
                     view.discard();
                 }
             }
-            if (this.upstream != null && this.upstream.hasMore()) {
+            if (this.fifo != null && this.fifo.queue.hasMore()) {
+                ProtoRcvQueue<HttpObject> upstream = (ProtoRcvQueue<HttpObject>) this.fifo.queue;
                 String key = streamKey(streamId);
-                this.upstream.drainToQueue(key, item -> item.streamId() == streamId && (!preserveTerminal || !this.isResetTerminal(item)));
-                this.upstream.discard(key);
+                upstream.drainToQueue(key, item -> item.streamId() == streamId //
+                        && (!preserveTerminal || !this.isResetTerminal(item)));
+                upstream.discard(key);
             }
         }
 
@@ -524,6 +532,12 @@ final class HttpBodyCodingContext {
         return null;
     }
 
+    private enum BodyMode {
+        HEADERS,
+        PASS_THROUGH,
+        TRANSFORM
+    }
+
     private static final class Message {
         private final HttpMethod             method;
         private final HttpVersion            version;
@@ -531,13 +545,12 @@ final class HttpBodyCodingContext {
         private final boolean                bodyForbidden;
         private final boolean                bad;
         private final long                   id;
-        private final boolean                informational;
         private final ArrayDeque<ByteBuf>    compressed        = new ArrayDeque<>();
         private       DefaultLastHttpHeaders initial;
         private       TrailerHttpHeaders     trailers;
         private       CodingStream           stream;
-        private       boolean                headersComplete;
-        private       boolean                transformed;
+        // The coding stream can finish at trailers before the terminal content arrives.
+        private       BodyMode               mode              = BodyMode.HEADERS;
         private       boolean                closeDelimited;
         private       long                   remaining         = -1;
         private       int                    decodedChunkBytes = DecodingStream.CHUNK_BYTES;
@@ -555,8 +568,11 @@ final class HttpBodyCodingContext {
                 this.version = response.protocolVersion();
                 this.status = response.status().code();
             }
-            this.informational = this.method == null && this.status < 200 && this.status != 101;
             this.bodyForbidden = start instanceof DefaultHttpResponse response && !response.permitsContentCoding();
+        }
+
+        private boolean isInformational() {
+            return this.method == null && this.status < 200 && this.status != 101;
         }
 
         private boolean hasNoBody(HttpMethod responseMethod) {

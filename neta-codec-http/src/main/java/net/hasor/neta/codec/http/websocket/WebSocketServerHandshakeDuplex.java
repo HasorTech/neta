@@ -41,12 +41,13 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     private final        WebSocketHandshakeAuthorizer authorizer;
     private final        boolean                      skipHandshakeRequestSnapshot;
 
+    private final WebSocketServerUpgradeRouteDuplex route;
+    private final ProtoContext                      applicationContext;
+
     private static final class ServerHandshakeState {
         private final HttpMessageParts          requestParts = new HttpMessageParts();
         private       boolean                   ready;
-        private       boolean                   authPending;
-        private       long                      authAttemptId;
-        private       long                      attemptSeq;
+        private       AuthorizationCallback     pendingAuthorization;
         private       HttpVersion               httpVersion;
         private       HttpMethod                method;
         private       String                    scheme;
@@ -91,10 +92,16 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
      * @param settings websocket handshake settings
      */
     public WebSocketServerHandshakeDuplex(WebSocketSettings settings) {
+        this(settings, null, null);
+    }
+
+    WebSocketServerHandshakeDuplex(WebSocketSettings settings, WebSocketServerUpgradeRouteDuplex route, ProtoContext applicationContext) {
         super(Objects.requireNonNull(settings, "settings is null").version());
+        this.route = route;
+        this.applicationContext = applicationContext;
         this.settings = settings;
         this.authorizer = Objects.requireNonNull(settings.handshakeAuthorizer(), "handshakeAuthorizer is null");
-        this.skipHandshakeRequestSnapshot = WebSocketSettings.isDefaultHandshakeAuthorizer(this.authorizer);
+        this.skipHandshakeRequestSnapshot = !settings.hasHandshakeAuthorizer();
     }
 
     /**
@@ -203,7 +210,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             return ProtoStatus.Next;
         }
 
-        if (state.authPending) {
+        if (state.pendingAuthorization != null) {
             this.warnDropReason(context, "server-snd", "drop outbound data while handshake authorization is pending.");
             msg.release();
             return ProtoStatus.Next;
@@ -247,10 +254,10 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             return ProtoStatus.Next;
         }
 
-        if (state.authPending) {
+        if (state.pendingAuthorization != null) {
             String error = HttpStatus.BAD_REQUEST.reasonPhrase() + ", Authorization is pending.";
             this.warnDropReason(context, "server-rcv", "drop inbound data while handshake, " + error);
-            this.endAuthorizationPending(state);
+            state.pendingAuthorization = null;
             msg.release();
             throw this.handshakeFailure(HttpStatus.BAD_REQUEST, error, false);
         }
@@ -312,18 +319,15 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
                 throw this.unsupportedVersion(context, state.httpVersion);
             }
 
-            // The callback can complete after another handshake attempt has started.
-            long attemptId = ++state.attemptSeq;
-            state.authPending = true;
-            state.authAttemptId = attemptId;
-
             if (this.skipHandshakeRequestSnapshot) {
                 HttpStatus successStatus = state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
-                this.safeFinishAuthorization(context, state, attemptId, true, successStatus.code(), successStatus.reasonPhrase(), DefaultLastHttpHeaders.EMPTY, null);
+                this.safeFinishAuthorization(context, state, true, successStatus.code(), successStatus.reasonPhrase(), DefaultLastHttpHeaders.EMPTY, null);
             } else {
-                AuthorizationCallback callback = new AuthorizationCallback(context, state, attemptId);
+                // A late callback cannot finish a later attempt on the same stream.
+                AuthorizationCallback callback = new AuthorizationCallback(context, state);
+                state.pendingAuthorization = callback;
                 try {
-                    this.authorizer.authorize(state.handshakeRequest, callback);
+                    this.authorizer.authorize(this.applicationContext == null ? context : this.applicationContext, state.handshakeRequest, callback);
                 } catch (Throwable e) {
                     logger.error("Error occurred while authorizing websocket handshake.", e);
                     callback.reject(HttpStatus.INTERNAL_SERVER_ERROR);
@@ -335,7 +339,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
                 }
             }
 
-            if (state.authPending) {
+            if (state.pendingAuthorization != null) {
                 return ProtoStatus.Stop;
             }
         } catch (WebSocketHandshakeException e) {
@@ -346,7 +350,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             msg.release();
             if (complete) {
                 state.requestParts.reset();
-                if (!state.authPending && !rejectionPending) {
+                if (state.pendingAuthorization == null && !rejectionPending) {
                     discardHandshakeSnapshot(state);
                 }
             }
@@ -476,20 +480,18 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     private final class AuthorizationCallback implements WebSocketHandshakeCallback {
         private final    ProtoContext         context;
         private final    ServerHandshakeState state;
-        private final    long                 attemptId;
         private final    AtomicBoolean        completed;
-        private volatile boolean              inAuthorize;
+        private volatile Thread               authorizingThread;
 
-        private AuthorizationCallback(ProtoContext context, ServerHandshakeState state, long attemptId) {
+        private AuthorizationCallback(ProtoContext context, ServerHandshakeState state) {
             this.context = context;
             this.state = state;
-            this.attemptId = attemptId;
             this.completed = new AtomicBoolean(false);
-            this.inAuthorize = true;
+            this.authorizingThread = Thread.currentThread();
         }
 
         private void exitAuthorize() {
-            this.inAuthorize = false;
+            this.authorizingThread = null;
         }
 
         @Override
@@ -558,23 +560,36 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
                 return;
             }
 
-            Runnable r = () -> safeFinishAuthorization(//
-                    this.context, this.state, this.attemptId, //
-                    allow, code, reasonPhrase, headers, body);
-
-            if (this.inAuthorize) {
-                r.run();
-            } else {
-                SoContextService c = (SoContextService) this.context.getSoContext();
-                c.submitSoTask(new SimpleTask(r), null);
+            if (Thread.currentThread() == this.authorizingThread) {
+                if (this.state.pendingAuthorization == this) {
+                    safeFinishAuthorization(this.context, this.state, allow, code, reasonPhrase, headers, body);
+                }
+                return;
             }
+
+            // A worker can reply before authorize() returns. Serialize with receive and close.
+            SoContextService service = (SoContextService) this.context.getSoContext();
+            service.submitSoTask(new SimpleTask(() -> {
+                synchronized (this.context.getChannel()) {
+                    if (this.state.pendingAuthorization != this || this.context.getChannel().isClose()) {
+                        return;
+                    }
+
+                    safeFinishAuthorization(this.context, this.state, allow, code, reasonPhrase, headers, body);
+                    if (route != null) {
+                        route.authorizationFinished(this.context, this.state.ready);
+                    }
+                }
+                // Flush outside the channel monitor. The shared scope also drives the upgraded branch.
+                (applicationContext == null ? this.context : applicationContext).flush();
+            }), null);
         }
     }
 
-    private void safeFinishAuthorization(ProtoContext context, ServerHandshakeState state, long attemptId, //
+    private void safeFinishAuthorization(ProtoContext context, ServerHandshakeState state, //
             boolean allow, int code, String reasonPhrase, HttpHeaders headers, byte[] body) {
         try {
-            finishAuthorization(context, state, attemptId, allow, code, reasonPhrase, headers, body);
+            finishAuthorization(context, state, allow, code, reasonPhrase, headers, body);
         } catch (Throwable e) {
             logger.error("Error occurred while completing websocket handshake authorization.", e);
             resetHandshakeSession(state);
@@ -583,12 +598,8 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     }
 
     private void finishAuthorization(ProtoContext context, ServerHandshakeState state, //
-            long attemptId, boolean allow, int code, String reasonPhrase, HttpHeaders headers, byte[] body) {
-        if (!state.authPending || state.authAttemptId != attemptId) {
-            return;
-        }
-
-        this.endAuthorizationPending(state);
+            boolean allow, int code, String reasonPhrase, HttpHeaders headers, byte[] body) {
+        state.pendingAuthorization = null;
 
         if (!allow) {
             this.rejectHandshake(context, state, code, reasonPhrase, headers, body, false);
@@ -810,16 +821,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         return state.httpVersion != null ? state.httpVersion : HttpVersion.HTTP_1_1;
     }
 
-    // Authorization has completed for the current attempt, but the current handshake
-    // snapshot must remain available until accept/reject finishing logic consumes it.
-    private void endAuthorizationPending(ServerHandshakeState state) {
-        state.authPending = false;
-        state.authAttemptId = 0L;
-    }
-
-    // Discard only the current request snapshot. This must not touch requestParts,
-    // ready, or the authorization-pending markers because those belong to broader
-    // handshake session state transitions.
+    // Keep the authorization callback and session state independent of the request snapshot.
     private void discardHandshakeSnapshot(ServerHandshakeState state) {
         state.httpVersion = null;
         state.method = null;
@@ -850,7 +852,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     private void resetHandshakeSession(ServerHandshakeState state) {
         discardHandshakeSnapshot(state);
         state.requestParts.reset();
-        endAuthorizationPending(state);
+        state.pendingAuthorization = null;
         state.ready = false;
     }
 }

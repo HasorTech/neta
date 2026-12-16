@@ -92,7 +92,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             InternalUtils.finishHttp2Close(context, (Http2StreamCloseEvent) eventData);
         } else if (eventData instanceof WebSocketCloseEvent) {
             this.closeReceived = true;
-            InternalUtils.markCloseReceived(context);
             resetState();
         } else if (eventData instanceof PingWebSocketEvent pingEvent) {
             sendControlEventFrame(context, pingEvent, pingEvent.content(), true);
@@ -115,7 +114,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
         while (true) {
             WebSocketFrame next = src.peekMessage();
-            boolean awaitingCloseFrame = next != null && !this.closeReceived && !InternalUtils.hasCloseReceived(context);
+            boolean awaitingCloseFrame = next != null && !this.closeReceived;
             if (awaitingCloseFrame && !isControlOpcode(next.opcode()) && !dst.hasSlot()) {
                 break;
             }
@@ -126,7 +125,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             }
 
             try {
-                if (this.closeReceived || InternalUtils.hasCloseReceived(context)) {
+                if (this.closeReceived) {
                     continue;
                 }
                 handleFrame(context, frame, dst);
@@ -159,7 +158,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
             resetState();
             throw new SoInputCloseException("Unfinished WebSocket message at end of stream");
         }
-        if (isHttp2Stream(context) && !this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+        if (isHttp2Stream(context) && !this.closeReceived) {
             throw new SoInputCloseException("HTTP/2 WebSocket stream ended without a CLOSE frame.");
         }
 
@@ -200,12 +199,12 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
     @Override
     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         if (e instanceof WebSocketProtocolViolationException) {
-            if (!this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+            if (!this.closeReceived) {
                 handleProtocolViolation(context, InternalUtils.resolveStreamId(context), (WebSocketProtocolViolationException) e);
             }
             eh.clear();
         } else if (e instanceof SoInputCloseException && isHttp2Stream(context)) {
-            if (!this.closeReceived && !InternalUtils.hasCloseReceived(context)) {
+            if (!this.closeReceived) {
                 resetState();
                 InternalUtils.executeCloseAction(context, WebSocketCloseType.TERMINATE);
             }
@@ -265,7 +264,7 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
         WebSocketOpcode opcode = frame.opcode();
         if (opcode == WebSocketOpcode.TEXT) {
-            startTextValidation();
+            resetTextValidation();
             validateTextChunk(frame.content(), frame.isFinalFragment());
         }
 
@@ -332,7 +331,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
     private void startAggregation(WebSocketFrame frame) {
         this.fragmentType = frame.opcode();
-        this.fragmentSequence = 1;
         this.aggregatedStreamId = frame.streamId();
         this.addAggregatedComponent(transferContent(frame));
     }
@@ -365,7 +363,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
 
     private void handleProtocolViolation(ProtoContext context, long streamId, WebSocketProtocolViolationException e) {
         this.closeReceived = true;
-        InternalUtils.markCloseReceived(context);
         resetState();
 
         if (InternalUtils.hasCloseSent(context)) {
@@ -411,7 +408,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         }
 
         this.closeReceived = true;
-        InternalUtils.markCloseReceived(context);
         resetState();
 
         WebSocketCloseEvent event = new WebSocketCloseEvent(statusCode, reason);
@@ -523,12 +519,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
         this.fragmentPayloadLength = 0;
     }
 
-    private void startTextValidation() {
-        this.utf8PendingBytes = 0;
-        this.utf8CodePoint = 0;
-        this.utf8MinCodePoint = 0;
-    }
-
     private void resetTextValidation() {
         this.utf8PendingBytes = 0;
         this.utf8CodePoint = 0;
@@ -536,10 +526,6 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
     }
 
     private void validateTextChunk(ByteBuf content, boolean finalFragment) {
-        if (this.fragmentType == null && this.utf8PendingBytes == 0 && this.utf8CodePoint == 0) {
-            startTextValidation();
-        }
-
         try {
             int readable = content == null ? 0 : content.readableBytes();
             if (readable > 0) {

@@ -77,8 +77,8 @@ public final class QpackEncoder {
     private String[]  planNames;
     private String[]  planValues;
     private boolean[] planSensitive;
-    private long[]    planMatched;
-    private long[]    planInserted;
+    /** 字段复用或新插入的动态表绝对索引，未命中时为 -1。 */
+    private long[]    planIndexes;
     private long[]    planReferences;
     private int       planSize;
 
@@ -184,7 +184,9 @@ public final class QpackEncoder {
         if (riskBlocking) {
             this.announceCapacity();
             for (int i = 0; i < this.planSize; i++) {
-                this.planInserted[i] = this.planSensitive[i] ? -1 : this.planInsertion(i);
+                if (!this.planSensitive[i]) {
+                    this.planIndexes[i] = this.planInsertion(i);
+                }
             }
         }
 
@@ -226,8 +228,7 @@ public final class QpackEncoder {
             this.planNames = new String[capacity];
             this.planValues = new String[capacity];
             this.planSensitive = new boolean[capacity];
-            this.planMatched = new long[capacity];
-            this.planInserted = new long[capacity];
+            this.planIndexes = new long[capacity];
             this.planReferences = new long[capacity];
         }
         this.planSize = 0;
@@ -236,8 +237,7 @@ public final class QpackEncoder {
             this.planNames[index] = lowerCase ? StringUtils.lowerCase(name, Locale.ROOT) : name;
             this.planValues[index] = value;
             this.planSensitive[index] = sensitive;
-            this.planMatched[index] = -1;
-            this.planInserted[index] = -1;
+            this.planIndexes[index] = -1;
         });
     }
 
@@ -250,8 +250,7 @@ public final class QpackEncoder {
         String value = this.planValues[index];
         long matched = this.lookupField(name, value, this.table.insertCount());
         if (matched >= 0 || QpackStaticTable.findIndex(name, value) >= 0) {
-            this.planMatched[index] = matched;
-            return -1;
+            return matched;
         }
         int size = QpackDynamicTable.entrySize(name, value);
         return size <= this.table.maxSize() && this.makeRoom(size) ? this.insert(name, value, size) : -1;
@@ -274,7 +273,7 @@ public final class QpackEncoder {
                 out.writePrefixed(6, staticIndex, 0xC0);
                 return -1;
             }
-            long indexed = this.planInserted[index] >= 0 ? this.planInserted[index] : this.planMatched[index];
+            long indexed = this.planIndexes[index];
             // A match planned before the insertions may have been evicted by one of them.
             if (indexed < 0 || indexed < this.table.droppedCount()) {
                 indexed = this.lookupField(name, value, referenceLimit);

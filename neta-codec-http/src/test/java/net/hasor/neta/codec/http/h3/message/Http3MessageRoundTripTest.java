@@ -286,6 +286,30 @@ public class Http3MessageRoundTripTest extends Http3CodecTestSupport {
     }
 
     @Test
+    void notModifiedKeepsTheDeclaredLengthWithoutRequiringData() throws Exception {
+        Http3Loopback.Stream stream = this.loop().request();
+        assertTrue(stream.send(request(HttpMethod.GET, "/cached")));
+        stream.takeRemote().forEach(HttpObject::release);
+
+        // 304 的长度描述缓存实体，当前响应可以直接结束。
+        FullHttpResponse response = response(HttpStatus.NOT_MODIFIED);
+        response.addHeader("content-length", "123");
+        assertTrue(stream.reply(response));
+
+        List<HttpObject> decoded = stream.takeInbound();
+        try {
+            assertEquals(3, decoded.size());
+            HttpHeaders headers = assertInstanceOf(HttpHeaders.class, decoded.get(1));
+            assertEquals("123", headers.getString("content-length"));
+            LastHttpContent last = assertInstanceOf(LastHttpContent.class, decoded.get(2));
+            assertFalse(last.isBad());
+            assertEquals(0, last.content().readableBytes());
+        } finally {
+            decoded.forEach(HttpObject::release);
+        }
+    }
+
+    @Test
     public void testResponseHeadersSurvive() throws Exception {
         Http3Loopback loop = this.loop();
         Http3Loopback.Stream stream = loop.request();

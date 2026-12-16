@@ -318,6 +318,11 @@ public final class HttpStatus {
         return codeClass() == 5;
     }
 
+    // A 101 completes the HTTP exchange even though its status is in the 1xx class.
+    boolean isInterim() {
+        return this.code < 200 && this.code != 101;
+    }
+
     boolean opensConnectTunnel(HttpMethod requestMethod) {
         return HttpMethod.CONNECT.equals(requestMethod) && this.code >= 200 && this.code < 300;
     }

@@ -192,6 +192,33 @@ class QpackEncoderTest extends QpackTestSupport {
     }
 
     @Test
+    void laterInsertionEvictsAnEarlierMatchInTheSameSection() {
+        // 表只能放下一条，先让双方确认 x-a，使它可以被驱逐。
+        Loopback loop = new Loopback(36, 1, false);
+        HttpHeaders first = headers("x-a", "1");
+        HttpHeaders next = headers("x-a", "1", "x-b", "2");
+        try {
+            loop.exchange(0, first).release();
+
+            // x-a 命中后又被 x-b 驱逐，写出时必须回退为字面量。
+            HttpHeaders decoded = loop.exchange(4, next);
+            try {
+                assertFields(next, decoded);
+                assertEquals(1, loop.encoder.dynamicTable().droppedCount());
+                assertEquals(1, loop.decoder.dynamicTable().droppedCount());
+                assertEquals(0, loop.encoder.pendingSectionCount());
+            } finally {
+                decoded.release();
+            }
+        } finally {
+            first.release();
+            next.release();
+            loop.encoder.release();
+            loop.decoder.release();
+        }
+    }
+
+    @Test
     void entriesLargerThanTheTableAreSentAsLiterals() {
         QpackEncoder encoder = new QpackEncoder(0, false);
         encoder.configure(40, 1);

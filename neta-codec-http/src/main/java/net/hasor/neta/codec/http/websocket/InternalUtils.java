@@ -32,9 +32,8 @@ import net.hasor.neta.codec.http.h2.Http2StreamCloseEvent;
  * @version : 2026-04-09
  */
 final class InternalUtils {
-    private static final Logger logger                = Logger.getLogger(InternalUtils.class);
-    private static final String WS_CLOSE_SENT_KEY     = "neta.websocket.close.sent";
-    private static final String WS_CLOSE_RECEIVED_KEY = "neta.websocket.close.received";
+    private static final Logger logger            = Logger.getLogger(InternalUtils.class);
+    private static final String WS_CLOSE_SENT_KEY = "neta.websocket.close.sent";
 
     private InternalUtils() {
     }
@@ -238,24 +237,15 @@ final class InternalUtils {
     }
 
     static boolean hasCloseSent(ProtoContext context) {
-        return hasChannelFlag(context, WS_CLOSE_SENT_KEY);
+        return context != null && context.getChannel() != null && Boolean.TRUE.equals(context.getChannel().getAttribute(closeSentKey(context)));
     }
 
     static void markCloseSent(ProtoContext context) {
-        setChannelFlag(context, WS_CLOSE_SENT_KEY, true);
-    }
-
-    static boolean hasCloseReceived(ProtoContext context) {
-        return hasChannelFlag(context, WS_CLOSE_RECEIVED_KEY);
-    }
-
-    static void markCloseReceived(ProtoContext context) {
-        setChannelFlag(context, WS_CLOSE_RECEIVED_KEY, true);
+        setCloseSent(context, true);
     }
 
     static void clearCloseState(ProtoContext context) {
-        setChannelFlag(context, WS_CLOSE_SENT_KEY, false);
-        setChannelFlag(context, WS_CLOSE_RECEIVED_KEY, false);
+        setCloseSent(context, false);
         if (context != null) {
             context.context(Http2CloseState.class, null);
         }
@@ -412,31 +402,23 @@ final class InternalUtils {
         }
     }
 
-    private static boolean hasChannelFlag(ProtoContext context, String key) {
-        if (context == null || context.getChannel() == null) {
-            return false;
-        }
-
-        return Boolean.TRUE.equals(context.getChannel().getAttribute(scopedFlagKey(context, key)));
-    }
-
-    private static void setChannelFlag(ProtoContext context, String key, boolean value) {
+    private static void setCloseSent(ProtoContext context, boolean value) {
         if (context == null || context.getChannel() == null) {
             return;
         }
 
-        context.getChannel().setAttribute(scopedFlagKey(context, key), value ? Boolean.TRUE : null);
+        context.getChannel().setAttribute(closeSentKey(context), value ? Boolean.TRUE : null);
     }
 
-    private static String scopedFlagKey(ProtoContext context, String key) {
+    private static String closeSentKey(ProtoContext context) {
         HttpVersion version = resolveHttpVersion(context);
         HttpScope scope = resolveHttpScope(context);
         if (version.majorVersion() == 2 && scope == HttpScope.STREAM) {
             long streamId = resolveStreamId(context);
             if (streamId > 0) {
-                return key + '.' + streamId;
+                return WS_CLOSE_SENT_KEY + '.' + streamId;
             }
         }
-        return key;
+        return WS_CLOSE_SENT_KEY;
     }
 }

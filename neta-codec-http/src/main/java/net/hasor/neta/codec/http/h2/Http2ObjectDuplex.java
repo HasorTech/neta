@@ -113,16 +113,6 @@ public class Http2ObjectDuplex implements ProtoDuplex<Http2Frame, HttpObject, Ht
     }
 
     /**
-     * Ignores an otherwise invalid {@code te: trailers} field in initial response headers.
-     * Disabled by default; configure before installing this codec. Requests, response trailers,
-     * all other field validation, and outbound encoding remain strict.
-     */
-    public Http2ObjectDuplex ignoreResponseTe(boolean ignore) {
-        this.decoder.ignoreResponseTe = ignore;
-        return this;
-    }
-
-    /**
      * Initializes the codecs on both inbound and outbound sides.
      */
     @Override

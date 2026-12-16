@@ -83,10 +83,9 @@ public class RealAsServerTest extends AbstractWebSocketTest {
     @Test
     public void websocketOnlyServerAcceptsClientTextBinaryAndPingPong() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = findFreePort();
             Queue<Object> serverEvents = new ConcurrentLinkedQueue<>();
 
-            neta.bind(new InetSocketAddress("127.0.0.1", port), ctx -> {
+            NetListen listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 ctx.addLast("http-server", new HttpServerDuplex());
                 ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                 ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
@@ -112,7 +111,7 @@ public class RealAsServerTest extends AbstractWebSocketTest {
                 }
             });
 
-            try (NetaWebSocketClientHarness client = NetaWebSocketClientHarness.connectSocketOnly(port)) {
+            try (NetaWebSocketClientHarness client = NetaWebSocketClientHarness.connectSocketOnly(listener.getListenPort())) {
                 client.handshake(WS_PATH, 5000L);
                 awaitInbound(serverEvents, WebSocketHandshakeEvent.class, 5000L);
 
@@ -142,10 +141,9 @@ public class RealAsServerTest extends AbstractWebSocketTest {
     @Test
     public void websocketMixServerAcceptsClientTextBinaryAndPingPongAfterUpgrade() throws Throwable {
         autoCloseNeta(neta -> {
-            int port = findFreePort();
             Queue<Object> serverEvents = new ConcurrentLinkedQueue<>();
 
-            neta.bind(new InetSocketAddress("127.0.0.1", port), ctx -> {
+            NetListen listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 ctx.addLast("http-server", new HttpServerDuplex());
 
                 final ProtoRoutingControl[] routingControl = new ProtoRoutingControl[1];
@@ -193,7 +191,7 @@ public class RealAsServerTest extends AbstractWebSocketTest {
                 }
             });
 
-            try (NetaWebSocketClientHarness client = NetaWebSocketClientHarness.connectMixed(port)) {
+            try (NetaWebSocketClientHarness client = NetaWebSocketClientHarness.connectMixed(listener.getListenPort())) {
                 HttpResponseView httpResponse = client.sendHttpGet("/http-echo", 5000L);
                 assertEquals(200, httpResponse.statusCode());
                 assertEquals("[HTTP] hello-http", httpResponse.body());
