@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neta 测试编写与整理"
+  short_description: "按单一场景编写 Neta 测试，核对异步生命周期、资源释放与协议互通"
+  default_prompt: "请使用 $neta-test-style 检查当前改动涉及的 Neta 测试，按单一场景补齐覆盖，并分别说明定向测试和真实对端验证结果。"

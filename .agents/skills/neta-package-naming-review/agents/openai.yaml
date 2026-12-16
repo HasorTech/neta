@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neta 分包与命名审查"
+  short_description: "沿真实调用链审查 Neta 包结构、类型命名、职责和可见性"
+  default_prompt: "使用 $neta-package-naming-review 审查指定范围的分包和命名，逐项检查包可见成员的职责归属与兼容影响，按用户授权实施调整。"

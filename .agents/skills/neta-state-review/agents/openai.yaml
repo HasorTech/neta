@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neta 状态字段审查"
+  short_description: "追踪状态字段的归属和转换，精简冗余状态并验证并发与资源释放"
+  default_prompt: "使用 $neta-state-review 审查指定范围的状态字段，说明各自的所有者和转换依据，按授权精简并验证行为。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neta 提交说明"
+  short_description: "根据真实 Git 差异描述 Neta 行为变化、兼容影响与验证范围"
+  default_prompt: "使用 $git-commit-intent，根据 Neta 指定范围的实际改动编写提交说明，仅在明确授权后写回提交。"
