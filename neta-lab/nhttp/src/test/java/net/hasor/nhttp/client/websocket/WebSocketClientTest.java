@@ -69,7 +69,7 @@ public class WebSocketClientTest extends ClientTestSupport {
         try {
             NetListen listener = peer.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 ctx.addLast("http", new HttpServerDuplex());
-                ctx.addLast("ws-handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (request, reply) -> {
+                ctx.addLast("ws-handshake", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13, (scope, request, reply) -> {
                     receivedReferers.add(List.copyOf(request.headers().getValues(HttpHeaderNames.REFERER)));
                     reply.accept();
                 }));

@@ -5,7 +5,6 @@
 package net.hasor.neta.codec.http.real;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -77,14 +76,10 @@ public class Http1PipelinedServerInteropTest {
             }
         });
 
-        int port;
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            port = reservation.getLocalPort();
-        }
         try {
-            server.start(new InetSocketAddress("127.0.0.1", port));
+            server.start(new InetSocketAddress("127.0.0.1", 0));
             try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+                socket.connect(server.getLocalAddress(), 5000);
                 socket.setSoTimeout(5000);
                 Responses responses = new Responses(HttpVersion.HTTP_1_0);
                 HttpParser parser = new HttpParser(responses);
@@ -178,14 +173,10 @@ public class Http1PipelinedServerInteropTest {
                 response.write("done");
             }
         });
-        int port;
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            port = reservation.getLocalPort();
-        }
         try {
-            server.start(new InetSocketAddress("127.0.0.1", port));
+            server.start(new InetSocketAddress("127.0.0.1", 0));
             try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+                socket.connect(server.getLocalAddress(), 5000);
                 socket.setSoTimeout(5000);
                 StringBuilder requests = new StringBuilder();
                 List<String> expected = new ArrayList<>();

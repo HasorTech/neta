@@ -70,7 +70,7 @@ public class HttpPipelineH2cUpgradeTest {
                 }
             };
 
-            WebSocketHandshakeAuthorizer wsAuthorizer = (request, handshakeCallback) -> handshakeCallback.accept();
+            WebSocketHandshakeAuthorizer wsAuthorizer = (scope, request, handshakeCallback) -> handshakeCallback.accept();
 
             VirtualPipe serverPipe = openVirtualPipe(neta, PipelineFactory.createHttpPipeline(config, callback, false, wsAuthorizer), VrtSoConfig.asServer());
             VirtualPipe clientDecoder = openVirtualPipe(neta, ctx -> ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH)).config(ctx), VrtSoConfig.asClient());
@@ -90,8 +90,10 @@ public class HttpPipelineH2cUpgradeTest {
             assertTrue(StringUtils.lowerCase(responseHead, Locale.ROOT).contains("upgrade: h2c"));
             clientDecoder.channel().findProtoContext(Http2Context.class).openH2cUpgradeStream(1);
 
-            clientDecoder.channel().receiveData(ByteBuf.wrap(Arrays.copyOfRange(firstOutbound, headerEnd, firstOutbound.length)));
-            assertTrue(waitUntil(() -> !clientDecoder.channelInbound().isEmpty(), 1000L));
+            if (headerEnd < firstOutbound.length) {
+                clientDecoder.channel().receiveData(ByteBuf.wrap(Arrays.copyOfRange(firstOutbound, headerEnd, firstOutbound.length)));
+            }
+            awaitResponse(serverPipe, clientDecoder, 1);
 
             List<Object> firstInbound = drainQueue(clientDecoder.channelInbound());
             try {
@@ -110,12 +112,7 @@ public class HttpPipelineH2cUpgradeTest {
             clientDecoder.channel().sendData(afterRequest).get();
             serverPipe.channel().receiveData(ByteBuf.wrap(concat(http2ClientPreamble(), drainRawBytes(clientDecoder.channelOutbound()))));
 
-            assertTrue(waitUntil(() -> !serverPipe.channelOutbound().isEmpty() || !serverPipe.channelInboundErrors().isEmpty() || !serverPipe.channelOutboundErrors().isEmpty(), 1000L));
-            assertTrue(serverPipe.channelInboundErrors().isEmpty());
-            assertTrue(serverPipe.channelOutboundErrors().isEmpty());
-
-            clientDecoder.channel().receiveData(ByteBuf.wrap(drainRawBytes(serverPipe.channelOutbound())));
-            assertTrue(waitUntil(() -> !clientDecoder.channelInbound().isEmpty(), 1000L));
+            awaitResponse(serverPipe, clientDecoder, 3);
 
             List<Object> secondInbound = drainQueue(clientDecoder.channelInbound());
             try {
@@ -129,6 +126,20 @@ public class HttpPipelineH2cUpgradeTest {
         } finally {
             neta.shutdown();
         }
+    }
+
+    private static void awaitResponse(VirtualPipe server, VirtualPipe client, long streamId) throws Exception {
+        // The 101, SETTINGS and response frames can arrive in separate writes.
+        assertTrue(waitUntil(() -> {
+            assertTrue(server.channelInboundErrors().isEmpty(), server.channelInboundErrors()::toString);
+            assertTrue(server.channelOutboundErrors().isEmpty(), server.channelOutboundErrors()::toString);
+            byte[] bytes = drainRawBytes(server.channelOutbound());
+            if (bytes.length > 0) {
+                client.channel().receiveData(ByteBuf.wrap(bytes));
+            }
+            assertTrue(client.channelInboundErrors().isEmpty(), client.channelInboundErrors()::toString);
+            return client.channelInbound().stream().anyMatch(o -> o instanceof FullHttpResponse r && r.streamId() == streamId);
+        }, 1000L), "Missing response on stream " + streamId);
     }
 
     private static VirtualPipe openVirtualPipe(NetManager neta, ProtoInitializer initializer, VrtSoConfig config) throws Throwable {

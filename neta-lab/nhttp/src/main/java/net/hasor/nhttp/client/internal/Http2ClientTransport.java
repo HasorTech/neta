@@ -24,8 +24,6 @@ import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
-import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
-import net.hasor.neta.codec.http.routing.HttpRouteKey;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslContext;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -668,43 +666,26 @@ public final class Http2ClientTransport implements AutoCloseable {
         }
 
         private void configure(ProtoBuildContext build) {
-            if (this.route.ssl == null) {
-                this.configureHttp2(build);
-            } else {
-                ProtoHelper.standard().nextDuplex("ssl", this.tls()).nextRouteAsStatic("alpn", new Http2OverTlsRoute(), branches -> {
-                    branches.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -> {
-                        branch.addLast("http-codec", new HttpClientDuplex(false));
-                        branch.addLastDecoder("http-aggregator", this.http1Upload.responseAggregator(this.route.maxContentLength));
-                    });
-                    branches.branchByInitializer(HttpRouteKey.BRANCH_H2, this::configureHttp2);
-                }).config(build);
-            }
-            build.addLast("http-exchange", this, RequestBatch.ENCODER);
-        }
-
-        private void configureHttp2(ProtoBuildContext build) {
-            ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", this.http2()).nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -> {
-                Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
-                partition.policy(policy).byDefault(control -> control.addLast("h2-lifecycle", new Http2ObjectStreamManager(partition.control(), policy))).byInitializer(stream -> stream.addLast("http-aggregate", this.aggregator()));
-            }).config(build);
-        }
-
-        private Http2ObjectDuplex http2() {
-            return new Http2ObjectDuplex(false) {
-                private boolean receivedPreface;
-
-                @Override
-                public ProtoStatus onMessage(ProtoContext ctx, boolean inbound, ProtoRcvQueue<Http2Frame> rcvUp, ProtoSndQueue<HttpObject> rcvDown, ProtoRcvQueue<HttpObject> sndUp, ProtoSndQueue<Http2Frame> sndDown) throws Throwable {
-                    boolean firstFrame = inbound && !this.receivedPreface && rcvUp.hasMore();
-                    ProtoStatus status = super.onMessage(ctx, inbound, rcvUp, rcvDown, sndUp, sndDown);
-                    if (firstFrame && status != ProtoStatus.Abort) {
-                        // The frame decoder only admits non-ACK SETTINGS as the first peer frame.
-                        this.receivedPreface = true;
-                        post(() -> peerSettings(Connection.this));
-                    }
-                    return status;
+            var boot = HttpBoot.client().http2();
+            if (this.route.ssl != null) {
+                build.addLast("ssl", new SslDuplex(this.route.ssl));
+                if (this.route.allowHttp1) {
+                    boot.http1();
                 }
-            };
+            }
+            boot.onHttp(application -> {
+                if (PartitionKey.findKey(application) == null) {
+                    application.addLastDecoder("http-aggregator", this.http1Upload.responseAggregator(this.route.maxContentLength));
+                } else {
+                    application.addLast("http-aggregate", this.aggregator());
+                }
+            }).build().config(build);
+            build.addLast("http-exchange", this, RequestBatch.ENCODER);
+            HttpBoot.whenProtocolReady((NetChannel) build.getChannel()).onCompleted(result -> {
+                if (result.getResult() == HttpVersion.HTTP_2_0) {
+                    post(() -> peerSettings(this));
+                }
+            });
         }
 
         private HttpClientDuplexAggregator aggregator() {
@@ -723,30 +704,6 @@ public final class Http2ClientTransport implements AutoCloseable {
                         }
                     }
                     return status;
-                }
-            };
-        }
-
-        private SslDuplex tls() {
-            return new SslDuplex(this.route.ssl) {
-                @Override
-                public boolean onEvent(ProtoContext ctx, SoEvent event, boolean inbound) throws Throwable {
-                    boolean forward = super.onEvent(ctx, event, inbound);
-                    if (inbound && event.getData() instanceof SslHandshakeEvent handshake && handshake.isInitial() && handshake.isComplete()) {
-                        String negotiated = handshake.context().getApplicationProtocol();
-                        post(() -> {
-                            Connection.this.alpn = negotiated;
-                            Connection.this.handshakeReady = true;
-                            activate(Connection.this);
-                        });
-                    }
-                    return forward;
-                }
-
-                @Override
-                public ProtoStatus onError(ProtoContext ctx, boolean inbound, Throwable failure, ProtoExceptionHolder holder) throws Throwable {
-                    post(() -> closeConnection(Connection.this, failure, false));
-                    return super.onError(ctx, inbound, failure, holder);
                 }
             };
         }
@@ -811,6 +768,14 @@ public final class Http2ClientTransport implements AutoCloseable {
         @Override
         public boolean onEvent(ProtoContext ctx, SoEvent event) throws Throwable {
             Object data = event.getData();
+            if (data instanceof SslHandshakeEvent handshake && handshake.isInitial() && handshake.isComplete()) {
+                String negotiated = handshake.context().getApplicationProtocol();
+                post(() -> {
+                    this.alpn = negotiated;
+                    this.handshakeReady = true;
+                    activate(this);
+                });
+            }
             if (data instanceof SoInputCloseEvent) {
                 // This invocation can still carry an EOF-delimited response in its message queue.
                 this.inputEnded = true;

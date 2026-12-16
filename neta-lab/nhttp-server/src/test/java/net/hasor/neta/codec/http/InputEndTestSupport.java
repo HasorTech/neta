@@ -1,8 +1,11 @@
 package net.hasor.neta.codec.http;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -60,14 +63,7 @@ public final class InputEndTestSupport {
         }
     }
 
-    private static final class InputEndContext implements ProtoContext {
-        private final ProtoContext delegate;
-        private final CompletableFuture<Void> completion;
-
-        private InputEndContext(ProtoContext delegate, CompletableFuture<Void> completion) {
-            this.delegate = delegate;
-            this.completion = completion;
-        }
+    private record InputEndContext(ProtoContext delegate, CompletableFuture<Void> completion) implements ProtoContext {
 
         @Override
         public NetConfig getConfig() {
@@ -135,6 +131,11 @@ public final class InputEndTestSupport {
         }
 
         @Override
+        public Timeout schedule(Runnable task, long delay, TimeUnit unit) {
+            return this.delegate.schedule(task, delay, unit);
+        }
+
+        @Override
         public Future<?> flush() {
             return this.delegate == null ? null : this.delegate.flush();
         }
@@ -186,26 +187,9 @@ public final class InputEndTestSupport {
             return this.delegate != null && this.delegate.isSnd();
         }
 
-        public ProtoContext getDelegate() {
-            return this.delegate;
-        }
-
-        public CompletableFuture<Void> getCompletion() {
-            return this.completion;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InputEndContext other
-                && java.util.Objects.equals(this.delegate, other.delegate)
-                && java.util.Objects.equals(this.completion, other.completion);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.delegate);
-            hash = 31 * hash + java.util.Objects.hashCode(this.completion);
-            return hash;
+            return obj instanceof InputEndContext other && Objects.equals(this.delegate, other.delegate) && Objects.equals(this.completion, other.completion);
         }
 
         @Override

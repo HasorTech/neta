@@ -21,14 +21,9 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.channel.routing.ProtoPartitionBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h2.*;
-import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
-import net.hasor.neta.codec.http.routing.HttpRouteKey;
+import net.hasor.neta.codec.http.h2.Http2Context;
 import net.hasor.neta.codec.http.websocket.*;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -515,7 +510,13 @@ public class NetaHttpClient implements Closeable {
     private FullHttpRequest websocketHandshake(URI uri, NetChannel channel, ProtocolPlan plan) throws IOException {
         HttpVersion requestVersion = this.resolveRequestVersion(channel, plan);
         if (requestVersion.majorVersion() == 2) {
-            return WebSocketUtils.createHttp2Handshake(this.config.getWebSocketVersion(), uri.toString());
+            if (!channel.findProtoContext(Http2Context.class).isExtendedConnectEnabled()) {
+                throw new IOException("HTTP/2 peer did not enable extended CONNECT");
+            }
+
+            FullHttpRequest request = WebSocketUtils.createHttp2Handshake(this.config.getWebSocketVersion(), uri.toString());
+            request.streamId(1);
+            return request;
         }
 
         return WebSocketUtils.createHandshake(this.config.getWebSocketVersion(), uri.toString());
@@ -534,7 +535,12 @@ public class NetaHttpClient implements Closeable {
     }
 
     private void whenTlsReady(NetChannel channel, ProtocolPlan plan, long timeoutMillis, BasicFuture<?> result, Callable<?> action) {
-        CompletableFuture<Void> handshake = plan.secure ? channel.findProtoContext(ClientTlsDuplex.class).handshake.orTimeout(timeoutMillis, TimeUnit.MILLISECONDS) : CompletableFuture.completedFuture(null);
+        ClientTlsDuplex tls = channel.findProtoContext(ClientTlsDuplex.class);
+        CompletableFuture<Void> handshake = tls == null ? new CompletableFuture<>() : tls.handshake;
+        if (tls == null) {
+            HttpBoot.whenProtocolReady(channel).onCompleted(done -> handshake.complete(null)).onFailed(done -> handshake.completeExceptionally(done.getCause()));
+        }
+        handshake.orTimeout(timeoutMillis, TimeUnit.MILLISECONDS);
         handshake.whenComplete((ignored, failure) -> {
             // A TLS event holds the pipeline lock; application sends run on the existing task executor.
             ((SoContextService) this.netManager.getContext()).submitSoTask(new SimpleTask(() -> {
@@ -581,8 +587,9 @@ public class NetaHttpClient implements Closeable {
             if (plan.secure) {
                 ctx.addLast("ssl", new ClientTlsDuplex(plan.sslConfig));
             }
-            ctx.addLast("http-codec", new HttpClientDuplex(false));
-            ctx.addLastDecoder("http-aggregator", http1Upload.responseAggregator(plan.maxContentLength));
+            HttpBoot.client().http1(settings -> settings.keepAlive(true)).onHttp(app -> {
+                app.addLastDecoder("http-aggregator", http1Upload.responseAggregator(plan.maxContentLength));
+            }).build().config(ctx);
             ctx.addLast("http-call", new ProtoHandler<HttpObject, HttpObject>() {
                 @Override
                 public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst) {
@@ -596,85 +603,25 @@ public class NetaHttpClient implements Closeable {
     }
 
     private ProtoInitializer websocketInitializer(ProtocolPlan plan) {
-        return ctx -> {
-            Http2Settings h2Settings = Http2Settings.defaultLocalSettings(false).enablePush(false);
-            if (plan.secure && plan.versionPolicy == HttpVersionPolicy.AUTO) {
-                ProtoHelper.standard()//
-                        .nextDuplex("ssl", new ClientTlsDuplex(plan.sslConfig))//
-                        .nextRouteAsStatic("alpn", new Http2OverTlsRoute(), routing -> {
-                            routing.branch(HttpRouteKey.BRANCH_H1, branch -> branch//
-                                    .nextDuplex("http-client", new HttpClientDuplex())//
-                                    .nextDuplex("client-route", this.newHttp1WebSocketRoute()));
-                            routing.branch(HttpRouteKey.BRANCH_H2, branch -> branch//
-                                    .nextDuplex("h2-frame", new Http2FrameDuplex(false, h2Settings))//
-                                    .nextDuplex("h2-message", new Http2ObjectDuplex(false, h2Settings))//
-                                    .nextPartition("h2-stream", new Http2ObjectPartitionSelector(), this::configureHttp2WebSocketPartitions));
-                        }).config(ctx);
-                return;
-            }
-
-            if (plan.secure) {
-                if (plan.versionPolicy == HttpVersionPolicy.HTTP_2) {
-                    ProtoHelper.standard()//
-                            .nextDuplex("ssl", new ClientTlsDuplex(plan.sslConfig))//
-                            .nextDuplex("h2-frame", new Http2FrameDuplex(false, h2Settings))//
-                            .nextDuplex("h2-message", new Http2ObjectDuplex(false, h2Settings))//
-                            .nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -> this.configureHttp2WebSocketPartitions(partition))//
-                            .config(ctx);
-                } else {
-                    ProtoHelper.standard()//
-                            .nextDuplex("ssl", new ClientTlsDuplex(plan.sslConfig))//
-                            .nextDuplex("http-client", new HttpClientDuplex())//
-                            .nextDuplex("client-route", this.newHttp1WebSocketRoute())//
-                            .config(ctx);
-                }
-                return;
-            }
-
-            if (plan.versionPolicy == HttpVersionPolicy.HTTP_2) {
-                ProtoHelper.standard()//
-                        .nextDuplex("h2-frame", new Http2FrameDuplex(false, h2Settings))//
-                        .nextDuplex("h2-message", new Http2ObjectDuplex(false, h2Settings))//
-                        .nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -> this.configureHttp2WebSocketPartitions(partition))//
-                        .config(ctx);
-            } else {
-                ProtoHelper.standard()//
-                        .nextDuplex("http-client", new HttpClientDuplex())//
-                        .nextDuplex("client-route", this.newHttp1WebSocketRoute())//
-                        .config(ctx);
-            }
-        };
-    }
-
-    private void configureHttp2WebSocketPartitions(ProtoPartitionBuilder<HttpObject, HttpObject> partition) {
-        Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
-        partition.policy(policy).byDefault(partitionCtx -> {
-            partitionCtx.addLast("h2-control-events", new Http2ObjectStreamManager(partition.control(), policy));
-        }).byInitializer(partitionCtx -> {
-            final ProtoRoutingControl[] routingControl = new ProtoRoutingControl[1];
-            ProtoRoutingBuilder<HttpObject, HttpObject> routing = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault(HttpRouteKey.BRANCH_H1, branchCtx -> {
-                branchCtx.addLast("ws-over-http", new WebSocketClientUpgradeRouteDuplex(routingControl[0], this.config.getWebSocketVersion(), HttpRouteKey.BRANCH_SOCKET));
-                branchCtx.addLast("http-agg", new HttpClientDuplexAggregator(this.config.getMaxContentLength()));
-            }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
-                branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(this.config.getWebSocketVersion()));
-                branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
+        var boot = HttpBoot.client().webSocket(WebSocketSettings.of(this.config.getWebSocketVersion()).messageMode(true));
+        if (plan.versionPolicy != HttpVersionPolicy.HTTP_2) {
+            boot.http1();
+        }
+        if (plan.versionPolicy == HttpVersionPolicy.HTTP_2 || plan.secure && plan.versionPolicy == HttpVersionPolicy.AUTO) {
+            boot.http2(settings -> {
+                settings.enablePush(false);
             });
-            routingControl[0] = routing.control();
-            partitionCtx.addLast("client-route", routing.build());
-        });
-    }
-
-    private ProtoDuplex<HttpObject, ?, ?, HttpObject> newHttp1WebSocketRoute() {
-        final ProtoRoutingControl[] routingControl = new ProtoRoutingControl[1];
-        ProtoRoutingBuilder<HttpObject, HttpObject> routing = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault(HttpRouteKey.BRANCH_H1, branchCtx -> {
-            branchCtx.addLast("ws-over-http", new WebSocketClientUpgradeRouteDuplex(routingControl[0], this.config.getWebSocketVersion(), HttpRouteKey.BRANCH_SOCKET));
-            branchCtx.addLastDecoder("http-aggregator", new HttpResponseAggregator(this.config.getMaxContentLength()));
-        }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
-            branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(this.config.getWebSocketVersion()));
-            branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
-        });
-        routingControl[0] = routing.control();
-        return routing.build();
+        }
+        var pipeline = boot.onHttp(http -> {
+            http.addLastDecoder("http-aggregator", new HttpResponseAggregator(this.config.getMaxContentLength()));
+        }).onWebSocket(socket -> {
+        }).build();
+        return ctx -> {
+            if (plan.secure) {
+                ctx.addLast("ssl", new SslDuplex(plan.sslConfig));
+            }
+            pipeline.config(ctx);
+        };
     }
 
     private IOException asIOException(Throwable throwable) {

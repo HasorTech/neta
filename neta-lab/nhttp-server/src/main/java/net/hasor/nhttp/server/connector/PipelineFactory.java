@@ -11,43 +11,17 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.channel.routing.ProtoPartitionControl;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
-import net.hasor.neta.codec.http.HttpServerDuplex;
+import net.hasor.neta.channel.routing.PartitionKey;
+import net.hasor.neta.codec.http.HttpBoot;
 import net.hasor.neta.codec.http.HttpStatus;
-import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Settings;
-import net.hasor.neta.codec.http.routing.*;
+import net.hasor.neta.codec.http.routing.HttpRouteKey;
 import net.hasor.neta.codec.http.websocket.*;
 import net.hasor.neta.codec.ssl.SslDuplex;
 import net.hasor.nhttp.server.ServerConfig;
 
-/**
- * Static factory for neta pipeline initializers.
- *
- * <p>Centralises all pipeline assembly logic previously scattered across
- * {@code NetaHttpServer}'s {@code createXxxInitializer()} private methods.
- * All methods return {@link ProtoInitializer} lambdas; they are stateless and
- * may be called multiple times.</p>
- *
- * <h3>Pipeline tree (plain HTTP with HTTP/2 enabled)</h3>
- * <pre>
- * [protocol-detect (HttpAggregatorRoute)]
- *   ├─ BRANCH_H1  → [HttpServerDuplexe] → [app-layer]
- *   ├─ BRANCH_H2  → [Http2FrameDuplex] → [Http2ObjectDuplex] → (per-stream) → [app-layer]
- *   └─ BRANCH_H2C → [HttpServerDuplexe] → [H2CUpgradeServerDuplex]
- *
- * [app-layer]
- *   [ws-lifecycle (WebSocketLifecycleHandler)]
- *   [server-route (typedRoutingAsDefault HTTP)]
- *     ├─ HTTP  → [ws-upgrade] → [http-handler (HttpRequestHandler)]
- *     └─ SOCKET → [ws-frame] → [ws-message] → [ws-handler (WebSocketMessageHandler)]
- * </pre>
- *
- * @author 赵永春 (zyc@hasor.net)
- */
+/** nHTTP connections use HttpBoot for TCP protocols and an independent QUIC listener for HTTP/3. */
 public final class PipelineFactory {
     private static final Logger      logger              = Logger.getLogger(PipelineFactory.class);
     // Bound every connection-level queue on the HTTP/1 path up to its TCP entrance.
@@ -60,203 +34,81 @@ public final class PipelineFactory {
     private PipelineFactory() {
     }
 
-    // =========================================================================
-    // Application layer (shared by all protocol branches)
-    // =========================================================================
-
-    /**
-     * Creates the shared application-layer pipeline that processes decoded
-     * {@link net.hasor.neta.codec.http.HttpObject} streams.
-     *
-     * <p>The pipeline consists of:
-     * <ol>
-     *   <li>{@link WebSocketLifecycleHandler} — intercepts WS handshake events and
-     *       surfaces application errors.</li>
-     *   <li>An inner routing node that forks between HTTP and WebSocket branches.</li>
-     * </ol>
-     */
-    private static ProtoInitializer createApplicationPipeline(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer wsAuthorizer, boolean connectionScope) {
-        WebSocketHandshakeAuthorizer authorizer = wsAuthorizer != null ? wsAuthorizer : (request, reply) -> reply.reject();
-        ProtoConfig relay = connectionScope ? SINGLE_RECEIVE_SLOT : ProtoConfig.DEFAULT;
-        ProtoConfig bodyInput = connectionScope ? SINGLE_RECEIVE_SLOT : bodyInputConfig(config);
-
+    /** Keep nHTTP lifecycle, request admission and origin checks inside the application. */
+    private static ProtoInitializer application(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer authorizer) {
         return ctx -> {
+            boolean connection = PartitionKey.findKey(ctx) == null;
+            ProtoConfig relay = connection ? SINGLE_RECEIVE_SLOT : ProtoConfig.DEFAULT;
+            ProtoConfig body = connection ? SINGLE_RECEIVE_SLOT : bodyInputConfig(config);
             ctx.addLastEncoder("response-date", relay, new ResponseDateEncoder());
-            WebSocketLifecycleHandler wsLifecycle = new WebSocketLifecycleHandler(secure, callback);
-            ctx.addLast("ws-lifecycle", relay, wsLifecycle, wsLifecycle);
+            var lifecycle = new WebSocketLifecycleHandler(secure, callback);
+            ctx.addLast("ws-lifecycle", relay, lifecycle, lifecycle);
 
-            // Inner routing: HTTP vs WebSocket
-            final ProtoRoutingControl[] wsRoutingControlRef = new ProtoRoutingControl[1];
-            ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault(HttpRouteKey.BRANCH_H1, httpCtx -> {
-                // HTTP branch: optional WebSocket upgrade → streaming request handler
-                WebSocketHandshakeAuthorizer checked = (request, reply) -> {
-                    if (HttpsOriginAuthorization.accepts(httpCtx, secure, request)) {
-                        authorizer.authorize(request, reply);
-                    } else {
+            var routes = ProtoHelper.typedRoutingAsStatic((context, input, output) -> HttpRouteKey.BRANCH_H1);
+            var control = routes.control();
+            routes.branchByInitializer(HttpRouteKey.BRANCH_H1, http -> {
+                WebSocketHandshakeAuthorizer checked = (scope, request, reply) -> {
+                    if (!HttpsOriginAuthorization.accepts(http, secure, request)) {
                         reply.reject(HttpStatus.MISDIRECTED_REQUEST);
+                    } else if (authorizer == null) {
+                        reply.reject();
+                    } else {
+                        authorizer.authorize(ctx, request, reply);
                     }
                 };
-                httpCtx.addLast("ws-upgrade", relay, new WebSocketServerUpgradeRouteDuplex(wsRoutingControlRef[0], WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET, checked));
-                httpCtx.addLastDecoder("http-handler", bodyInput, new HttpRequestHandler(secure, config, callback));
-            }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, socketCtx -> {
-                // Bound frame accumulation and assemble complete application messages.
-                socketCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13, config.getMaxWebSocketMessageLength()));
-                socketCtx.addLast("ws-message", new WebSocketMessageDuplex(true, config.getMaxWebSocketMessageLength()));
-                socketCtx.addLastDecoder("ws-handler", new WebSocketMessageHandler());
+                http.addLast("ws-upgrade", relay, new WebSocketServerUpgradeRouteDuplex(control, WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET, checked));
+                http.addLastDecoder("http-handler", body, new HttpRequestHandler(secure, config, callback));
             });
-            wsRoutingControlRef[0] = routing.control();
-            ctx.addLast("server-route", relay, routing.build());
+            routes.branchByInitializer(HttpRouteKey.BRANCH_SOCKET, socket -> {
+                int limit = config.getMaxWebSocketMessageLength();
+                socket.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13, limit));
+                socket.addLast("ws-message", new WebSocketMessageDuplex(true, limit));
+                socket.addLastDecoder("ws-handler", new WebSocketMessageHandler());
+            });
+            ctx.addLast("server-route", relay, routes.build());
         };
     }
 
-    // =========================================================================
-    // HTTP/1.1 branch
-    // =========================================================================
-
-    /**
-     * Creates an HTTP/1.1 branch pipeline.
-     *
-     * <p>Adds the HTTP server codec, then the shared application pipeline.</p>
-     */
-    private static ProtoInitializer createHttp1BranchPipeline(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer wsAuthorizer) {
-        ProtoInitializer application = createApplicationPipeline(config, callback, secure, wsAuthorizer, true);
-
-        return ctx -> {
-            ctx.addLast("http-codec", SINGLE_RECEIVE_SLOT, new HttpServerDuplex(config.getMaxInitialLineLength(), config.getMaxHeaderSize(), config.getMaxChunkSize()));
-            application.config(ctx);
-        };
+    private static HttpBoot.HttpServerBuilder server(ServerConfig config, boolean upgrade) {
+        return HttpBoot.server().queues(SINGLE_RECEIVE_SLOT).http1(settings -> {
+            settings.maxInitialLineLength(config.getMaxInitialLineLength()).maxHeaderSize(config.getMaxHeaderSize()).maxChunkSize(config.getMaxChunkSize());
+            if (upgrade) {
+                int limit = config.getMaxContentLength();
+                settings.h2c(true).h2cMaxContentLength(limit > 0 ? limit : Integer.MAX_VALUE);
+                settings.h2cUpgradePolicy((ctx, request, headers) -> HttpRequestAdmission.check(ctx, false, request, headers, limit));
+            }
+        });
     }
 
-    // =========================================================================
-    // H2C upgrade branch
-    // =========================================================================
-
-    /**
-     * Creates the dedicated cleartext h2c-upgrade branch.
-     *
-     * <p>This branch exists only for requests already classified by
-     * {@link HttpAggregatorRoute} as valid {@code Upgrade: h2c} exchanges. It must
-     * stop at {@link H2CUpgradeServerDuplex}; after a successful upgrade, stream 1
-     * and all subsequent traffic are handled by the real HTTP/2 branch.</p>
-     */
-    private static ProtoInitializer createH2cUpgradeBranchPipeline(ServerConfig config, ProtoRoutingControl routingControl) {
-        return ctx -> {
-            int maxContentLength = config.getMaxContentLength();
-            ctx.addLast("http-codec", new HttpServerDuplex(config.getMaxInitialLineLength(), config.getMaxHeaderSize(), config.getMaxChunkSize()));
-            ctx.addLastEncoder("response-date", new ResponseDateEncoder());
-            ctx.addLast("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl, maxContentLength, (context, request, headers) -> HttpRequestAdmission.check(context, false, request, headers, maxContentLength)));
-        };
-    }
-
-    // =========================================================================
-    // HTTP/2 branch
-    // =========================================================================
-
-    /**
-     * Creates an HTTP/2 branch pipeline.
-     *
-     * <p>Adds the HTTP/2 frame and object codec, then a per-stream partition where
-     * each stream gets its own application pipeline. The default partition handles
-     * the stream management lifecycle; each non-default (data) stream gets the full
-     * application pipeline.</p>
-     */
-    private static ProtoInitializer createHttp2BranchPipeline(ServerConfig config, ProtoRoutingControl routingControl, ProtoInitializer application) {
-        Http2Settings settings = Http2Settings.defaultLocalSettings(true).maxHeaderListSize(config.getMaxHeaderSize());
-        return ctx -> ProtoHelper.standard()//
-                .nextDuplex("h2-frame", new Http2FrameDuplex(true, settings))//
-                .nextDuplex("h2-message", new Http2ObjectDuplex(true, settings, routingControl))//
-                .nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -> {
-                    Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
-                    ProtoPartitionControl partitionControl = partition.control();
-                    partition.policy(policy).byDefault(partitionCtx -> {
-                        partitionCtx.addLast("h2-control-lifecycle", new Http2ObjectStreamManager(partitionControl, policy));
-                    }).byInitializer(application);
-                }).build().config(ctx);
-    }
-
-    // =========================================================================
-    // Plain HTTP (H1 + H2 + H2C)
-    // =========================================================================
-
-    /**
-     * Creates the full plain-HTTP pipeline.
-     *
-     * <p>When {@link ServerConfig#isHttp2Enabled()} is {@code true} the pipeline uses
-     * {@code HttpAggregatorRoute} to detect the initial bytes and branches into H1,
-     * H2, and H2C sub-pipelines. When HTTP/2 is disabled a plain HTTP/1.1 pipeline
-     * is returned.</p>
-     */
-    public static ProtoInitializer createHttpPipeline(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer wsAuthorizer) {
-        ProtoInitializer http1 = createHttp1BranchPipeline(config, callback, secure, wsAuthorizer);
-        if (!config.isHttp2Enabled()) {
-            return ctx -> {
-                ctx.addLastDecoder("connection-lifecycle", SINGLE_RECEIVE_SLOT, new ConnectionLifecycleHandler(callback));
-                http1.config(ctx);
-                ctx.addLastDecoder("connection-input-end", new HttpInputCloseHandler());
-            };
+    private static ProtoInitializer protocols(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer authorizer) {
+        var boot = server(config, config.isHttp2Enabled() && !secure);
+        if (config.isHttp2Enabled()) {
+            boot.http2(settings -> settings.maxHeaderListSize(config.getMaxHeaderSize()));
         }
+        var pipeline = boot.onHttp(application(config, callback, secure, authorizer)).build();
+        return ctx -> {
+            if (secure) {
+                ctx.addLast("ssl", SINGLE_RECEIVE_SLOT, new SslDuplex(config.getSslConfig()));
+            }
+            pipeline.config(ctx);
+        };
+    }
 
-        ProtoInitializer application = createApplicationPipeline(config, callback, secure, wsAuthorizer, false);
+    public static ProtoInitializer createHttpPipeline(ServerConfig config, RequestDispatchCallback callback, boolean secure, WebSocketHandshakeAuthorizer wsAuthorizer) {
+        ProtoInitializer pipeline = protocols(config, callback, secure, wsAuthorizer);
         return ctx -> {
             ctx.addLastDecoder("connection-lifecycle", SINGLE_RECEIVE_SLOT, new ConnectionLifecycleHandler(callback));
-            ctx.addLastDecoder("http-probe", SINGLE_RECEIVE_SLOT, new HttpRouteDecoder(config.getMaxInitialLineLength(), config.getMaxHeaderSize()));
-            ProtoHelper.standard(SINGLE_RECEIVE_SLOT).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
-                ProtoRoutingControl routingControl = routing.control();
-                routing.branchByInitializer(HttpRouteKey.BRANCH_H1, http1);
-                routing.branchByInitializer(HttpRouteKey.BRANCH_H2, createHttp2BranchPipeline(config, routingControl, application));
-                routing.branchByInitializer(HttpRouteKey.BRANCH_H2C, createH2cUpgradeBranchPipeline(config, routingControl));
-            }).config(ctx);
+            pipeline.config(ctx);
             ctx.addLastDecoder("connection-input-end", new HttpInputCloseHandler());
         };
     }
 
-    // =========================================================================
-    // HTTPS sub-pipelines
-    // =========================================================================
-
-    /**
-     * Creates the HTTP → HTTPS redirect pipeline (for plaintext connections on the
-     * HTTPS port). Only the initial {@link net.hasor.neta.codec.http.HttpRequest}
-     * is needed; subsequent content chunks are discarded.
-     */
     private static ProtoInitializer createHttpsRedirectPipeline(ServerConfig config) {
-        return ctx -> {
-            ctx.addLast("http-codec", new HttpServerDuplex(config.getMaxInitialLineLength(), config.getMaxHeaderSize(), config.getMaxChunkSize()));
+        return server(config, false).onHttp(ctx -> {
             ctx.addLastEncoder("response-date", new ResponseDateEncoder());
             ctx.addLastDecoder("redirect-handler", new HttpsRedirectHandler(config.getServerName()));
-        };
+        }).build();
     }
-
-    /**
-     * Creates the TLS branch pipeline used after TLS detection on the HTTPS port.
-     *
-     * <p>Adds {@link SslDuplex}, then routes by the negotiated ALPN protocol when
-     * HTTP/2 is enabled. When HTTP/2 is disabled the pipeline falls directly into
-     * HTTP/1.1 over TLS.</p>
-     */
-    private static ProtoInitializer createHttpsTlsBranchPipeline(ServerConfig config, RequestDispatchCallback callback, WebSocketHandshakeAuthorizer wsAuthorizer) {
-        ProtoInitializer http1 = createHttp1BranchPipeline(config, callback, true, wsAuthorizer);
-        ProtoInitializer application = createApplicationPipeline(config, callback, true, wsAuthorizer, false);
-        return ctx -> {
-            ctx.addLast("ssl", SINGLE_RECEIVE_SLOT, new SslDuplex(config.getSslConfig()));
-
-            if (!config.isHttp2Enabled()) {
-                http1.config(ctx);
-                return;
-            }
-
-            // ALPN routing: h2 | http/1.1
-            ProtoHelper.standard(SINGLE_RECEIVE_SLOT).nextRouteAsStatic("alpn", new Http2OverTlsRoute(), routing -> {
-                ProtoRoutingControl routingControl = routing.control();
-                routing.branchByInitializer(HttpRouteKey.BRANCH_H1, http1);
-                routing.branchByInitializer(HttpRouteKey.BRANCH_H2, createHttp2BranchPipeline(config, routingControl, application));
-            }).config(ctx);
-        };
-    }
-
-    // =========================================================================
-    // HTTPS ALPN (full)
-    // =========================================================================
 
     /**
      * Creates the full HTTPS ALPN pipeline.
@@ -264,7 +116,7 @@ public final class PipelineFactory {
      * <p>First detects whether the incoming connection is TLS or plaintext HTTP by
      * inspecting the first byte:
      * <ul>
-     *   <li>0x14–0x17 → TLS → {@link #createHttpsTlsBranchPipeline}</li>
+     *   <li>0x14–0x17 → TLS → HttpBoot TLS pipeline</li>
      *   <li>0x41–0x5A → plaintext HTTP → {@link #createHttpsRedirectPipeline}</li>
      *   <li>other → unknown protocol → connection closed</li>
      * </ul>
@@ -293,7 +145,7 @@ public final class PipelineFactory {
 
                         return "unknown";
                     }, routing -> {
-                        routing.branchByInitializer("tls", createHttpsTlsBranchPipeline(config, callback, wsAuthorizer));
+                        routing.branchByInitializer("tls", protocols(config, callback, true, wsAuthorizer));
                         routing.branchByInitializer("plaintext", createHttpsRedirectPipeline(config));
                         routing.branchByInitializer("unknown", unknownCtx -> unknownCtx.addLastDecoder("close", new ProtoHandler<ByteBuf, Object>() {
                             @Override

@@ -577,7 +577,7 @@ public class NetaHttpServer {
     }
 
     private WebSocketHandshakeAuthorizer createWsAuthorizer() {
-        return (event, callback) -> {
+        return (scope, event, callback) -> {
             WebSocketHandler wsHandler = this.dispatcher.findWebSocketHandler(webSocketRoutePath(event.requestPath()));
             if (wsHandler == null) {
                 byte[] body = ("No WebSocket handler for: " + event.requestPath()).getBytes(StandardCharsets.UTF_8);

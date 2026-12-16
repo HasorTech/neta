@@ -209,8 +209,12 @@ public class ConnectorConnectionLimitInteropTest {
 
     @Test
     @Timeout(value = 20000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void halfClosedHttp1InputWaitsForThePendingResponse() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(!this.http2 && !StringUtils.equals(this.transport, "TLSv1.2"));
+    public void endingRequestInputRespectsTheResponseAndConnectionLifetime() throws Exception {
+        if (this.http2) {
+            verifyHttp2EndStream();
+            return;
+        }
+
         try (Peer peer = new Peer(1); Socket socket = peer.applicationSocket()) {
             peer.holdRequest = true;
             socket.getOutputStream().write("GET /probe HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -219,11 +223,19 @@ public class ConnectorConnectionLimitInteropTest {
 
             socket.shutdownOutput();
             NetChannel channel = peer.acceptedChannels.get(0);
+            if (StringUtils.equals(this.transport, "TLSv1.2")) {
+                // TLS 1.2 must answer close_notify immediately, even with a pending response.
+                assertEquals(-1, socket.getInputStream().read());
+                peer.awaitActiveCount(0);
+                assertTrue(channel.isClose());
+                return;
+            }
 
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
 
-            while (!channel.isInputClosed() && System.nanoTime() < deadline)
+            while (!channel.isInputClosed() && System.nanoTime() < deadline) {
                 Thread.sleep(1);
+            }
 
             assertTrue(channel.isHalfClosed(), "pending response must keep output available");
             assertFalse(channel.isOutputClosed());
@@ -234,6 +246,34 @@ public class ConnectorConnectionLimitInteropTest {
             assertTrue(StringUtils.endsWith(response, "available"), response);
             peer.awaitActiveCount(0);
             peer.assertHealthy();
+        }
+    }
+
+    private void verifyHttp2EndStream() throws Exception {
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try (Peer peer = new Peer(1)) {
+            OkHttpClient client = peer.client();
+            peer.holdRequest = true;
+            Future<Boolean> pending = caller.submit(() -> peer.request(client));
+            try {
+                // The GET ends its stream input with END_STREAM. The connection still accepts requests.
+                assertTrue(peer.requestEntered.await(5, TimeUnit.SECONDS));
+                assertFalse(peer.acceptedChannels.get(0).isInputClosed());
+                assertFalse(pending.isDone());
+            } finally {
+                peer.holdRequest = false;
+                peer.releaseRequest.countDown();
+            }
+
+            assertTrue(pending.get(5, TimeUnit.SECONDS));
+            assertTrue(peer.request(client));
+            assertEquals(1, peer.admissions.get());
+            peer.awaitCompleted(2);
+            client.connectionPool().evictAll();
+            peer.awaitActiveCount(0);
+        } finally {
+            caller.shutdownNow();
+            assertTrue(caller.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
