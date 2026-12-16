@@ -16,7 +16,7 @@ import java.util.concurrent.TimeoutException;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.logging.Logger;
 
-/** Owns application PINGs waiting for pacing or acknowledgment. */
+/** Owns application PINGs waiting for transmission or acknowledgment. */
 final class QuicPings {
     private static final Logger                  logger  = Logger.getLogger(QuicPings.class);
     private final        Object                  connectionLock;
@@ -39,16 +39,12 @@ final class QuicPings {
         this.waiting.removeFirst();
     }
 
-    int waitingCount() {
-        return this.waiting.size();
-    }
-
     int sentCount() {
         return this.sent.size();
     }
 
     int count() {
-        return sentCount() + waitingCount();
+        return this.sent.size() + this.waiting.size();
     }
 
     boolean isEmpty() {
@@ -82,7 +78,20 @@ final class QuicPings {
         return pings;
     }
 
-    List<PendingPing> detachExpired(long now, List<PendingPing> expired) {
+    List<PendingPing> detachExpired(long now) {
+        List<PendingPing> expired = null;
+        // A later request can expire before an earlier one that has no deadline.
+        for (var it = this.waiting.iterator(); it.hasNext(); ) {
+            PendingPing ping = it.next();
+            if (ping.timedOut(now)) {
+                it.remove();
+                if (expired == null) {
+                    expired = new ArrayList<>();
+                }
+                expired.add(ping);
+            }
+        }
+
         for (var entry : this.sent.entrySet()) {
             PendingPing ping = entry.getValue();
             if (ping.timedOut(now) && this.sent.remove(entry.getKey(), ping)) {

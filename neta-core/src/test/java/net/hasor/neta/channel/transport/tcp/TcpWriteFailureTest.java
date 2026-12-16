@@ -44,9 +44,10 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         }).build();
 
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(8, 30);
+        // Keep the kernel send buffer smaller than the payload so a non-reading peer stalls writes.
+        tcpConf.setSoSndBuf(4096);
         tcpConf.setSoWriteTimeoutMs(1);
 
         NetManager server = new NetManager(globalConf());
@@ -58,7 +59,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         // this ensures back-pressure builds quickly and the 1 ms write-timeout fires reliably.
         Socket client = new Socket();
         client.setReceiveBufferSize(4096);
-        client.connect(address);
+        client.connect(listen.getLocalAddr());
         listen.waitAnyAccept();
 
         // server close rcv channel keep output
@@ -96,9 +97,10 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         }).build();
 
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(8, 30);
+        // Keep the kernel send buffer smaller than the payload so a non-reading peer stalls writes.
+        tcpConf.setSoSndBuf(4096);
         tcpConf.setSoWriteTimeoutMs(1);
 
         NetManager server = new NetManager(globalConf());
@@ -108,7 +110,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         // connect to server -> send data -> close
         Socket client = new Socket();
         client.setReceiveBufferSize(4096);
-        client.connect(address);
+        client.connect(listen.getLocalAddr());
         listen.waitAnyAccept();
 
         // server close rcv channel keep output
@@ -151,8 +153,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         }).build();
 
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(2, 30);
         NetConfig netConfig = globalConf();
         netConfig.setPrintLog(false);
@@ -162,7 +163,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         NetListen listen = server.bind(address, initializer, tcpConf);
 
         // client: connect to server
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         listen.waitAnyAccept();
         NetChannel channel = (NetChannel) context.findChannel(2);
 
@@ -194,8 +195,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
             }
         }).build();
 
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(2, 30);
         NetConfig netConfig = globalConf();
         netConfig.setPrintLog(false);
@@ -204,7 +204,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         SoContext context = server.getContext();
         NetListen listen = server.bind(address, initializer, tcpConf);
 
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         listen.waitAnyAccept();
         NetChannel channel = (NetChannel) context.findChannel(2);
 
@@ -245,8 +245,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
             }
         }).build();
 
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(4, 30);
         NetConfig netConfig = globalConf();
         netConfig.setPrintLog(false);
@@ -255,7 +254,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
         SoContext context = server.getContext();
         NetListen listen = server.bind(address, initializer, tcpConf);
 
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         listen.waitAnyAccept();
         NetChannel channel = (NetChannel) context.findChannel(2);
 

@@ -166,6 +166,31 @@ class QuicPathMtuDiscoveryTest {
     }
 
     @Test
+    void onlyBasePacketsFromThisProbeRoundConfirmThePath() {
+        AtomicLong now = new AtomicLong();
+        QuicPathMtuDiscovery path = new QuicPathMtuDiscovery(1300, now::get, () -> 1000);
+        path.request(1300);
+        path.probeSent(1, 1300);
+        path.probeAcked(1);
+        path.largeDatagramLost(1300);
+        for (long pn = 2; pn <= 4; pn++) {
+            path.probeSent(pn, 1300);
+            path.probeLost(pn);
+            now.addAndGet(1000);
+        }
+
+        path.probeSendFailed(1200);
+        path.pathPacketsAcked(-1, 5);
+        assertEquals(1000, path.nextDelayMillis(), "a local send failure provides no evidence");
+        now.addAndGet(1000);
+        path.probeSent(6, 1200);
+        path.pathPacketsAcked(-1, 5);
+        assertEquals(16_000, path.nextDelayMillis(), "an older base-size packet cannot end probing");
+        path.pathPacketsAcked(-1, 7);
+        assertEquals(Long.MAX_VALUE, path.nextDelayMillis());
+    }
+
+    @Test
     void onlyThreeCorroboratedBaseLossesRejectThePath() {
         for (boolean corroborateEveryRound : new boolean[] { true, false }) {
             AtomicLong now = new AtomicLong();

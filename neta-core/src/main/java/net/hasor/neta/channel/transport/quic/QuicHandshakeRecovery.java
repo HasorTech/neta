@@ -6,6 +6,7 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
+import java.net.SocketTimeoutException;
 import java.nio.channels.DatagramChannel;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -15,7 +16,7 @@ import net.hasor.neta.channel.SoContextService;
 import static net.hasor.neta.channel.transport.quic.QuicAsyncChannelHandshake.LEVEL_HANDSHAKE;
 import static net.hasor.neta.channel.transport.quic.QuicAsyncChannelHandshake.LEVEL_INITIAL;
 
-/** Schedules Initial and Handshake retransmissions and probes under the handshake monitor. */
+/** Enforces handshake deadlines and schedules TLS retransmissions under the handshake monitor. */
 final class QuicHandshakeRecovery {
     private final QuicAsyncChannelHandshake handshake;
     private final QuicSentPacketTracker     sentPacketTracker;
@@ -50,7 +51,14 @@ final class QuicHandshakeRecovery {
     }
 
     void start(SoContextService context, Consumer<Throwable> failureHandler) {
-        if (handshake.isRecoveryStopped() || this.recoverySubmission != null || !handshake.isSslEnabled()) {
+        if (handshake.isRecoveryStopped() || this.recoverySubmission != null) {
+            return;
+        }
+
+        // Plaintext has no TLS recovery flights, but a lost Initial must still time out.
+        boolean tls = handshake.isSslEnabled();
+        long timeout = TimeUnit.MILLISECONDS.toNanos(soConfig.getConnectTimeoutMs());
+        if (!tls && (!handshake.isClientMode() || timeout <= 0)) {
             return;
         }
 
@@ -66,17 +74,22 @@ final class QuicHandshakeRecovery {
                         return;
                     }
                     try {
-                        if (!connectionOwnsIdleExpiry && idleTimer.remainingMillis(sentPacketTracker.getBaseHandshakeProbeTimeout()) == 0) {
-                            throw new java.net.SocketTimeoutException("QUIC handshake idle timeout");
+                        long remaining = timeout - (System.nanoTime() - handshakeStartNanos);
+                        if (timeout > 0 && remaining <= 0) {
+                            if (!handshake.isClientMode()) {
+                                handshake.sendTransportClose(QuicErrorCode.CONNECTION_REFUSED, 0);
+                                throw new SocketTimeoutException("QUIC listener handshake establishment timeout");
+                            }
+                            throw new SocketTimeoutException("QUIC client handshake establishment timeout");
                         }
 
-                        int setupLimit = soConfig.getConnectTimeoutMs();
-                        if (!handshake.isClientMode() && setupLimit > 0 && System.nanoTime() - handshakeStartNanos >= TimeUnit.MILLISECONDS.toNanos(setupLimit)) {
-                            handshake.sendTransportClose(QuicErrorCode.CONNECTION_REFUSED, 0);
-                            throw new java.net.SocketTimeoutException("QUIC listener handshake establishment timeout");
+                        if (!tls) {
+                            delayTask((int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining)), TimeUnit.MILLISECONDS);
+                        } else if (!connectionOwnsIdleExpiry && idleTimer.remainingMillis(sentPacketTracker.getBaseHandshakeProbeTimeout()) == 0) {
+                            throw new SocketTimeoutException("QUIC handshake idle timeout");
+                        } else {
+                            delayTask(nextRecoveryDelay(), TimeUnit.NANOSECONDS);
                         }
-
-                        delayTask(nextRecoveryDelay(), TimeUnit.NANOSECONDS);
                     } catch (Exception e) {
                         failure = e;
                         handshake.failRecovery(e);

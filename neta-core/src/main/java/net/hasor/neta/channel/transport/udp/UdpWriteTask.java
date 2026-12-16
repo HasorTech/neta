@@ -19,8 +19,7 @@ import net.hasor.neta.channel.SoSndContext;
  * <p>The transport strategy is straightforward:
  * <ul>
  *   <li>Server-side channels share a socket and reply from the local IP of the logical channel.</li>
- *   <li>Client-side channels use a socket already connected to a single peer, so sending uses
- *       {@link DatagramChannel#write(ByteBuffer)}.</li>
+ *   <li>Clients always send to the configured peer, even when receiving from other addresses.</li>
  * </ul>
  * <p>Queue management, retry handling, and exception mapping remain centralized in
  * {@link AbstractUdpWriteTask}; this class only supplies the UDP-specific send adaptation.
@@ -63,14 +62,15 @@ public class UdpWriteTask extends AbstractUdpWriteTask {
      */
     @Override
     protected int doSend(byte[] data) throws IOException {
-        SocketAddress target = this.getNetChannel().isServer() ? this.getNetChannel().getRemoteAddr() : null;
-        if (target != null && this.listener != null) {
-            return this.listener.send(ByteBuffer.wrap(data), this.getNetChannel().getLocalAddr(), target);
+        ByteBuffer packet = ByteBuffer.wrap(data);
+        if (this.udpChannel.isConnected()) {
+            return this.udpChannel.write(packet);
         }
-        if (target != null) {
-            return this.udpChannel.send(ByteBuffer.wrap(data), target);
-        } else {
-            return this.udpChannel.write(ByteBuffer.wrap(data));
+
+        SocketAddress target = this.getNetChannel().getRemoteAddr();
+        if (this.listener != null) {
+            return this.listener.send(packet, this.getNetChannel().getLocalAddr(), target);
         }
+        return this.udpChannel.send(packet, target);
     }
 }

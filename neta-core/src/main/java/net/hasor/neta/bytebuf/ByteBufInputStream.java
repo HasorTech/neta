@@ -21,9 +21,8 @@ import java.util.Objects;
  */
 public class ByteBufInputStream extends InputStream implements DataInput {
     private final ByteBuf buffer;
-    /** Releases the wrapped buffer when the stream is closed. */
-    private final boolean releaseOnClose;
-    private       boolean closed;
+    /** True while this stream owns a reference that must be released on close. */
+    private       boolean releaseOnClose;
 
     /**
      * Creates a new stream which reads data from the specified {@code buffer}
@@ -61,8 +60,8 @@ public class ByteBufInputStream extends InputStream implements DataInput {
             super.close();
         } finally {
             // An owning stream releases its buffer once, even when close is repeated.
-            if (this.releaseOnClose && !this.closed) {
-                this.closed = true;
+            if (this.releaseOnClose) {
+                this.releaseOnClose = false;
                 this.buffer.free();
             }
         }

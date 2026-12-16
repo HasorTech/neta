@@ -56,8 +56,8 @@ class VrtAsyncChannel implements AsyncChannel {
     private final        VrtAsyncServerChannel target;
     private final        SoContextService      context;
     private final        VrtSoConfig           soConfig;
-    private final        AtomicBoolean         closeFlag;
     private final        AtomicBoolean         writing = new AtomicBoolean();
+    private volatile     boolean               closed;
     private volatile     boolean               inputShutdown;
     private volatile     boolean               outputShutdown;
 
@@ -76,7 +76,6 @@ class VrtAsyncChannel implements AsyncChannel {
         this.target = target;
         this.context = (SoContextService) context;
         this.soConfig = (VrtSoConfig) soConfig;
-        this.closeFlag = new AtomicBoolean(false);
     }
 
     /**
@@ -121,7 +120,7 @@ class VrtAsyncChannel implements AsyncChannel {
      */
     @Override
     public boolean isOpen() {
-        return !this.closeFlag.get();
+        return !this.closed;
     }
 
     @Override
@@ -165,7 +164,7 @@ class VrtAsyncChannel implements AsyncChannel {
         if (this.context.getConfig().isPrintLog()) {
             logger.info("vrtClose(" + this.getChannelId() + ") close.");
         }
-        this.closeFlag.set(true);
+        this.closed = true;
     }
 
     /**
@@ -227,13 +226,11 @@ class VrtAsyncChannel implements AsyncChannel {
 
     private void writeOne(NetChannel channel, SoSndData sndData, SoSndContext queuedContext) {
         VrtChannel vrtChannel = (VrtChannel) channel;
-        if (!this.isOpen() || this.outputShutdown) {
+        if (!this.isOpen() || this.isOutputShutdown()) {
             SoUnfinishedSndException err = new SoUnfinishedSndException("channel is closed.");
             this.context.notifySndChannelException(channel.getChannelId(), true, err);
             sndData.failed(err);
-            if (queuedContext != null) {
-                this.purgeSndData(err, queuedContext);
-            }
+            this.purgeSndData(err, queuedContext);
             return;
         }
 
@@ -251,20 +248,12 @@ class VrtAsyncChannel implements AsyncChannel {
      * @param context the send context
      */
     private void purgeSndData(Throwable e, SoSndContext context) {
-        while (!context.isEmpty()) {
+        while (true) {
             SoSndData sndData = context.popData();
-            this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-                sndData.failed(e);
-            });
+            if (sndData == null) {
+                return;
+            }
+            this.context.submitSoTask(new SoDelayTask(0), this).onFinal(f -> sndData.failed(e));
         }
-    }
-
-    /**
-     * Submit an internal task to the SoTask scheduler.
-     * @param task the task to submit
-     * @return the task future
-     */
-    private Future<?> submitTask(DefaultSoTask task) {
-        return this.context.submitSoTask(task, this);
     }
 }

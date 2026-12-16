@@ -61,11 +61,11 @@ public class QuicChannel extends UdpChannel {
         super(connCh.getChannelId(), new QuicMonitor(connCh), connCh.getForListen(), pipeline, connCh, connCh.getContext());
         this.quicSoConfig = connCh.getSoConfig();
         boolean clientMode = connCh.isClientMode();
-        this.localMaxStreamsBidi = new AtomicLong(connCh.localParameters.getBidiStreams());
-        this.localMaxStreamsUni = new AtomicLong(connCh.localParameters.getUniStreams());
-
         QuicAsyncChannelHandshake handshake = connCh.getHandshake();
-        QuicTlsEngine tlsEngine = handshake != null ? handshake.getTlsEngine() : null;
+        this.localMaxStreamsBidi = new AtomicLong(handshake.localParameters.getBidiStreams());
+        this.localMaxStreamsUni = new AtomicLong(handshake.localParameters.getUniStreams());
+
+        QuicTlsEngine tlsEngine = handshake.getTlsEngine();
         this.sslContext = tlsEngine == null ? null : new QuicSslContext(this, handshake.sslConfig(), clientMode, connCh.getRemoteAddress(), tlsEngine);
 
         pipeline.configure(connCh.getInitializer(), this.sslContext);

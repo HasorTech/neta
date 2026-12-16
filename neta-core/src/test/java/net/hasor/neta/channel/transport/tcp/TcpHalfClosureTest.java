@@ -279,6 +279,40 @@ public class TcpHalfClosureTest {
         }
     }
 
+    @Test
+    public void resetAfterFullCloseFinishesPeerDrain() throws Exception {
+        try (Fixture f = new Fixture(false)) {
+            f.channel.sendData(ByteBuf.wrap(new byte[] { 42 })).get(3, TimeUnit.SECONDS);
+            Future<NetChannel> closed = f.channel.close();
+            assertEquals(42, f.peer.getInputStream().read());
+            assertEquals(-1, f.peer.getInputStream().read());
+
+            // The peer resets instead of replying to our FIN with its own FIN.
+            f.peer.setSoLinger(true, 0);
+            f.peer.close();
+            closed.get(3, TimeUnit.SECONDS);
+            assertEquals(1, f.outputEvents.get());
+            assertEquals(0, f.inputEvents.get());
+            assertTrue(f.errors.isEmpty(), f.errors.toString());
+        }
+    }
+
+    @Test
+    public void resetAfterOutputShutdownStillFailsOpenInput() throws Exception {
+        try (Fixture f = new Fixture(false)) {
+            f.channel.shutdownOutput().get(3, TimeUnit.SECONDS);
+            assertEquals(-1, f.peer.getInputStream().read());
+            assertHalfClosed(f.channel, false);
+
+            f.peer.setSoLinger(true, 0);
+            f.peer.close();
+            f.closed.get(3, TimeUnit.SECONDS);
+            assertEquals(1, f.errors.size(), f.errors.toString());
+            assertInstanceOf(SoRcvException.class, f.errors.get(0));
+            f.errors.clear();
+        }
+    }
+
     private static void assertHalfClosed(NetChannel channel, boolean input) {
         assertFalse(channel.isClose());
         assertTrue(channel.isHalfClosed());

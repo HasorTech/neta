@@ -52,8 +52,7 @@ final class RingByteBuffer extends AbstractByteBuf {
 
     private void onRecycle() {
         ByteBuffer oldTarget = this.target;
-        this.target = null;
-        this.capacityMask = 0;
+        this.resetState();
         if (oldTarget != null && !SmallBufferCache.freeDirect(oldTarget) && ByteBufUtils.CLEANER != null) {
             ByteBufUtils.CLEANER.freeDirectBuffer(oldTarget);
         }

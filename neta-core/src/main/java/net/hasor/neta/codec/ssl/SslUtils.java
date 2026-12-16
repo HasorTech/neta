@@ -12,7 +12,6 @@ import java.io.InputStream;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
-import java.security.Provider;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -58,20 +57,11 @@ public class SslUtils {
     public static final  String[] DEFAULT_TLSV13_CIPHER_SUITES;
     public static final  String[] TLSV13_CIPHER_SUITES = { "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384" };
     private static final Logger   logger               = Logger.getLogger(SslUtils.class);
-    private static final boolean  TLSV1_3_JDK_SUPPORTED;
-    private static final boolean  TLSV1_3_JDK_DEFAULT_ENABLED;
 
     static {
-        TLSV1_3_JDK_SUPPORTED = isTLSv13SupportedByJDK0(null);
-        TLSV1_3_JDK_DEFAULT_ENABLED = isTLSv13EnabledByJDK0(null);
-        if (TLSV1_3_JDK_SUPPORTED) {
-            DEFAULT_TLSV13_CIPHER_SUITES = TLSV13_CIPHER_SUITES;
-        } else {
-            DEFAULT_TLSV13_CIPHER_SUITES = ArrayUtils.EMPTY_STRING_ARRAY;
-        }
+        DEFAULT_TLSV13_CIPHER_SUITES = supportsTls13() ? TLSV13_CIPHER_SUITES : ArrayUtils.EMPTY_STRING_ARRAY;
 
-        Set<String> defaultCiphers;
-        defaultCiphers = new LinkedHashSet<>();
+        Set<String> defaultCiphers = new LinkedHashSet<>();
         // GCM (Galois/Counter Mode) requires JDK 8.
         defaultCiphers.add("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384");
         defaultCiphers.add("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256");
@@ -94,35 +84,14 @@ public class SslUtils {
     private SslUtils() {
     }
 
-    private static SSLContext newInitContext(Provider provider) throws GeneralSecurityException {
-        final SSLContext context;
-        if (provider == null) {
-            context = SSLContext.getInstance("TLS");
-        } else {
-            context = SSLContext.getInstance("TLS", provider);
-        }
-
-        context.init(null, new TrustManager[0], null);
-        return context;
-    }
-
-    private static boolean isTLSv13SupportedByJDK0(Provider provider) {
+    private static boolean supportsTls13() {
         try {
-            return ArrayUtils.contains(newInitContext(provider).getSupportedSSLParameters().getProtocols(), SslProtocol.TLS_v1_3);
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, new TrustManager[0], null);
+            return ArrayUtils.contains(context.getSupportedSSLParameters().getProtocols(), SslProtocol.TLS_v1_3);
         } catch (Throwable cause) {
             if (logger.isDebugEnabled()) {
-                logger.error("Unable to detect if JDK SSLEngine with provider " + provider + " supports TLSv1.3, assuming no", cause);
-            }
-            return false;
-        }
-    }
-
-    private static boolean isTLSv13EnabledByJDK0(Provider provider) {
-        try {
-            return ArrayUtils.contains(newInitContext(provider).getDefaultSSLParameters().getProtocols(), SslProtocol.TLS_v1_3);
-        } catch (Throwable cause) {
-            if (logger.isDebugEnabled()) {
-                logger.error("Unable to detect if JDK SSLEngine with provider " + provider + " enables TLSv1.3 by default, assuming no", cause);
+                logger.error("Unable to detect TLSv1.3 support in the default provider", cause);
             }
             return false;
         }

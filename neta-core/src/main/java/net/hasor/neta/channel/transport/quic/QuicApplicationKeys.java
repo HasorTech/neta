@@ -9,44 +9,45 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import net.hasor.cobble.ArrayUtils;
+import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
 import net.hasor.neta.channel.transport.quic.frame.codec.QuicAckFrames;
 
 /** Connection-owned application protection state; guarded by the handshake monitor. */
 final class QuicApplicationKeys {
-    static final  long                                                    CONFIDENTIALITY_LIMIT = 1L << 23;
-    static final  long                                                    INTEGRITY_LIMIT       = 1L << 52;
-    private final QuicVersion                                             version;
-    private final LongSupplier                                            clock;
-    private final QuicAeadUsage                                           usage;
-    private final byte[]                                                  readHp;
-    private final byte[]                                                  writeHp;
-    private final Material                                                dummy;
-    private       net.hasor.neta.channel.transport.quic.crypto.QuicCipher cipher                = net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256;
-    private       Material                                                read;
-    private       Material                                                next;
-    private       Material                                                previous;
-    private       Material                                                write;
-    private       long                                                    readGeneration;
-    private       long                                                    writeGeneration;
-    private       long                                                    firstRead             = Long.MAX_VALUE;
-    private       long                                                    largestRead           = -1;
-    private       long                                                    previousLargest       = -1;
-    private       long                                                    firstWrite            = Long.MAX_VALUE;
-    private       long                                                    oldKeysSince;
-    private       long                                                    oldKeysLifetime;
-    private       long                                                    writeAcknowledgedAt;
-    private       long                                                    encrypted;
-    private       boolean                                                 writeAcknowledged;
-    private       boolean                                                 readAcknowledged;
-    private       boolean                                                 confirmed;
-    private       boolean                                                 destroyed;
+    static final  long          CONFIDENTIALITY_LIMIT = 1L << 23;
+    static final  long          INTEGRITY_LIMIT       = 1L << 52;
+    private final QuicVersion   version;
+    private final LongSupplier  clock;
+    private final QuicAeadUsage usage;
+    private final byte[]        readHp;
+    private final byte[]        writeHp;
+    private final Material      dummy;
+    private final QuicCipher    cipher;
+    private       Material      read;
+    private       Material      next;
+    private       Material      previous;
+    private       Material      write;
+    private       long          readGeneration;
+    private       long          writeGeneration;
+    private       long          firstRead             = Long.MAX_VALUE;
+    private       long          largestRead           = -1;
+    private       long          previousLargest       = -1;
+    private       long          firstWrite            = Long.MAX_VALUE;
+    private       long          oldKeysSince;
+    private       long          oldKeysLifetime;
+    private       long          writeAcknowledgedAt;
+    private       long          encrypted;
+    private       boolean       writeAcknowledged;
+    private       boolean       readAcknowledged;
+    private       boolean       confirmed;
+    private       boolean       destroyed;
 
     QuicApplicationKeys(QuicVersion version, byte[] readSecret, byte[] writeSecret, LongSupplier clock, QuicAeadUsage usage) throws Exception {
-        this(version, readSecret, writeSecret, clock, usage, net.hasor.neta.channel.transport.quic.crypto.QuicCipher.TLS_AES_128_GCM_SHA256);
+        this(version, readSecret, writeSecret, clock, usage, QuicCipher.TLS_AES_128_GCM_SHA256);
     }
 
-    QuicApplicationKeys(QuicVersion version, byte[] readSecret, byte[] writeSecret, LongSupplier clock, QuicAeadUsage usage, net.hasor.neta.channel.transport.quic.crypto.QuicCipher cipher) throws Exception {
+    QuicApplicationKeys(QuicVersion version, byte[] readSecret, byte[] writeSecret, LongSupplier clock, QuicAeadUsage usage, QuicCipher cipher) throws Exception {
         this.version = version;
         this.cipher = cipher;
         this.clock = clock;
@@ -324,25 +325,7 @@ final class QuicApplicationKeys {
         Arrays.fill(this.writeHp, (byte) 0);
     }
 
-    boolean isKeyMaterialErased() {
-        return this.destroyed && this.previous == null && this.read.isErased() && this.next.isErased() && this.write.isErased() && this.dummy.isErased() && isZero(this.readHp) && isZero(this.writeHp);
-    }
-
-    private static boolean isZero(byte[] bytes) {
-        for (byte value : bytes) {
-            if (value != 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private record Material(byte[] secret, byte[] key, byte[] iv) {
-
-        private boolean isErased() {
-            return isZero(this.secret) && isZero(this.key) && isZero(this.iv);
-        }
-
         private void destroy() {
             Arrays.fill(this.secret, (byte) 0);
             Arrays.fill(this.key, (byte) 0);

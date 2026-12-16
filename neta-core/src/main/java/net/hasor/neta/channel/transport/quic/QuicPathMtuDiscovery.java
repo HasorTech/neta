@@ -3,7 +3,6 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel.transport.quic;
-import java.util.Arrays;
 import java.util.function.LongSupplier;
 
 /**
@@ -37,11 +36,10 @@ final class QuicPathMtuDiscovery {
     private       boolean      outstanding;
     private       Purpose      purpose;
     private       boolean      unusable;
-    private       long         firstBaseProbe  = -1;
     private       long         largestSmallAck = -1;
     private       int          baseLossRounds;
     private       long         sentAt;
-    private       long         attemptTimeout;
+    // Deadline for the outstanding probe or, between attempts, the next permitted send.
     private       long         nextAt;
     private       int          failedFrom;
     private       long         failedAt;
@@ -53,7 +51,6 @@ final class QuicPathMtuDiscovery {
         this.limit = Math.min(peerLimit, 65527L);
         this.clock = clockMillis;
         this.probeTimeoutMillis = probeTimeoutMillis;
-        Arrays.fill(this.sent, -1);
     }
 
     int currentSize() {
@@ -77,17 +74,21 @@ final class QuicPathMtuDiscovery {
         if (requiredSize < 0 || requiredSize > this.limit) {
             return TOO_LARGE;
         }
+
         if (requiredSize <= BASE) {
             return READY;
         }
+
         long now = this.clock.getAsLong();
         expire(now);
+
         if (this.purpose == Purpose.REVALIDATE) {
             return SEARCHING;
         }
         if (requiredSize <= this.current) {
             return READY;
         }
+
         if (this.failedFrom != 0 && now - this.failedAt >= RETRY_SEARCH_MS) {
             this.failedFrom = 0;
         }
@@ -97,6 +98,7 @@ final class QuicPathMtuDiscovery {
         if (this.purpose == Purpose.CONFIRM_BASE) {
             return SEARCHING;
         }
+
         if (this.target == 0 || this.attempts >= MAX_ATTEMPTS && !this.outstanding) {
             startSearch(requiredSize, Purpose.INCREASE, now);
         }
@@ -111,11 +113,17 @@ final class QuicPathMtuDiscovery {
     }
 
     void pathPacketsAcked(long largestSmall, long largestBase) {
-        if (this.firstBaseProbe >= 0 && largestBase >= this.firstBaseProbe) {
-            startSearch(0, Purpose.INCREASE, 0);
-        } else {
-            this.largestSmallAck = Math.max(this.largestSmallAck, largestSmall);
+        if (this.purpose != Purpose.CONFIRM_BASE) {
+            return;
         }
+        // Only packets sent after a successful local probe can confirm the base size.
+        for (int i = 0; i < this.attempts; i++) {
+            if (this.sent[i] >= 0 && largestBase >= this.sent[i]) {
+                startSearch(0, Purpose.INCREASE, 0);
+                return;
+            }
+        }
+        this.largestSmallAck = Math.max(this.largestSmallAck, largestSmall);
     }
 
     private void startSearch(int target, Purpose purpose, long now) {
@@ -124,20 +132,19 @@ final class QuicPathMtuDiscovery {
         this.attempts = 0;
         this.outstanding = false;
         this.nextAt = now;
-        this.firstBaseProbe = -1;
         this.largestSmallAck = -1;
         this.baseLossRounds = 0;
-        Arrays.fill(this.sent, -1);
     }
 
     /** Returns a due probe size, or zero when no probe can currently be sent. */
     int nextProbeSize() {
         long now = this.clock.getAsLong();
         expire(now);
-        if (this.target == 0 || this.outstanding || this.attempts >= MAX_ATTEMPTS || now - this.nextAt < 0) {
-            return 0;
-        }
-        return this.target;
+        return canProbe(now) ? this.target : 0;
+    }
+
+    private boolean canProbe(long now) {
+        return this.target > 0 && !this.outstanding && this.attempts < MAX_ATTEMPTS && now - this.nextAt >= 0;
     }
 
     void probeDeferred() {
@@ -146,21 +153,18 @@ final class QuicPathMtuDiscovery {
 
     /** Records a successfully sent probe; failed or blocked UDP writes must not call this. */
     void probeSent(long packetNumber, int size) {
-        if (packetNumber < 0 || size != this.target || this.outstanding || this.attempts >= MAX_ATTEMPTS || this.clock.getAsLong() - this.nextAt < 0) {
+        if (packetNumber < 0 || size != this.target || !canProbe(this.clock.getAsLong())) {
             throw new IllegalStateException("No matching path MTU probe is ready");
         }
         this.sent[this.attempts++] = packetNumber;
-        if (this.purpose == Purpose.CONFIRM_BASE && this.firstBaseProbe < 0) {
-            this.firstBaseProbe = packetNumber;
-        }
         this.outstanding = true;
         this.sentAt = this.clock.getAsLong();
-        this.attemptTimeout = Math.max(PROBE_TIMEOUT_MS, this.probeTimeoutMillis.getAsLong());
+        this.nextAt = this.sentAt + Math.max(PROBE_TIMEOUT_MS, this.probeTimeoutMillis.getAsLong());
     }
 
     /** An unsuccessful local send gives no proof of delivery and creates no in-flight packet. */
     void probeSendFailed(int size) {
-        if (size != this.target || this.outstanding || this.attempts >= MAX_ATTEMPTS || this.clock.getAsLong() - this.nextAt < 0) {
+        if (size != this.target || !canProbe(this.clock.getAsLong())) {
             throw new IllegalStateException("No matching path MTU probe is ready");
         }
         this.sent[this.attempts++] = -1;
@@ -204,12 +208,11 @@ final class QuicPathMtuDiscovery {
         if (this.target == 0 || this.attempts >= MAX_ATTEMPTS && !this.outstanding) {
             return Long.MAX_VALUE;
         }
-        long deadline = this.outstanding ? this.sentAt + this.attemptTimeout : this.nextAt;
-        return Math.max(0, deadline - now);
+        return Math.max(0, this.nextAt - now);
     }
 
     private void expire(long now) {
-        if (this.outstanding && now - this.sentAt >= this.attemptTimeout) {
+        if (this.outstanding && now - this.nextAt >= 0) {
             failAttempt(now);
         }
     }

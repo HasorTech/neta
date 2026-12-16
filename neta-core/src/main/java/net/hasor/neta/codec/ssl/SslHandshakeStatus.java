@@ -17,8 +17,14 @@ package net.hasor.neta.codec.ssl;
 enum SslHandshakeStatus {
 
     NotHandshaking,
-    Handshaking,
+    Initial,
+    Renegotiating,
+    /** TLS 1.3 post-handshake work leaves the negotiated session ready. */
     Finish,
-    /** SSL session ended by a {@code close_notify} alert (either sent or received). */
-    Closed,
+    /** The TLS session has ended, including failure or disposal. */
+    Closed;
+
+    public boolean isHandshaking() {
+        return this == Initial || this == Renegotiating;
+    }
 }

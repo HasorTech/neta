@@ -17,7 +17,6 @@ import java.util.*;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.X509KeyManager;
@@ -251,16 +250,6 @@ public final class QuicResumptionCache implements AutoCloseable {
         return snapshots;
     }
 
-    synchronized BooleanSupplier ticketErasureStatus(int version, byte[] ticket, SslCertConfig sslConfig, String peerHost, int peerPort, String alpn) {
-        TicketKey key = this.clientScoped ? new TicketKey(version, ticket, sslConfig, peerHost, clientSni(sslConfig, peerHost), peerPort, alpn) : new TicketKey(version, ticket);
-        Session session = this.sessions.get(key);
-        return session == null ? null : session::isPskErased;
-    }
-
-    synchronized BooleanSupplier cleanupCancellationStatus() {
-        return this.cleanup == null ? null : this.cleanup::isCancelled;
-    }
-
     public synchronized int size() {
         checkOpen();
         removeExpired(this.nanoTime.getAsLong());
@@ -276,11 +265,7 @@ public final class QuicResumptionCache implements AutoCloseable {
 
         this.sessions.clear();
         this.closed = true;
-        this.cleanupGeneration++;
-        if (this.cleanup != null) {
-            this.cleanup.cancel(false);
-            this.cleanup = null;
-        }
+        cancelCleanup();
     }
 
     private void checkOpen() {
@@ -290,7 +275,14 @@ public final class QuicResumptionCache implements AutoCloseable {
     }
 
     private void cancelCleanupIfEmpty() {
-        if (this.sessions.isEmpty() && this.cleanup != null) {
+        if (this.sessions.isEmpty()) {
+            cancelCleanup();
+        }
+    }
+
+    private void cancelCleanup() {
+        if (this.cleanup != null) {
+            // A cancelled task may already be waiting for the cache lock.
             this.cleanupGeneration++;
             this.cleanup.cancel(false);
             this.cleanup = null;
@@ -298,12 +290,7 @@ public final class QuicResumptionCache implements AutoCloseable {
     }
 
     private void scheduleCleanup(long now) {
-        this.cleanupGeneration++;
-        if (this.cleanup != null) {
-            this.cleanup.cancel(false);
-            this.cleanup = null;
-        }
-
+        cancelCleanup();
         long earliest = Long.MAX_VALUE;
         for (Session session : this.sessions.values()) {
             long elapsed = now - session.issuedAtNanos;
@@ -644,22 +631,6 @@ public final class QuicResumptionCache implements AutoCloseable {
         synchronized byte[] ticket() {
             checkOpen();
             return this.ticket.clone();
-        }
-
-        synchronized boolean matchesPsk(byte[] expected) {
-            return !this.closed && java.security.MessageDigest.isEqual(this.psk, expected);
-        }
-
-        synchronized boolean isPskErased() {
-            if (!this.closed) {
-                return false;
-            }
-            for (byte value : this.psk) {
-                if (value != 0) {
-                    return false;
-                }
-            }
-            return true;
         }
 
         synchronized byte[] psk() {

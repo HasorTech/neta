@@ -83,7 +83,6 @@ final class QuicTlsEncryptedExtensions {
 
         String protocol = null;
         byte[] parameters = null;
-        boolean early = false;
         Set<Integer> seen = new HashSet<>();
 
         while (pos < extEnd) {
@@ -113,7 +112,6 @@ final class QuicTlsEncryptedExtensions {
                     if (!compatibleResumption) {
                         throw new QuicTlsAlertException(47, "Invalid early_data selection");
                     }
-                    early = true;
                     break;
                 case EXT_SERVER_NAME:
                     if (!offeredSni) {
@@ -150,12 +148,16 @@ final class QuicTlsEncryptedExtensions {
             }
             pos = extDataEnd;
         }
+
         if (!seen.contains(EXT_QUIC_TRANSPORT_PARAMS)) {
             throw new QuicTlsAlertException(109, "EncryptedExtensions is missing QUIC transport parameters");
         }
+
         if (!seen.contains(EXT_ALPN)) {
             throw new QuicTlsAlertException(120, "Server did not negotiate an application protocol");
         }
+
+        boolean early = seen.contains(EXT_EARLY_DATA);
         if (early && !protocol.equals(earlyAlpn)) {
             throw new QuicTlsAlertException(47, "ALPN changed on early data acceptance");
         }

@@ -7,98 +7,49 @@
  */
 package net.hasor.neta.channel.transport.quic.connection;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.AbstractSoTest;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
-import net.hasor.neta.codec.HandlerUtils;
-import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * QUIC RFC 合规测试 — 帧交互。
- * <p>
- * 覆盖 QUIC 连接终止帧交互等场景：
- * <ul>
- *   <li>§10.2 CONNECTION_CLOSE 帧发送与接收（B1-1, B2-1, B2-2）— 集成测试</li>
- * </ul>
- * <p>
- * 注意：流数据乱序重组的单元测试位于同包测试类
- * {@code net.hasor.neta.channel.quic.QuicStreamReassemblerTest}，
- * 因为被测类是包私有的。
- * @author 赵永春 (zyc@hasor.net)
- */
+/** Neta 明文 QUIC 回环，验证异常关闭和正常关闭的连接生命周期。 */
 public class QuicRFCFrameTest extends AbstractSoTest {
-
-    // ════════════════════════════════════════════════════════════════════
-    //  B1-1: close → CONNECTION_CLOSE(NO_ERROR) — RFC 9000 §10.2
-    // ════════════════════════════════════════════════════════════════════
-
-    /**
-     * 场景：调用 closeGracefully() 后，Future 正常完成且底层发送
-     * CONNECTION_CLOSE(NO_ERROR=0x00)。
-     * <p>
-     * 验证 closeGracefully() 返回的 Future 不为 null 且不抛异常。
-     * 与 {@code QuicSimplyTest.testConnectionGracefulClose()} 不同，
-     * 本测试额外验证 closeWithError(INTERNAL_ERROR) 路径。
-     */
     @Test
     public void testCloseWithErrorCode() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
+        try (NetManager neta = new NetManager(globalConf())) {
+            QuicSoConfig config = quicConfig();
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, config);
+            var client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
+            }, config).get(5, TimeUnit.SECONDS);
 
-        ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
-        ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
-
-        NetManager neta = new NetManager(globalConf());
-        QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
-
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
-
-        // closeWithError(INTERNAL_ERROR) → Future 正常完成
-        QuicChannel result = clientConn.closeWithError(0x01, "test error").get();
-        assert result != null : "closeWithError() Future must complete";
-
-        neta.shutdown();
+            assertSame(client, client.closeWithError(0x01, "test error").get(5, TimeUnit.SECONDS));
+        }
     }
 
-    /**
-     * B2-2: 客户端发送 CONNECTION_CLOSE 后，服务端连接对应关闭。
-     * <p>
-     * 验证两端最终均处于关闭状态。
-     */
     @Test
     public void testServerReceivesConnectionClose() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
+        try (NetManager neta = new NetManager(globalConf())) {
+            QuicSoConfig config = quicConfig();
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, config);
+            var client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
+            }, config).get(5, TimeUnit.SECONDS);
 
-        ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
-        ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
+            waitFor(() -> findServerChannel(neta, listener) != null, 3000);
+            var server = findServerChannel(neta, listener);
+            assertNotNull(server);
 
-        NetManager neta = new NetManager(globalConf());
-        QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
-
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
-
-        // Client sends CONNECTION_CLOSE
-        clientConn.closeGracefully().get();
-
-        // 等待服务端处理关闭
-        Thread.sleep(200);
-
-        // 验证客户端连接关闭后 ping 失败
-        boolean pingFailed = false;
-        try {
-            clientConn.ping(500).get();
-        } catch (Exception e) {
-            pingFailed = true;
+            client.closeGracefully().get(5, TimeUnit.SECONDS);
+            waitFor(server::isClose, 3000);
+            assertTrue(server.isClose());
+            assertTrue(client.isClose());
+            var failure = assertThrows(ExecutionException.class, () -> client.ping(500).get(2, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
         }
-        assert pingFailed : "ping() on closed connection must fail";
-
-        neta.shutdown();
     }
 }

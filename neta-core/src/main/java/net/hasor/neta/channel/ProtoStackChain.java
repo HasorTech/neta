@@ -15,6 +15,7 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.data.ProtoQueue;
+import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 
 /**
  * Root object of the bidirectional handler chain.
@@ -349,6 +350,7 @@ class ProtoStackChain {
         // Graceful draining precedes this lifecycle; close admission alone is not terminal.
         this.terminated = true;
         ProtoContextService ctx = (ProtoContextService) protoCtx;
+        ctx.cancelScheduledTasks();
         try {
             ProtoInvocation<?, ?, ?, ?> current = this.head;
             while (current != null) {
@@ -526,6 +528,7 @@ class ProtoStackChain {
     }
 
     private ChainResult drainRecover(ProtoContextService ctx, ChainResult baseResult, boolean wireOutput) throws Throwable {
+        boolean receiving = ctx.isRcv();
         ChainResult currentResult = baseResult;
         // An unhandled failure has already traversed this pass; leave recovery to a later invocation.
         while (!this.terminated && currentResult.getError() == null && ctx.getSndError() == null && ctx.canDrainRecovery()) {
@@ -535,7 +538,7 @@ class ProtoStackChain {
                     ChainResult held = wireOutput ? this.holdOutput(currentResult) : null;
                     ctx.beginRcv(null);
                     try {
-                        currentResult = this.mergeResult(currentResult, this.onRcvLife(ctx, null, null));
+                        currentResult = this.mergeResult(currentResult, this.onRcvLife(ctx, null, null), receiving);
                     } finally {
                         ctx.end();
                         this.releaseHeldOutput(held);
@@ -546,7 +549,7 @@ class ProtoStackChain {
                     ChainResult held = wireOutput ? this.holdOutput(currentResult) : null;
                     try {
                         ProtoStatus lastStatus = this.drainSend(ctx, null, null);
-                        currentResult = this.mergeResult(currentResult, new ChainResult(this.drainHeadSndDown(), lastStatus, ctx.getSndError()));
+                        currentResult = this.mergeResult(currentResult, new ChainResult(this.drainHeadSndDown(), lastStatus, ctx.getSndError()), !receiving);
                     } finally {
                         this.releaseHeldOutput(held);
                     }
@@ -565,7 +568,7 @@ class ProtoStackChain {
         return currentResult;
     }
 
-    private ChainResult mergeResult(ChainResult current, ChainResult extra) {
+    private ChainResult mergeResult(ChainResult current, ChainResult extra, boolean sameDirection) {
         if (extra == null) {
             return current;
         }
@@ -573,20 +576,23 @@ class ProtoStackChain {
             return extra;
         }
 
+        // Recovery can produce wire data in either direction. An inbound Abort must not
+        // cancel an outbound close frame, and a later pass cannot undo an earlier Abort.
+        ProtoStatus status = sameDirection && current.getStatus() != ProtoStatus.Abort ? extra.getStatus() : current.getStatus();
         Throwable error = extra.getError() != null ? extra.getError() : current.getError();
         Object[] currentData = current.takeData();
         Object[] extraData = extra.takeData();
         if (ArrayUtils.isEmpty(extraData)) {
-            return new ChainResult(currentData, extra.getStatus(), error);
+            return new ChainResult(currentData, status, error);
         }
         if (ArrayUtils.isEmpty(currentData)) {
-            return new ChainResult(extraData, extra.getStatus(), error);
+            return new ChainResult(extraData, status, error);
         }
 
         Object[] mergeData = new Object[currentData.length + extraData.length];
         System.arraycopy(currentData, 0, mergeData, 0, currentData.length);
         System.arraycopy(extraData, 0, mergeData, currentData.length, extraData.length);
-        return new ChainResult(mergeData, extra.getStatus(), error);
+        return new ChainResult(mergeData, status, error);
     }
 
     // ------------------------------------------------------------
@@ -767,7 +773,7 @@ class ProtoStackChain {
                 // Direct mode: collect the received output instead of dispatching it to subscribers.
                 Object[] received = drainTailRcvDown();
                 if (received.length > 0) {
-                    result = mergeResult(result, new ChainResult(received, ProtoStatus.Next, null));
+                    result = mergeResult(result, new ChainResult(received, ProtoStatus.Next, null), false);
                 }
             } else {
                 ChainResult held = this.holdOutput(result);
@@ -990,8 +996,12 @@ class ProtoStackChain {
                 }
 
                 boolean targetStillActive = !this.terminated && found;
-                if (targetStillActive && ((checkInput && this.hasPendingReceive()) || ProtoContextService.receiveProgress(event))) {
-                    ctx.registerRecovery(true);
+                if (targetStillActive) {
+                    // A completed handshake can unblock plaintext even without new network input.
+                    boolean inputReady = checkInput && this.hasPendingReceive();
+                    if (inputReady || event.getData() instanceof SslHandshakeEvent handshake && handshake.isComplete()) {
+                        ctx.registerRecovery(true);
+                    }
                 }
                 return !this.terminated && continueStatus;
             } finally {

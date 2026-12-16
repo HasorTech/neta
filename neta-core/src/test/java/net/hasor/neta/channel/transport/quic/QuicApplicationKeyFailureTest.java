@@ -17,6 +17,7 @@ import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.channel.transport.quic.crypto.QuicFaultMacProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,11 +96,31 @@ class QuicApplicationKeyFailureTest {
                 sender.destroy();
                 receiver.destroy();
             }
-            if (!sender.isKeyMaterialErased() || !receiver.isKeyMaterialErased()) {
-                throw new AssertionError("destroy left a QUIC-owned key nonzero");
-            }
+            assertDestroyed(sender);
+            assertDestroyed(receiver);
             unchanged(read, readSnapshot, write, writeSnapshot);
             System.out.println("ALL_STAGES_OK " + stages);
+        }
+
+        // Rejected encryption alone cannot prove that key bytes were overwritten.
+        private static void assertDestroyed(QuicApplicationKeys keys) throws IllegalAccessException {
+            if (!(boolean) readDeclaredField(keys, "destroyed", true) || readDeclaredField(keys, "previous", true) != null) {
+                throw new AssertionError("application keys still active after destroy");
+            }
+            for (String direction : new String[] { "read", "next", "write", "dummy" }) {
+                Object material = readDeclaredField(keys, direction, true);
+                assertErased((byte[]) readDeclaredField(material, "secret", true));
+                assertErased((byte[]) readDeclaredField(material, "key", true));
+                assertErased((byte[]) readDeclaredField(material, "iv", true));
+            }
+            assertErased((byte[]) readDeclaredField(keys, "readHp", true));
+            assertErased((byte[]) readDeclaredField(keys, "writeHp", true));
+        }
+
+        private static void assertErased(byte[] key) {
+            if (!Arrays.equals(key, new byte[key.length])) {
+                throw new AssertionError("destroy left a QUIC-owned key nonzero");
+            }
         }
 
         private static QuicApplicationKeys create(byte[] read, byte[] write) throws Exception {

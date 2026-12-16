@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
@@ -98,6 +99,30 @@ class UdtHandshakeTest {
         assertFalse(rendezvous.isComplete());
         assertNull(rendezvous.receive(new UdtHandshake(17, 27, 200, 1400, 128, UdtHandshake.CONFIRMATION, 0), false));
         assertTrue(rendezvous.isComplete());
+    }
+
+    @Test
+    void rendezvousRetriesUntilTheOtherEndpointBinds() throws Exception {
+        var loopback = new InetSocketAddress("127.0.0.1", 0);
+        var left = UdtProvider.newConfig();
+        var right = UdtProvider.newConfig();
+        try (var a = new DatagramSocket(loopback); var b = new DatagramSocket(loopback)) {
+            left.setRendezvousAddress((InetSocketAddress) a.getLocalSocketAddress());
+            right.setRendezvousAddress((InetSocketAddress) b.getLocalSocketAddress());
+        }
+
+        try (var manager = new NetManager()) {
+            var pipeline = ProtoHelper.standard().build();
+            var first = manager.connectAsync(right.getRendezvousAddress(), pipeline, left);
+            // Leave the peer port unbound for the initial request and its first retry.
+            assertThrows(TimeoutException.class, () -> first.get(400, TimeUnit.MILLISECONDS));
+
+            var second = manager.connectAsync(left.getRendezvousAddress(), pipeline, right);
+            NetChannel a = first.get(5, TimeUnit.SECONDS);
+            NetChannel b = second.get(5, TimeUnit.SECONDS);
+            assertEquals(b.getLocalAddr(), a.getRemoteAddr());
+            assertEquals(a.getLocalAddr(), b.getRemoteAddr());
+        }
     }
 
     @Test

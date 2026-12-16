@@ -58,6 +58,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
     private final        QuicServerRoutes                  routes;
     private final        QuicResetRoutes<QuicChannelAsync> resetRoutes            = new QuicResetRoutes<>();
     private final        QuicRetryTokens                   retryTokens;
+    private volatile     boolean                           closing;
 
     // ── Bind override ──────────────────────────────────────────────────
 
@@ -70,7 +71,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         this.endpoint = QuicProvider.configureDatagramChannel(this.transport, soConfig);
         int length = this.endpoint.cidLength;
         this.resetTokens = new QuicStatelessResetTokens(this.endpoint.sslConfig != null, length, RESET_RANDOM);
-        this.routes = new QuicServerRoutes(this.context, this.transport::isOpen, this.resetTokens, pendingHandshakeLimit);
+        this.routes = new QuicServerRoutes(this.context, this::isOpen, this.resetTokens, pendingHandshakeLimit);
         this.resumptionCache = new QuicResumptionCache(256, soConfig.ticketClock);
         QuicRetryTokens retry = null;
         try {
@@ -82,18 +83,6 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                 this.resetTokens.close();
             }
         }
-    }
-
-    boolean isResetKeyErased() {
-        return this.resetTokens.isKeyErased();
-    }
-
-    boolean hasCredentials() {
-        return this.credentials != null;
-    }
-
-    QuicRetryTokens retryTokens() {
-        return this.retryTokens;
     }
 
     QuicResetRoutes<QuicChannelAsync> resetRoutes() {
@@ -121,23 +110,25 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
     }
 
     @Override
+    public boolean isOpen() {
+        return !this.closing && super.isOpen();
+    }
+
+    @Override
     public void close() throws IOException {
-        Throwable failure = null;
-        try {
-            super.close();
-        } catch (Throwable error) {
-            failure = error;
-        }
-        failure = closeOwner(this.retryTokens::close, failure);
-        failure = closeOwner(this.resetRoutes::close, failure);
-        failure = closeOwner(this.resetTokens::close, failure);
-        failure = closeOwner(this.resumptionCache::close, failure);
+        // Reject new routes before detaching owners. A recovery task can still be sending
+        // under its connection lock, so the shared UDP socket must outlive those owners.
         QuicServerRoutes.Detached detached;
         synchronized (this.routes) {
+            if (this.closing) {
+                return;
+            }
+            this.closing = true;
             this.credentials = null;
             detached = this.routes.detach();
         }
 
+        Throwable failure = null;
         for (Future<?> expiry : detached.expiries) {
             failure = closeOwner(() -> expiry.cancel(false), failure);
         }
@@ -148,9 +139,15 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
         }
 
         for (QuicChannelAsync connection : detached.connections) {
-            failure = closeOwner(connection::discardTerminalRoute, failure);
             failure = closeOwner(connection::close, failure);
+            failure = closeOwner(connection::discardTerminalRoute, failure);
         }
+
+        failure = closeOwner(super::close, failure);
+        failure = closeOwner(this.retryTokens::close, failure);
+        failure = closeOwner(this.resetRoutes::close, failure);
+        failure = closeOwner(this.resetTokens::close, failure);
+        failure = closeOwner(this.resumptionCache::close, failure);
 
         if (failure instanceof IOException) {
             throw (IOException) failure;
@@ -241,7 +238,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
             SocketAddress localAddr = this.bindTransport(this.endpoint.sslConfig != null);
 
             synchronized (this.routes) {
-                if (!this.transport.isOpen()) {
+                if (!isOpen()) {
                     throw new IOException("QUIC listener closed during bind");
                 }
                 this.credentials = loaded;
@@ -273,6 +270,9 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
                     }
                     this.context.notifyChannelClose(this.channelId, false);
                 }, (e) -> {
+                    if (this.closing) {
+                        return;
+                    }
                     SoRcvException err = new SoRcvException(e.getMessage(), e);
                     this.context.notifyRcvChannelException(this.channelId, false, err);
                 });
@@ -282,7 +282,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
      * Processes an inbound UDP datagram.
      */
     void onQuicDatagram(QuicListen listen, SocketAddress localAddr, SocketAddress remoteAddr, ByteBuffer data) throws IOException {
-        if (data.remaining() < 1) {
+        if (!isOpen() || data.remaining() < 1) {
             return;
         }
 

@@ -49,7 +49,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
 
         NetManager server = new NetManager();
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", safePort()), initializer, config);
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, config);
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 NetChannel channel = accepted.get(3, TimeUnit.SECONDS);
                 long start = System.nanoTime();
@@ -102,7 +102,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
 
         NetManager server = new NetManager();
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", safePort()), initializer, config);
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, config);
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 NetChannel channel = accepted.get(3, TimeUnit.SECONDS);
                 long start = System.nanoTime();

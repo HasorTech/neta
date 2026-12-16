@@ -233,14 +233,11 @@ class QuicStreamChannelAsync implements AsyncChannel {
     private final class QuicStreamWriteTask extends QuicCreditWriteTask {
         private final NetChannel                   channel;
         private final SoSndContext                 queue;
-        private final ByteBuffer                   chunk  = ByteBuffer.allocate(QuicDataFrames.STREAM_CHUNK_SIZE);
+        private final ByteBuffer                   chunk  = ByteBuffer.allocate(QuicDataFrames.STREAM_CHUNK_SIZE).limit(0);
         private       ByteBuf                      content;
-        private       boolean                      fragmentPending;
         private       boolean                      fin;
         private final QuicChannelAsync.PacingRetry pacing = new QuicChannelAsync.PacingRetry();
         private       SoSndData                    current;
-        private       int                          chunkOffset;
-        private       int                          payloadSize;
 
         private QuicStreamWriteTask(NetChannel channel, SoSndContext queue) {
             this.channel = channel;
@@ -259,7 +256,6 @@ class QuicStreamChannelAsync implements AsyncChannel {
             try {
                 if (!isOpen()) {
                     this.queue.purge(new SoCloseException("QUIC stream closed before send"));
-                    this.payloadSize = 0;
                     this.current = null;
                     finishTask();
                     return;
@@ -267,17 +263,15 @@ class QuicStreamChannelAsync implements AsyncChannel {
 
                 if (this.current == null) {
                     this.current = this.queue.peekData();
-                    this.pacing.offeredBytes = this.current == null ? 0 : this.current.getDataSize();
                 }
 
                 if (this.current == null || this.queue.peekData() != this.current) {
-                    this.payloadSize = 0;
                     this.current = null;
                     finishTask();
                     return;
                 }
 
-                if (!this.fragmentPending && this.current.hasReadable()) {
+                if (this.content == null && this.current.hasReadable()) {
                     synchronized (this.current) {
                         Object value = this.current.transferTake();
                         ByteBuf content;
@@ -293,23 +287,22 @@ class QuicStreamChannelAsync implements AsyncChannel {
                         } else {
                             throw new SoSndException("Unsupported QUIC stream write");
                         }
-                        this.content = content == null ? null : content.retain();
-                        this.fragmentPending = true;
-                    }
-
-                    if (this.content != null) {
-                        this.pacing.offeredBytes = this.content.readableBytes();
+                        // A FIN without payload is still a pending fragment until the transport accepts it.
+                        this.content = content == null ? ByteBuf.EMPTY : content.retain();
                     }
                 }
-                if (this.fragmentPending) {
-                    if (this.payloadSize == 0 && this.content != null) {
+
+                if (this.content != null) {
+                    if (!this.chunk.hasRemaining()) {
                         this.chunk.clear();
-                        this.payloadSize = this.content.readBuffer(this.chunk);
-                        this.chunkOffset = 0;
+                        this.content.readBuffer(this.chunk);
+                        this.chunk.flip();
                     }
 
-                    boolean lastChunk = this.content == null || this.content.readableBytes() == 0;
-                    int committed = quicChannel.asyncChannel().sendStreamBytes(this.channel, streamId, this.chunk.array(), this.chunkOffset, this.payloadSize - this.chunkOffset, this.fin && lastChunk, this.pacing);
+                    int unread = this.content.readableBytes();
+                    boolean lastChunk = unread == 0;
+                    this.pacing.offeredBytes = (long) this.chunk.remaining() + unread;
+                    int committed = quicChannel.asyncChannel().sendStreamBytes(this.channel, streamId, this.chunk.array(), this.chunk.position(), this.chunk.remaining(), this.fin && lastChunk, this.pacing);
                     if (committed == QuicChannelAsync.FLOW_BLOCKED) {
                         awaitCredit(quicChannel.asyncChannel(), streamId, QuicStreamChannelAsync.this::isOpen);
                         return;
@@ -324,22 +317,16 @@ class QuicStreamChannelAsync implements AsyncChannel {
                         return;
                     }
 
-                    this.pacing.offeredBytes -= committed;
-                    this.chunkOffset += committed;
-                    if (this.chunkOffset == this.payloadSize) {
-                        if (lastChunk) {
-                            if (this.fin) {
-                                finSent.set(true);
-                            }
-                            releaseContent();
-                            this.fragmentPending = false;
+                    this.chunk.position(this.chunk.position() + committed);
+                    if (lastChunk && !this.chunk.hasRemaining()) {
+                        if (this.fin) {
+                            finSent.set(true);
                         }
-                        this.chunkOffset = 0;
-                        this.payloadSize = 0;
+                        releaseContent();
                     }
                 }
 
-                if (!this.fragmentPending && !this.current.hasReadable()) {
+                if (this.content == null && !this.current.hasReadable()) {
                     SoSndData completed = this.queue.popData();
                     this.current = null;
                     if (completed != null) {
@@ -352,7 +339,6 @@ class QuicStreamChannelAsync implements AsyncChannel {
                 }
                 continueTask();
             } catch (Throwable failure) {
-                this.payloadSize = 0;
                 this.current = null;
                 this.queue.purge(failure);
                 if (!quicChannel.asyncChannel().isStreamSendResetOrRetired(streamId)) {

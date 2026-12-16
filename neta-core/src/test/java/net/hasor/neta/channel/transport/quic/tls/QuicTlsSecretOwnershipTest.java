@@ -4,6 +4,7 @@
  */
 package net.hasor.neta.channel.transport.quic.tls;
 import java.io.File;
+import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -89,20 +90,20 @@ class QuicTlsSecretOwnershipTest {
                     byte[] expectedResumption = QuicResumptionSecrets.resumptionMaster(master, QuicCrypto.sha256(new byte[0]));
                     byte[] nonce = { 1, 2 };
                     byte[] expectedPsk = QuicResumptionSecrets.ticketPsk(expectedResumption, nonce);
-                    if (!success.engine.matchesMasterSecret(master)) {
+                    byte[] retained = success.masterSecret();
+                    if (!MessageDigest.isEqual(retained, master)) {
                         throw new AssertionError("master secret was not retained for the Finished transcript");
                     }
-                    var retained = success.engine.masterRetentionStatus();
-                    var erased = success.engine.masterErasureStatus();
                     success.engine.deriveApplicationSecrets();
-                    if (!success.engine.matchesMasterSecret(master) || !retained.getAsBoolean()) {
+                    if (success.masterSecret() != retained || !MessageDigest.isEqual(retained, master)) {
                         throw new AssertionError("application derivation discarded master secret before client Finished");
                     }
                     if (success.engine.getClientHandshakeKeys() == null || success.engine.getServerHandshakeKeys() == null || success.engine.getClientAppTrafficSecret() == null || success.engine.getServerAppTrafficSecret() == null) {
                         throw new AssertionError("successful derivation did not retain its published output");
                     }
                     success.engine.deriveResumptionMaster();
-                    if (!erased.getAsBoolean() || !Arrays.equals(expectedPsk, success.engine.deriveTicketPsk(nonce))) {
+                    wiped(retained, "retired master secret");
+                    if (success.masterSecret() != null || !Arrays.equals(expectedPsk, success.engine.deriveTicketPsk(nonce))) {
                         throw new AssertionError("resumption master derivation or master retirement failed");
                     }
                 }
@@ -138,9 +139,7 @@ class QuicTlsSecretOwnershipTest {
                         }
                         wiped(failed.shared, "failed shared secret at " + failAt);
                         wiped(failed.privateScalar, "failed ephemeral private scalar at " + failAt);
-                        if (failed.engine.hasHandshakeSecrets()) {
-                            throw new AssertionError("partial handshake output was published at " + failAt);
-                        }
+                        failed.assertNoHandshakeSecrets(failAt);
                     }
                 }
                 System.out.println("TLS_SECRETS_OK " + (client ? "client " : "server ") + stages);
@@ -156,6 +155,30 @@ class QuicTlsSecretOwnershipTest {
                 this.engine = QuicTlsTestSupport.engine(new SslCertConfig(), new QuicSoConfig(), null, client, "localhost");
                 Arrays.fill(this.shared, (byte) 0x51);
                 Arrays.fill(this.privateScalar, (byte) 0x37);
+            }
+
+            // Inspect the underlying arrays only in this probe. Production code never exposes the master secret.
+            private QuicTlsKeySchedule schedule() throws ReflectiveOperationException {
+                var lookup = MethodHandles.privateLookupIn(QuicTlsEngine.class, MethodHandles.lookup());
+                return (QuicTlsKeySchedule) lookup.findVarHandle(QuicTlsEngine.class, "keySchedule", QuicTlsKeySchedule.class).get(this.engine);
+            }
+
+            private byte[] masterSecret() throws ReflectiveOperationException {
+                var lookup = MethodHandles.privateLookupIn(QuicTlsKeySchedule.class, MethodHandles.lookup());
+                return (byte[]) lookup.findVarHandle(QuicTlsKeySchedule.class, "masterSecret", byte[].class).get(schedule());
+            }
+
+            private void assertNoHandshakeSecrets(int failAt) throws ReflectiveOperationException {
+                var schedule = schedule();
+                var lookup = MethodHandles.privateLookupIn(QuicTlsKeySchedule.class, MethodHandles.lookup());
+                var client = lookup.findVarHandle(QuicTlsKeySchedule.class, "clientHandshakeTrafficSecret", byte[].class);
+                var server = lookup.findVarHandle(QuicTlsKeySchedule.class, "serverHandshakeTrafficSecret", byte[].class);
+                if (client.get(schedule) != null || server.get(schedule) != null || masterSecret() != null) {
+                    throw new AssertionError("partial handshake secret was published at " + failAt);
+                }
+                if (this.engine.getClientHandshakeKeys() != null || this.engine.getServerHandshakeKeys() != null) {
+                    throw new AssertionError("partial handshake keys were published at " + failAt);
+                }
             }
 
             void deriveHandshake() throws Exception {

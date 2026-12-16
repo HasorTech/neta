@@ -57,7 +57,6 @@ public class SoContextService implements SoContext {
     private final    SoTaskExecutor          eventExecutor;
     private final    ReentrantReadWriteLock  closeSyncLock;
     private final    Map<Long, SoChannel<?>> channelMap;
-    private final    Queue<NetChannel>       channelList;
     private final    Queue<NetListen>        listenList;
     private volatile boolean                 closeStatus;
 
@@ -105,7 +104,6 @@ public class SoContextService implements SoContext {
         this.closeStatus = false;
         this.closeSyncLock = new ReentrantReadWriteLock(true);
         this.channelMap = new ConcurrentHashMap<>();
-        this.channelList = new ConcurrentLinkedQueue<>();
         this.listenList = new ConcurrentLinkedQueue<>();
     }
 
@@ -180,11 +178,6 @@ public class SoContextService implements SoContext {
     /** Register a channel or listener and trigger init/active lifecycle callbacks when needed. */
     public void initChannel(SoChannel<?> channel, boolean init) throws Throwable {
         long channelId = channel.getChannelId();
-        if (this.channelMap.containsKey(channelId)) {
-            throw new SoException("channelId already exists.");
-        }
-
-        // add channel
         try {
             this.closeSyncLock.readLock().lock();
 
@@ -192,11 +185,12 @@ public class SoContextService implements SoContext {
                 throw new SoException("context is closed, cannot init channel.");
             }
 
-            this.channelMap.put(channel.getChannelId(), channel);
-            if (channel.isListen()) {
-                this.listenList.add((NetListen) channel);
-            } else {
-                this.channelList.add((NetChannel) channel);
+            if (this.channelMap.putIfAbsent(channelId, channel) != null) {
+                throw new SoException("channelId already exists.");
+            }
+
+            if (channel instanceof NetListen listen) {
+                this.listenList.add(listen);
             }
         } finally {
             this.closeSyncLock.readLock().unlock();
@@ -208,12 +202,7 @@ public class SoContextService implements SoContext {
                 netChannel.initPipeline();
             } catch (Throwable e) {
                 // Roll back registration if initialization fails.
-                this.channelMap.remove(channel.getChannelId());
-                if (channel.isListen()) {
-                    this.listenList.remove(channel);
-                } else {
-                    this.channelList.remove(channel);
-                }
+                this.channelMap.remove(channelId, channel);
                 throw e;
             }
 
@@ -414,20 +403,22 @@ public class SoContextService implements SoContext {
             }
         }
 
-        // Close all NetChannel instances.
-        while (!this.channelList.isEmpty()) {
-            NetChannel channel = this.channelList.poll();
-            if (channel == null) {
+        // Registration has stopped. Closing a parent can also unregister its children.
+        for (SoChannel<?> endpoint : this.channelMap.values()) {
+            if (!(endpoint instanceof NetChannel channel)) {
                 continue;
             }
 
-            if (channel instanceof SoSubChannel) {
-                SoChannel<?> parent = ((SoSubChannel) channel).getParent();
-                if (parent != null) {
-                    doCloseChannel(now, parent, waitFinish);// close parent first
+            if (channel instanceof SoSubChannel subChannel) {
+                SoChannel<?> parent = subChannel.getParent();
+                if (parent != null && this.channelMap.get(parent.getChannelId()) == parent) {
+                    doCloseChannel(now, parent, waitFinish);
                 }
             }
-            doCloseChannel(now, channel, waitFinish);
+
+            if (this.channelMap.get(channel.getChannelId()) == channel) {
+                doCloseChannel(now, channel, waitFinish);
+            }
         }
 
         // Wait for all close operations to finish.
@@ -664,6 +655,13 @@ public class SoContextService implements SoContext {
         }
     }
 
+    /** A late transport notification must not target a disposed or replaced child channel. */
+    public void notifySndChannelException(NetChannel channel, SoException e) {
+        if (this.channelMap.get(channel.getChannelId()) == channel) {
+            this.doNotifyError(false, false, e, channel);
+        }
+    }
+
     private void doNotifyError(boolean isRcv, boolean doClose, SoException e, SoChannel<?> channel) {
         try {
             ((NetChannel) channel).notifyError(isRcv, e);
@@ -712,12 +710,10 @@ public class SoContextService implements SoContext {
             if (forListen != null) {
                 forListen.notifyClose(netChannel);
             }
-            this.channelMap.remove(channel.getChannelId());
-            this.channelList.remove(netChannel);
         } else {
-            this.channelMap.remove(channel.getChannelId());
             this.listenList.remove(channel);
         }
+        this.channelMap.remove(channel.getChannelId(), channel);
     }
 
     private final class SubscriptionEntry implements SubscribeHolder {

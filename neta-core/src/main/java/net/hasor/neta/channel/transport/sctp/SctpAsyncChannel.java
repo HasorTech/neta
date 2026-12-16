@@ -198,26 +198,23 @@ class SctpAsyncChannel implements AsyncChannel {
         try {
             this.channel.configureBlocking(false);
             if (this.channel.connect(this.remoteAddress)) {
-                this.completeConnect(initializer, future, true);
+                this.completeConnect(initializer, future);
             } else {
                 this.channel.register(this.selector, SelectionKey.OP_CONNECT, new ConnectContext(initializer, future));
-                this.startReceiveLoop();
             }
+            this.startReceiveLoop();
         } catch (Throwable e) {
             future.failed(e);
         }
     }
 
-    private void completeConnect(ProtoInitializer initializer, Future<NetChannel> future, boolean startLoop) throws Throwable {
+    private void completeConnect(ProtoInitializer initializer, Future<NetChannel> future) throws Throwable {
         net.hasor.neta.channel.transport.sctp.SctpChannel netChannel =//
                 new net.hasor.neta.channel.transport.sctp.SctpChannel(null, initializer, this, this.context);
         this.context.initChannel(netChannel, true);
         future.completed(netChannel);
 
         this.channel.register(this.selector, SelectionKey.OP_READ, netChannel);
-        if (startLoop) {
-            this.startReceiveLoop();
-        }
     }
 
     private void startReceiveLoop() {
@@ -244,7 +241,7 @@ class SctpAsyncChannel implements AsyncChannel {
                         if (key.isConnectable()) {
                             this.channel.finishConnect();
                             ConnectContext ctx = (ConnectContext) key.attachment();
-                            this.completeConnect(ctx.initializer, ctx.future, false);
+                            this.completeConnect(ctx.initializer, ctx.future);
                         }
                         if (key.isReadable()) {
                             net.hasor.neta.channel.transport.sctp.SctpChannel sctpChannel = (net.hasor.neta.channel.transport.sctp.SctpChannel) key.attachment();

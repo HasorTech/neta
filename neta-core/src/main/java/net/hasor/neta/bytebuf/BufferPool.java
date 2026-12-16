@@ -8,7 +8,6 @@
 package net.hasor.neta.bytebuf;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import net.hasor.cobble.ObjectUtils;
@@ -52,8 +51,8 @@ class BufferPool {
     private final        int                  maximumChunkCount;
     private final        int                  memoryChunkSize;
     private final        Map<Integer, Buffer> bufferPool;
-    private final        AtomicInteger        memAddressSeq;
     private final        Lock                 allocationLock      = new ReentrantLock();
+    private              int                  memAddressSeq       = 1;
     private volatile     long                 memoryCapacity;
     private              Buffer               cachedBuffer;
 
@@ -75,7 +74,6 @@ class BufferPool {
         this.maximumChunkCount = maximumChunkCount;
         this.memoryChunkSize = (int) Math.pow(2, buddyTreeHeight);
         this.bufferPool = new ConcurrentHashMap<>();
-        this.memAddressSeq = new AtomicInteger(1);
         Lock shareLock = new ReentrantLock(false);
 
         // init Arena
@@ -208,7 +206,7 @@ class BufferPool {
             throw new OutOfMemoryPoolException("OutOfMemory the BufferPool maximum chunks " + this.maximumChunkCount + ", current is " + this.bufferPool.size());
         }
 
-        int memAddress = this.memAddressSeq.getAndIncrement();
+        int memAddress = this.memAddressSeq++;
         PageChunkPool pool = new PageChunkPool(memAddress, this.pageSize, this.buddyTreeHeight);
         BufferWrap buffer = BufferWrap.wrap(alloc.jvmBuffer(pool.getCapacity()), false);
 
@@ -223,8 +221,7 @@ class BufferPool {
             return false;
         }
 
-        Buffer buffer = this.bufferPool.get(memAddress);
-        this.bufferPool.remove(memAddress);
+        Buffer buffer = this.bufferPool.remove(memAddress);
         this.memoryCapacity = this.memoryCapacity - buffer.capacity();
         buffer.free();
         return true;

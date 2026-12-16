@@ -369,7 +369,7 @@ final class QuicTlsIdentity {
 
     boolean previousClientMatches(X509Certificate[] previousClient) {
         if (previousClient.length == 0) {
-            return this.clientAuth != SslClientAuth.REQUIRE;
+            return !requiresClientCertificate();
         }
         if (this.peerTrustManager == null) {
             return false;

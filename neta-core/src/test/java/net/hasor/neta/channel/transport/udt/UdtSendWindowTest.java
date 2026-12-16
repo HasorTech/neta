@@ -89,9 +89,57 @@ class UdtSendWindowTest {
     }
 
     @Test
+    void stableRttStillAllowsOneFeedbackIntervalBeforeRetransmission() throws Exception {
+        var window = new UdtSendWindow(1, 1, 1400, 0);
+        var sent = new ArrayList<Integer>();
+        UdtSendWindow.PacketWriter writer = (sequence, payload, offset, size) -> sent.add(sequence);
+        byte[] data = new byte[1];
+
+        // Repeated 188 ms samples drive the measured jitter close to zero.
+        long now = 0;
+        for (int sequence = 1; sequence <= 96; sequence++) {
+            window.send(data, 1, now, writer);
+            now += 188_000_000;
+            window.acknowledge(sequence + 1, 1, sequence, 100, 100, now);
+            assertEquals(1, window.send(data, 1, now, writer));
+        }
+
+        // An ACK can arrive on the next feedback tick. A missing ACK still triggers a retry.
+        sent.clear();
+        window.send(data, 1, now, writer);
+        window.send(data, 1, now + 195_000_000, writer);
+        assertEquals(List.of(97), sent);
+        window.send(data, 1, now + 199_000_000, writer);
+        assertEquals(List.of(97, 97), sent);
+    }
+
+    @Test
+    void multipleOverdueSegmentsOnlyBackOffOncePerRound() throws Exception {
+        var window = new UdtSendWindow(10, 16, 1400, 0);
+        var sent = new ArrayList<Integer>();
+        UdtSendWindow.PacketWriter writer = (sequence, payload, offset, size) -> sent.add(sequence);
+        byte[] data = new byte[2];
+        window.send(data, 1, 0, writer);
+
+        // The initial timeout includes one feedback tick (100 + 4 * 50 + 10 ms).
+        window.send(data, 1, 309_000_000, writer);
+        assertEquals(List.of(10, 11), sent);
+
+        // Both segments time out together. Only the first doubles the initial 6.875 ms interval.
+        window.send(data, 1, 310_000_000, writer);
+        assertEquals(13_750_000, window.delayNanos(310_000_000));
+        window.onExpiration(311_000_000);
+        assertEquals(12_750_000, window.delayNanos(311_000_000));
+        window.onExpiration(620_000_000);
+        window.send(data, 1, 620_000_000, writer);
+        assertEquals(27_500_000, window.delayNanos(620_000_000));
+    }
+
+    @Test
     void customControllerCapsTheWindowAndSchedulesItsOwnRetransmission() throws Exception {
-        var timeouts = new java.util.concurrent.atomic.AtomicInteger();
-        var controller = new UdtCongestionController() {
+        class Controller implements UdtCongestionController {
+            private int timeouts;
+
             @Override
             public void onConnect(UdtCongestionContext context) {
                 context.setCongestionWindow(2);
@@ -101,9 +149,10 @@ class UdtSendWindowTest {
 
             @Override
             public void onTimeout(UdtCongestionContext context) {
-                timeouts.incrementAndGet();
+                this.timeouts++;
             }
-        };
+        }
+        var controller = new Controller();
         var window = new UdtSendWindow(20, 100, 1400, 0, controller);
         window.connected();
         var sent = new ArrayList<Integer>();
@@ -115,9 +164,13 @@ class UdtSendWindowTest {
         window.send(data, 1, 10_000_000, writer);
         window.send(data, 1, 39_000_000, writer);
         assertEquals(List.of(20, 21), sent);
-        assertEquals(0, timeouts.get());
+        assertEquals(0, controller.timeouts);
         window.send(data, 1, 40_000_000, writer);
         assertEquals(List.of(20, 21, 20), sent);
-        assertEquals(1, timeouts.get());
+        assertEquals(1, controller.timeouts);
+        window.onExpiration(41_000_000);
+        assertEquals(1, controller.timeouts);
+        window.onExpiration(80_000_000);
+        assertEquals(2, controller.timeouts);
     }
 }

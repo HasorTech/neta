@@ -7,10 +7,13 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.transport.quic.real.KwikDeferredDatagramSocket;
+import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.frame.Padding;
+import tech.kwik.core.impl.KwikConnectionTestAccess;
 import tech.kwik.core.server.impl.KwikFixtureServer;
 import tech.kwik.core.server.impl.ServerConnectionImpl;
 
@@ -36,12 +39,14 @@ public class KwikMigrationSocket extends KwikDeferredDatagramSocket {
     void beforeMigration() {
         // Kwik reads the destination before looking up its CID. Park its sender only
         // after that datagram is assembled, while the receiver changes both together.
-        if (boundary != null)
+        if (boundary != null) {
             return;
+        }
         var next = new Boundary();
         boundary = next;
-        peer.send(new Padding(4), lost -> {
-        }, true);
+        // This receive callback also processes the ACK that can reopen Kwik's send
+        // window. Use a probe so the sender can reach the barrier with a full window.
+        KwikConnectionTestAccess.sender(peer).sendProbe(List.of(new Padding(4)), EncryptionLevel.App);
         await(next.assembled);
     }
 
@@ -65,8 +70,9 @@ public class KwikMigrationSocket extends KwikDeferredDatagramSocket {
 
     private static void await(CountDownLatch event) {
         try {
-            if (!event.await(3, TimeUnit.SECONDS))
+            if (!event.await(3, TimeUnit.SECONDS)) {
                 throw new AssertionError("Kwik migration and sender failed to rendezvous");
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);

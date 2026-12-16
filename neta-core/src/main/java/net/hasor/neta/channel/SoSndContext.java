@@ -112,7 +112,7 @@ public class SoSndContext {
             }
             ready = takeWritableWaiters();
         }
-        completeWaiters(ready, null);
+        completeWaiters(ready);
     }
 
     synchronized long pendingBytes() {
@@ -141,18 +141,23 @@ public class SoSndContext {
         }
 
         // A completion listener can re-enter the channel, so invoke it outside the watermark lock.
-        completeWaiters(ready, null);
+        completeWaiters(ready);
+    }
+
+    private synchronized boolean isOutputClosed() {
+        return this.closed || this.owner != null && (this.owner.isClose() || this.owner.isOutputClosed());
     }
 
     Future<NetChannel> whenWritable() {
         BasicFuture<NetChannel> result = new WritableFuture(this);
         boolean fail;
         synchronized (this) {
-            fail = this.closed || this.owner != null && this.owner.isClose();
+            fail = this.isOutputClosed();
             if (!fail && !this.writable) {
                 if (this.writableWaiters == null) {
                     this.writableWaiters = new ArrayList<>();
                 }
+
                 this.writableWaiters.add(result);
                 return result;
             }
@@ -173,7 +178,8 @@ public class SoSndContext {
             waiting = this.writableWaiters;
             this.writableWaiters = null;
         }
-        completeWaiters(waiting, new SoCloseException("the channel is closed."));
+
+        completeWaiters(waiting);
     }
 
     private List<BasicFuture<NetChannel>> takeWritableWaiters() {
@@ -186,19 +192,16 @@ public class SoSndContext {
         return ready;
     }
 
-    private void completeWaiters(List<BasicFuture<NetChannel>> waiting, Throwable cause) {
+    private void completeWaiters(List<BasicFuture<NetChannel>> waiting) {
         if (waiting == null) {
             return;
         }
+
         for (BasicFuture<NetChannel> future : waiting) {
             try {
-                boolean isClosed;
-                synchronized (this) {
-                    isClosed = this.closed || this.owner != null && this.owner.isClose();
-                }
-                if (cause != null) {
-                    future.failed(cause);
-                } else if (isClosed) {
+                // A previous listener may close the output while the list is detached.
+
+                if (this.isOutputClosed()) {
                     future.failed(new SoCloseException("the channel is closed."));
                 } else {
                     future.completed(this.owner);

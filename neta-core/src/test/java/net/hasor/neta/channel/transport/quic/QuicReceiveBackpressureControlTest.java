@@ -68,7 +68,8 @@ class QuicReceiveBackpressureControlTest {
             assertFalse(stream.isClose(), "accepted in-flight bytes must be held while the pipeline is full");
             assertEquals(2, transport.releasedReceiveCredit(), "buffered bytes must not grant new connection credit");
 
-            assertTrue(transport.hasReassembler(0L), "undelivered stream bytes must remain owned by the connection");
+            assertEquals(java.util.Set.of(0L), channel.getOpenStreams());
+            assertEquals(1, transport.retainedReassemblers(), "undelivered stream bytes must remain owned by the connection");
             if (action.equals("close")) {
                 transport.close();
                 assertEquals(0, transport.retainedReassemblers(), "closing a connection must discard held receive buffers");
@@ -76,7 +77,7 @@ class QuicReceiveBackpressureControlTest {
             }
             if (action.equals("stop")) {
                 channel.sendStop(0, 0).get(3, TimeUnit.SECONDS);
-                assertFalse(transport.hasReassembler(0L), "STOP_SENDING must discard undelivered buffers");
+                assertEquals(0, transport.retainedReassemblers(), "STOP_SENDING must discard undelivered buffers");
             }
             byte[] resetFrame = { QuicFrameType.RESET_STREAM, 0, 0, 3 };
             if (action.equals("concurrent")) {
@@ -103,7 +104,7 @@ class QuicReceiveBackpressureControlTest {
             } else {
                 transport.dispatchReceivedFrames(103, resetFrame);
             }
-            assertFalse(transport.hasReassembler(0L), "RESET_STREAM must discard undelivered buffers");
+            assertEquals(0, transport.retainedReassemblers(), "RESET_STREAM must discard undelivered buffers");
             assertEquals(3, transport.releasedReceiveCredit(), "final size settles the remaining connection credit");
             assertInstanceOf(QuicStreamResetException.class, reset.get(3, TimeUnit.SECONDS));
 
@@ -156,9 +157,9 @@ class QuicReceiveBackpressureControlTest {
                 assertEquals(3, transport.releasedReceiveCredit(), "known FIN final size settles credit without a RESET");
             }
             assertEquals(streamId == 0, fixture.channel.getOpenStreams().contains(streamId), "only a bidirectional stream with an open send side remains active");
-            assertFalse(transport.hasReassembler(streamId));
+            assertEquals(0, transport.retainedReassemblers());
             transport.dispatchReceivedFrames(204, QuicDataFrames.encodeStream(streamId, 1, new byte[] { 2 }, 0, 1, false));
-            assertFalse(transport.hasReassembler(streamId), "late duplicate reopened a finished receive direction");
+            assertEquals(0, transport.retainedReassemblers(), "late duplicate reopened a finished receive direction");
             assertEquals(3, transport.releasedReceiveCredit());
         }
     }

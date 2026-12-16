@@ -28,9 +28,7 @@ final class ArraySliceByteBuf extends AbstractByteBuf {
 
     private void onRecycle() {
         ByteBuf current = this.source;
-        this.source = null;
-        this.target = null;
-        this.startOffset = 0;
+        this.resetState();
 
         if (current != null && !current.isFree()) {
             current.release();

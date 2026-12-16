@@ -63,7 +63,6 @@ class SslHandle {
     private volatile     SslHandshakeStatus handshake;
     private              SSLException       pendingInputFailure;
     private              int                operationDepth;
-    private              boolean            initialHandshake;
     private              ByteBuffer         inNetData;
     private              ByteBuffer         inAppData;
     private              ByteBuffer         outNetData;
@@ -126,7 +125,7 @@ class SslHandle {
         }
         long delay = this.engine.retransmissionDelayNanos();
         if (delay >= 0) {
-            this.datagramTimer = ((NetChannel) this.protoCtx.getChannel()).scheduleFlush(this.stackName, delay, TimeUnit.NANOSECONDS);
+            this.datagramTimer = this.protoCtx.schedule(() -> this.protoCtx.flush(this.stackName), delay, TimeUnit.NANOSECONDS);
         }
     }
 
@@ -365,7 +364,7 @@ class SslHandle {
             }
 
             if (this.isVersion13()) {
-                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown, false);
+                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown);
                 return this.handshake == SslHandshakeStatus.Finish;
             }
 
@@ -392,8 +391,7 @@ class SslHandle {
             this.inNetData = this.resizingBuffer(null, this.engine.getPacketBufferSize());
             this.outAppData = this.resizingBuffer(null, this.engine.getApplicationBufferSize());
             this.outNetData = this.resizingBuffer(null, this.engine.getPacketBufferSize());
-            this.handshake = SslHandshakeStatus.Handshaking;
-            if (!this.publishHandshakeStart(true, sndUp)) {
+            if (!this.startHandshake(SslHandshakeStatus.Initial, sndUp)) {
                 return false;
             }
         }
@@ -403,9 +401,9 @@ class SslHandle {
             return false;
         }
 
-        if (this.handshake == SslHandshakeStatus.Handshaking) {
+        if (this.handshake.isHandshaking()) {
             try {
-                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown, true);
+                this.doHandshake(rcvUp, rcvDown, sndUp, sndDown);
             } catch (IOException e) {
                 String type = isRcv ? "rcv" : "snd";
                 if (this.protoCtx.getConfig().isPrintLog()) {
@@ -437,14 +435,14 @@ class SslHandle {
             return false;
         }
 
-        this.handshake = SslHandshakeStatus.Handshaking;
         logger.info("sslHandshake(" + this.channelID + ") renegotiation begin.");
-        this.publishHandshakeStart(false, sndUp);
+        this.startHandshake(SslHandshakeStatus.Renegotiating, sndUp);
         return true;
     }
 
-    private boolean publishHandshakeStart(boolean initial, ProtoRcvQueue<ByteBuf> sndUp) {
-        this.initialHandshake = initial;
+    private boolean startHandshake(SslHandshakeStatus status, ProtoRcvQueue<ByteBuf> sndUp) {
+        this.handshake = status;
+        boolean initial = status == SslHandshakeStatus.Initial;
         NetChannel channel = (NetChannel) this.protoCtx.getChannel();
         boolean wasClosing = channel.isClose();
 
@@ -459,7 +457,7 @@ class SslHandle {
     }
 
     /** Drives engine handshake work from either the receive or send path. */
-    private void doHandshake(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown, boolean notifyCompletion) throws IOException {
+    private void doHandshake(ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
         HandshakeStatus hs = this.engine.getHandshakeStatus();
         while (this.handshake != SslHandshakeStatus.Closed && hs != HandshakeStatus.FINISHED && hs != HandshakeStatus.NOT_HANDSHAKING) {
             if (!rcvDown.hasSlot() || !sndDown.hasSlot()) {
@@ -496,17 +494,20 @@ class SslHandle {
                 }
                 case OK: {
                     if (hs == HandshakeStatus.FINISHED) {
-                        if (!notifyCompletion) {
+                        // TLS 1.3 post-handshake work has no matching START event.
+                        SslHandshakeStatus status = this.handshake;
+                        if (!status.isHandshaking()) {
                             return;
                         }
 
+                        boolean initial = status == SslHandshakeStatus.Initial;
                         // Custom trust managers may omit endpoint checks; verify before publishing readiness.
                         JsseUtils.verifyHttpsEndpointIdentity(this.engine.unwrap());
                         this.sslContext.rememberSessionMetadata();
                         this.handshake = SslHandshakeStatus.Finish;
-                        String operation = this.initialHandshake ? "finish" : "renegotiation finish";
+                        String operation = initial ? "finish" : "renegotiation finish";
                         logger.info("sslHandshake(" + this.channelID + ") " + operation + ".");
-                        ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.COMPLETE, this.initialHandshake));
+                        ((NetChannel) this.protoCtx.getChannel()).fireEvent(SslHandshakeEvent.class, new SslHandshakeEvent(this.sslContext, SslHandshakePhaseEnum.COMPLETE, initial));
 
                         if (this.handshake == SslHandshakeStatus.Closed) {
                             return;
@@ -527,15 +528,16 @@ class SslHandle {
                     break;
                 }
                 case CLOSED: {
-                    this.handleClose(sndUp, sndDown);
+                    this.flushFinalAlert(sndDown);
+                    this.afterClose(sndUp);
                     return;
                 }
             }
         }
     }
 
-    /** Queues any remaining TLS alert while output has room, then clears local TLS state. */
-    private void handleClose(ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) throws IOException {
+    /** Queues any remaining TLS alert while output has room. */
+    private void flushFinalAlert(ProtoSndQueue<ByteBuf> sndDown) throws IOException {
         this.engine.closeOutbound();
         this.engine.closeInbound();
 
@@ -552,8 +554,6 @@ class SslHandle {
                 break;
             }
         }
-
-        this.afterClose(sndUp);
     }
 
     private ProtoStatus failAndClose(boolean isRcv, SSLException failure, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
@@ -582,7 +582,7 @@ class SslHandle {
         this.pendingInputFailure = null;
         try {
             if (this.handshake != SslHandshakeStatus.Closed && this.engine.unwrap() != null) {
-                this.handleClose(sndUp, sndDown);
+                this.flushFinalAlert(sndDown);
             }
         } catch (IOException | RuntimeException alertFailure) {
             if (alertFailure != failure) {

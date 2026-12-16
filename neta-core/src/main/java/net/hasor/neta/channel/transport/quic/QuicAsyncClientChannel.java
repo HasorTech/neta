@@ -50,7 +50,6 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
     private static final Logger                        logger = Logger.getLogger(QuicAsyncClientChannel.class);
     private volatile     QuicAsyncChannelHandshake     handshake;
     private              QuicChannelAsync              connAsync;
-    private              QuicChannel                   userChannel;
     private              ProtoInitializer              pendingInitializer;
     private              Future<NetChannel>            pendingFuture;
     private              int                           originalVersion;
@@ -160,8 +159,10 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
             }
         }, (e) -> {
             SoRcvException err = new SoRcvException(e.getMessage(), e);
-            if (this.connAsync != null) {
-                this.context.notifyRcvChannelException(this.connAsync.getChannelId(), false, err);
+            // Closing the socket may interrupt a receive after the channel has unregistered.
+            QuicChannel channel = this.connAsync == null ? null : this.connAsync.applicationChannel();
+            if (channel != null) {
+                this.context.notifyRcvChannelException(channel, err);
             }
             if (!this.pendingFuture.isDone()) {
                 this.pendingFuture.failed(err);
@@ -435,9 +436,9 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
 
             // Create QuicChannel (sets back-reference) and initialize pipeline
             this.connAsync.reserveEarlyStream();
-            this.userChannel = new QuicChannel(this.connAsync);
-            this.connAsync.getContext().initChannel(this.userChannel, true);
-            this.userChannel.publishHandshakeComplete();
+            QuicChannel userChannel = new QuicChannel(this.connAsync);
+            this.connAsync.getContext().initChannel(userChannel, true);
+            userChannel.publishHandshakeComplete();
             this.connAsync.startRecovery();
             this.connAsync.publishEarlyWrite();
             if (this.endpoint.sslConfig != null) {
@@ -445,7 +446,7 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
             }
 
             if (this.handshake.isEstablished()) {
-                this.pendingFuture.completed(this.userChannel);
+                this.pendingFuture.completed(userChannel);
             }
         } catch (Throwable e) {
             if (this.handshake.isSslEnabled() && !this.pendingFuture.isDone()) {
@@ -553,7 +554,7 @@ class QuicAsyncClientChannel extends UdpAsyncClientChannel {
                 if (this.connAsync.isClosed()) {
                     this.pendingFuture.failed(new SoCloseException("QUIC connection closed before confirmation"));
                 } else if (this.handshake.isEstablished()) {
-                    this.pendingFuture.completed(this.userChannel);
+                    this.pendingFuture.completed(this.connAsync.applicationChannel());
                 }
             }
         } catch (Exception e) {

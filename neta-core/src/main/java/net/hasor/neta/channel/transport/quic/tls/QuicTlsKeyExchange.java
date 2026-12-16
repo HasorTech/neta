@@ -44,10 +44,6 @@ final class QuicTlsKeyExchange {
         return this.peerKeyShareX25519 != null;
     }
 
-    boolean hasX25519Scalar() {
-        return this.x25519EphemeralPrivKey != null;
-    }
-
     void ownX25519Scalar(byte[] scalar) {
         this.x25519EphemeralPrivKey = scalar;
     }

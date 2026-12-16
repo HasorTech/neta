@@ -200,12 +200,15 @@ final class QuicClientMigration {
             this.preferredAddress = null;
 
             long pto = connection.getSentPacketTracker().getPathValidationProbeTimeout();
-            migration.originalResult.onFinal(done -> finishClientMigration(migration, false, done.getResult(), done.getCause()));
             if (preferredPath != null) {
-                migration.preferredResult.onFinal(done -> finishClientMigration(migration, true, done.getResult(), done.getCause()));
-                preferredChallenge = preferredPath.budget.initiateChallenge(migration.preferredResult, pto);
+                BasicFuture<Long> preferredResult = new BasicFuture<>();
+                preferredResult.onFinal(done -> finishClientMigration(migration, preferredPath, done));
+                preferredChallenge = preferredPath.budget.initiateChallenge(preferredResult, pto);
             }
-            originalChallenge = originalPath.budget.initiateChallenge(migration.originalResult, pto);
+
+            BasicFuture<Long> originalResult = new BasicFuture<>();
+            originalResult.onFinal(done -> finishClientMigration(migration, originalPath, done));
+            originalChallenge = originalPath.budget.initiateChallenge(originalResult, pto);
         }
         if (cancelOldPreferred != null) {
             cancelOldPreferred.run();
@@ -222,7 +225,7 @@ final class QuicClientMigration {
         return true;
     }
 
-    private void finishClientMigration(Attempt migration, boolean preferred, Long probeRtt, Throwable probeFailure) {
+    private void finishClientMigration(Attempt migration, QuicPeerPath path, Future<Long> result) {
         List<UdpTransport> retire = new ArrayList<>();
         List<byte[]> retireCids;
         Throwable failure;
@@ -231,32 +234,25 @@ final class QuicClientMigration {
             if (this.localMigration != migration) {
                 return;
             }
-            if (preferred) {
-                migration.preferredDone = true;
-                migration.preferredFailure = probeFailure;
-                migration.preferredRtt = probeRtt;
+            // Only publish a probe in its completion callback. The other probe may still be completing.
+            if (path == migration.preferred) {
+                migration.preferredResult = result;
             } else {
-                migration.originalDone = true;
-                migration.originalFailure = probeFailure;
-                migration.originalRtt = probeRtt;
+                migration.originalResult = result;
             }
-            if (migration.preferred != null && !migration.preferredDone) {
+            if (migration.preferred != null && migration.preferredResult == null) {
                 // A validated original path is only a fallback until the preferred result is known.
                 return;
             }
-            QuicPeerPath selected;
-            if (migration.preferred != null && migration.preferredFailure == null) {
-                selected = migration.preferred;
-                failure = null;
-                rtt = migration.preferredRtt;
-            } else if (migration.originalDone) {
-                selected = migration.original;
-                failure = migration.originalFailure;
-                rtt = migration.originalRtt;
-            } else {
+
+            boolean usePreferred = migration.preferredResult != null && migration.preferredResult.getCause() == null;
+            Future<Long> selectedResult = usePreferred ? migration.preferredResult : migration.originalResult;
+            if (selectedResult == null) {
                 return;
             }
-
+            QuicPeerPath selected = usePreferred ? migration.preferred : migration.original;
+            failure = selectedResult.getCause();
+            rtt = selectedResult.getResult();
             this.localMigration = null;
             if (failure == null && connection.isOpen() && connection.getCidManager().cidForPeerAddress(selected.socket, selected.local, selected.address, false) != null) {
                 if (selected == migration.preferred) {
@@ -303,16 +299,9 @@ final class QuicClientMigration {
     private static final class Attempt {
         final QuicPeerPath      original;
         final QuicPeerPath      preferred;
-        final BasicFuture<Long> originalResult  = new BasicFuture<>();
-        final BasicFuture<Long> preferredResult = new BasicFuture<>();
         final BasicFuture<Long> completion;
-
-        boolean   originalDone;
-        boolean   preferredDone;
-        Throwable originalFailure;
-        Throwable preferredFailure;
-        Long      originalRtt;
-        Long      preferredRtt;
+        Future<Long> originalResult;
+        Future<Long> preferredResult;
 
         Attempt(QuicPeerPath original, QuicPeerPath preferred, BasicFuture<Long> completion) {
             this.original = original;

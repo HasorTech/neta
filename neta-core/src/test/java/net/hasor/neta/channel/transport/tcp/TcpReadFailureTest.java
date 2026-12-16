@@ -43,8 +43,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
         }).build();
 
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(2, 30);
         NetConfig netConfig = globalConf();
         netConfig.setPrintLog(false);
@@ -54,7 +53,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
         NetListen listen = server.bind(address, initializer, tcpConf);
 
         // client: send a lot of pack
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         OutputStream soOut = client.getOutputStream();
         soOut.write(1);
         soOut.flush();
@@ -93,8 +92,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
         }).build();
 
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(2, 30);
         NetConfig netConfig = globalConf();
         netConfig.setPrintLog(false);
@@ -104,7 +102,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
         NetListen listen = server.bind(address, initializer, tcpConf);
 
         // client: send a lot of pack
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         OutputStream soOut = client.getOutputStream();
         soOut.write(1);
         soOut.flush();

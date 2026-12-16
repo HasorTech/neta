@@ -41,14 +41,12 @@ public final class QuicAckFrames {
         pos += (int) tmp[1];
 
         // First range: [largestAcked - firstAckRange, largestAcked]
-        long rangeHigh = largestAcked;
         if (firstAckRange > largestAcked) {
             throw new IllegalArgumentException("First ACK range exceeds largest acknowledged");
         }
         long rangeLow = largestAcked - firstAckRange;
-        ranges.add(new long[] { rangeLow, rangeHigh });
+        ranges.add(new long[] { rangeLow, largestAcked });
 
-        long smallest = rangeLow;
         for (long i = 0; i < ackRangeCount; i++) {
             tmp = QuicVarInt.decode(data, pos);
             long gap = tmp[0];
@@ -58,13 +56,12 @@ public final class QuicAckFrames {
             long ackRange = tmp[0];
             pos += (int) tmp[1];
 
-            rangeHigh = smallest - gap - 2;
+            long rangeHigh = rangeLow - gap - 2;
             if (rangeHigh < ackRange) {
                 throw new IllegalArgumentException("ACK range extends below packet zero");
             }
             rangeLow = rangeHigh - ackRange;
             ranges.add(new long[] { rangeLow, rangeHigh });
-            smallest = rangeLow;
         }
 
         long ect0Count = 0;

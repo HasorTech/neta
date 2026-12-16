@@ -62,10 +62,8 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
     }
 
     private void onRecycle() {
-        this.writeLimit = 0;
         byte[] oldTarget = this.target;
-        this.target = null;
-        this.extensionSize = 0;
+        this.resetState();
         if (oldTarget != null) {
             SmallBufferCache.freeHeap(oldTarget);
         }
@@ -304,9 +302,7 @@ final class AutoArrayByteBuf extends AbstractByteBuf {
 
     @Override
     public void writeInt32(int n) {
-        if (this.freed) {
-            throw new IllegalStateException("has been released.");
-        }
+        checkFree();
 
         int idx = this.writerIndex;
         byte[] t = this.target;

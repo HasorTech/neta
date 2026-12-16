@@ -359,6 +359,7 @@ public class QuicPeerAuthenticationTest {
             byte[] hello = replaceHelloExtension(original, clientExtensionsOffset(original), 51, vector);
             assertEquals(47, QuicTlsAlertException.forHandshakeFailure(assertThrows(QuicTlsAlertException.class, () -> server.processClientHello(hello))));
             assertNull(server.getClientHandshakeKeys());
+            assertNull(server.getServerHelloBytes());
         } else {
             assertTrue(server.processClientHello(original));
             byte[] hello = replaceHelloExtension(server.getServerHelloBytes(), 4 + 2 + 32 + 1 + 2 + 1, 51, entry);

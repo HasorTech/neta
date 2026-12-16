@@ -92,6 +92,10 @@ class QuicKwikDatagramExchangeInteropTest {
         return ctx -> {
             if (ctx.getChannel() instanceof QuicDatagramChannel channel) {
                 channel.subscribe(event -> {
+                    if (!event.isSuccess()) {
+                        received.completeExceptionally(event.getError());
+                        return;
+                    }
                     var payload = (QuicDatagramMessage) event.getData();
                     try {
                         received.complete(payload.content().asByteArray());

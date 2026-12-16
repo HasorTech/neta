@@ -7,11 +7,47 @@
  */
 package net.hasor.neta.channel.routing;
 import java.util.List;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoHelper;
+import net.hasor.neta.channel.ProtoPartitionDuplex;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
+    @Test
+    public void pendingCloseMustNotRemoveReplacementCreatedBySibling() throws Throwable {
+        PartitionKey first = PartitionKey.newKey(1);
+        PartitionKey second = PartitionKey.newKey(2);
+        var duplex = new ProtoPartitionDuplex<PartitionMessage, PartitionMessage>(new MessagePartitionSelector());
+        ProtoPartitionControl control = duplex.getControl();
+        duplex.configDuplexer(null, ctx -> ctx.addLastDecoder("collector", new CollectingHandler() {
+            @Override
+            public void onClose(ProtoContext context) {
+                if (first.equals(PartitionKey.findKey(context))) {
+                    // Both originals are ready to close. Reuse the second key before its turn.
+                    control.closePartition(second);
+                    ((NetChannel) context.getChannel()).fireEvent(Integer.class, 2);
+                }
+            }
+        }), null);
+
+        ManagedPartitionChannel managed = openChannel(23, ctx -> ctx.addLast("partition", duplex));
+        try {
+            managed.getChannel().fireEvent(Integer.class, 1);
+            managed.getChannel().fireEvent(Integer.class, 2);
+            Assertions.assertTrue(control.requestClose(first));
+            Assertions.assertTrue(control.requestClose(second));
+            managed.getChannel().fireEvent(Integer.class, 0);
+
+            Assertions.assertFalse(control.contains(first));
+            Assertions.assertTrue(control.contains(second));
+            Assertions.assertFalse(control.isClose(second));
+        } finally {
+            managed.close();
+        }
+    }
+
     @Test
     public void partitionPipelineShouldIsolateStateAndExposeLifecycleControl() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];

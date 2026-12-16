@@ -24,8 +24,7 @@ import org.junit.jupiter.api.Test;
 public class TcpNeta2NetaTest extends AbstractSoTest {
     @Test
     public void neta2Neta_1() throws Throwable {
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         List<String> serverRcvData = new ArrayList<>();
         List<String> clientRcvData = new ArrayList<>();
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(clientRcvData));
@@ -36,7 +35,7 @@ public class TcpNeta2NetaTest extends AbstractSoTest {
         NetListen listen = neta.bind(address, serverProto, TcpProvider.newConfig());
 
         // client
-        Future<NetChannel> connect = neta.connectAsync(address, clientProto, TcpProvider.newConfig());
+        Future<NetChannel> connect = neta.connectAsync(listen.getLocalAddr(), clientProto, TcpProvider.newConfig());
         NetChannel clientSite = connect.get();
         Future<?> send1 = clientSite.sendData("Hello Server, this message form client.\n");
 

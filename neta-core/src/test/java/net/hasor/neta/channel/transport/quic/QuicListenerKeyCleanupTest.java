@@ -5,6 +5,7 @@
 package net.hasor.neta.channel.transport.quic;
 import java.net.InetSocketAddress;
 import java.nio.channels.DatagramChannel;
+import java.util.Arrays;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
@@ -12,6 +13,7 @@ import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.WriteRetryTestHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuicListenerKeyCleanupTest {
@@ -26,11 +28,12 @@ class QuicListenerKeyCleanupTest {
         try (DatagramChannel socket = DatagramChannel.open()) {
             socket.bind(new InetSocketAddress("127.0.0.1", 0));
             QuicAsyncServerChannel listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), new QuicSoConfig());
-            assertFalse(listener.isResetKeyErased());
+            byte[] key = QuicCleanupPeerSupport.resetTokenKey(listener);
+            assertFalse(Arrays.equals(key, new byte[key.length]));
             byte[] first = listener.computeStatelessResetToken(ORIGINAL);
             assertArrayEquals(first, listener.computeStatelessResetToken(ORIGINAL));
             listener.close();
-            assertTrue(listener.isResetKeyErased());
+            assertArrayEquals(new byte[key.length], key);
             assertThrows(IllegalStateException.class, () -> listener.computeStatelessResetToken(ORIGINAL));
         } finally {
             context.shutdown();
@@ -38,27 +41,30 @@ class QuicListenerKeyCleanupTest {
     }
 
     @Test
-    void listenerCloseReleasesResetIndexAndIgnoresLateRouteUpdates() throws Exception {
+    void listenerCloseReleasesResetIndexAndIgnoresLateRouteUpdates() throws Throwable {
         SoContextService context = WriteRetryTestHelper.createContextService();
         try (DatagramChannel socket = DatagramChannel.open()) {
             socket.bind(new InetSocketAddress("127.0.0.1", 0));
-            try (QuicAsyncServerChannel listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), new QuicSoConfig())) {
-                var routes = listener.resetRoutes();
-                byte[] token = new byte[16];
-                byte[] datagram = new byte[21];
-                var config = new QuicSoConfig();
+            var address = (InetSocketAddress) socket.getLocalAddress();
+            var config = new QuicSoConfig();
+            try (var listener = new QuicAsyncServerChannel(context.nextID(), socket, context, address, config)) {
+                var listen = new QuicListen(listener.getChannelId(), address, listener, ignored -> {
+                }, context, config);
                 var handshake = new QuicAsyncChannelHandshake(false, config, socket, ADDRESS, false);
-                var owner = new QuicChannelAsync(new QuicInitConfigData(), socket, config, context, ignored -> {
-                }, null, handshake);
-                routes.register(ADDRESS, token, owner);
-                assertSame(owner, routes.lookup(ADDRESS, datagram));
-                listener.close();
-                assertNull(routes.lookup(ADDRESS, datagram));
-                routes.remove(ADDRESS, token, owner);
-                routes.register(ADDRESS, token, owner);
-                assertNull(routes.lookup(ADDRESS, datagram));
-                assertTrue(routes.isClosed());
-                owner.close();
+                try (var owner = new QuicChannelAsync(new QuicInitConfigData(), socket, config, context, listen.getInitializer(), listen, handshake)) {
+                    new QuicChannel(owner);
+                    var routes = listener.resetRoutes();
+                    byte[] token = new byte[16];
+                    byte[] datagram = new byte[21];
+                    routes.register(ADDRESS, token, owner);
+                    assertSame(owner, routes.lookup(ADDRESS, datagram));
+                    listener.close();
+                    assertNull(routes.lookup(ADDRESS, datagram));
+                    routes.remove(ADDRESS, token, owner);
+                    routes.register(ADDRESS, token, owner);
+                    assertNull(routes.lookup(ADDRESS, datagram));
+                    assertTrue(routes.isClosed());
+                }
             }
         } finally {
             context.shutdown();
@@ -75,7 +81,7 @@ class QuicListenerKeyCleanupTest {
             try (QuicAsyncServerChannel listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), config)) {
                 assertThrows(net.hasor.neta.channel.SoBindException.class, () -> listener.bind(channel -> {
                 }));
-                assertFalse(listener.hasCredentials());
+                assertNull(readDeclaredField(listener, "credentials", true));
             }
         } finally {
             context.shutdown();
@@ -88,12 +94,13 @@ class QuicListenerKeyCleanupTest {
         try (DatagramChannel socket = DatagramChannel.open()) {
             socket.bind(new InetSocketAddress("127.0.0.1", 0));
             QuicAsyncServerChannel listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), new QuicSoConfig());
-            QuicRetryTokens tokens = listener.retryTokens();
-            assertFalse(tokens.isKeyErased());
+            QuicRetryTokens tokens = (QuicRetryTokens) readDeclaredField(listener, "retryTokens", true);
+            byte[] key = (byte[]) readDeclaredField(tokens, "key", true);
+            assertFalse(Arrays.equals(key, new byte[key.length]));
             byte[] token = tokens.issue(ADDRESS, 1, ORIGINAL, RETRY, CLIENT);
             assertArrayEquals(ORIGINAL, tokens.validate(token, ADDRESS, 1, RETRY, CLIENT).originalCid);
             listener.close();
-            assertTrue(tokens.isKeyErased(), "listener must erase its Retry token key");
+            assertArrayEquals(new byte[key.length], key, "listener must erase its Retry token key");
             assertThrows(IllegalStateException.class, () -> tokens.issue(ADDRESS, 1, ORIGINAL, RETRY, CLIENT));
             assertThrows(IllegalStateException.class, () -> tokens.validate(token, ADDRESS, 1, RETRY, CLIENT));
         } finally {
@@ -106,6 +113,7 @@ class QuicListenerKeyCleanupTest {
     void retryKeyCloseWaitsForInFlightValidation() throws Exception {
         BlockingClock clock = new BlockingClock();
         QuicRetryTokens tokens = new QuicRetryTokens(clock);
+        byte[] key = (byte[]) readDeclaredField(tokens, "key", true);
         byte[] token = tokens.issue(ADDRESS, 1, ORIGINAL, RETRY, CLIENT);
         clock.block.set(true);
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -122,7 +130,7 @@ class QuicListenerKeyCleanupTest {
             clock.release.countDown();
             assertArrayEquals(ORIGINAL, validating.get(3, TimeUnit.SECONDS).originalCid);
             close.get(3, TimeUnit.SECONDS);
-            assertTrue(tokens.isKeyErased());
+            assertArrayEquals(new byte[key.length], key);
             assertThrows(IllegalStateException.class, () -> tokens.validate(token, ADDRESS, 1, RETRY, CLIENT));
         } finally {
             clock.release.countDown();

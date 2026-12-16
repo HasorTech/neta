@@ -45,12 +45,6 @@ final class QuicStatelessResetTokens {
         }
     }
 
-    boolean isKeyErased() {
-        synchronized (this.resetTokenKey) {
-            return Arrays.equals(this.resetTokenKey, new byte[this.resetTokenKey.length]);
-        }
-    }
-
     private int shortCidIndex(byte[] cid) {
         if (this.shortCidTokens == null || cid.length != this.cidLength) {
             return -1;

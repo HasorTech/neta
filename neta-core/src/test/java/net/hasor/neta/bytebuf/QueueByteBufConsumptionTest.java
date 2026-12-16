@@ -12,6 +12,38 @@ import org.junit.jupiter.api.Test;
 
 public class QueueByteBufConsumptionTest extends QueueByteBufTestSupport {
     @Test
+    public void discardSkipsEmptyMessagesWithoutReplayingDataOrTakingNewArrivals() throws Exception {
+        ProtoQueue<ByteBuf> queue = newQueue();
+        offer(queue, "");
+        offer(queue, "AB");
+        offer(queue, "");
+        offer(queue, "CD");
+        offer(queue, "");
+
+        try (QueueByteBuf buf = new QueueByteBuf(queue)) {
+            Assertions.assertEquals(2, buf.numComponents());
+            Assertions.assertEquals('A', buf.readByte());
+            buf.markReader();
+            Assertions.assertEquals(4, queue.queueSize());
+            Assertions.assertEquals('B', queue.peekMessage().getByte(0));
+
+            Assertions.assertEquals('B', buf.readByte());
+            buf.markReader();
+            Assertions.assertEquals(2, queue.queueSize());
+            Assertions.assertEquals('C', queue.peekMessage().getByte(0));
+
+            offer(queue, "E");
+            buf.skipReadableBytes(2);
+            buf.markReader();
+            Assertions.assertEquals(1, queue.queueSize());
+            buf.refresh();
+            Assertions.assertEquals('E', buf.readByte());
+            buf.markReader();
+            Assertions.assertEquals(0, queue.queueSize());
+        }
+    }
+
+    @Test
     public void test_refresh_only_appends_new_queue_messages() {
         ProtoQueue<ByteBuf> queue = newQueue();
         offer(queue, new byte[] { 1, 2 });

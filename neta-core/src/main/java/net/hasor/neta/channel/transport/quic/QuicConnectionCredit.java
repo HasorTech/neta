@@ -14,7 +14,6 @@ final class QuicConnectionCredit {
     private volatile long              maximum;
     private          long              peerSendLimit;
     private          long              streamBytesSent;
-    private          long              streamBytesReceived;
 
     QuicConnectionCredit(long peerLimit, long localLimit, QuicFlowControl flowControl) {
         this.peerSendLimit = peerLimit;
@@ -85,11 +84,12 @@ final class QuicConnectionCredit {
         if (stream.finalSize >= 0 && (end > stream.finalSize || finalSize && end != stream.finalSize) || finalSize && end < stream.receivedEnd) {
             return QuicErrorCode.FINAL_SIZE_ERROR;
         }
+
         long delta = Math.max(0, end - stream.receivedEnd);
-        if (end > stream.receiveWindow.limit() || delta > this.receiveWindow.limit() - this.streamBytesReceived) {
+        if (end > stream.receiveWindow.limit() || delta > this.receiveWindow.limit() - this.flowControl.getConnectionBytesReceived()) {
             return QuicErrorCode.FLOW_CONTROL_ERROR;
         }
-        this.streamBytesReceived += delta;
+
         stream.receivedEnd += delta;
         this.flowControl.onConnectionDataReceived(delta);
         if (finalSize) {

@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel.transport.quic.tls;
+import java.lang.invoke.MethodHandles;
 import java.security.GeneralSecurityException;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.quic.QuicTlsTestSupport;
@@ -20,7 +21,7 @@ class QuicClientEphemeralFailureTest {
         assertThrows(IllegalArgumentException.class, client::generateClientHello);
         assertNotNull(client.scalar, "the failure must occur after scalar generation");
         assertArrayEquals(new byte[32], client.scalar);
-        assertFalse(client.hasX25519Scalar());
+        assertNull(client.retainedScalar());
     }
 
     @Test
@@ -34,7 +35,7 @@ class QuicClientEphemeralFailureTest {
         QuicTlsAlertException error = assertThrows(QuicTlsAlertException.class, () -> client.processServerHello(new byte[] { 2, 0, 0, 1, 0 }));
         assertEquals(50, QuicTlsAlertException.forHandshakeFailure(error));
         assertArrayEquals(new byte[32], scalar);
-        assertFalse(client.hasX25519Scalar());
+        assertNull(client.retainedScalar());
     }
 
     private static final class CapturingClient extends QuicTlsEngine {
@@ -42,6 +43,14 @@ class QuicClientEphemeralFailureTest {
 
         CapturingClient(SslCertConfig config) throws GeneralSecurityException {
             super(config, QuicTlsTestSupport.localParameters(new QuicSoConfig()), null, true, "localhost", QuicVersion.V1, 0, null);
+        }
+
+        // Check reference release separately from zeroing the captured array.
+        private byte[] retainedScalar() throws ReflectiveOperationException {
+            var engine = MethodHandles.privateLookupIn(QuicTlsEngine.class, MethodHandles.lookup());
+            var exchange = engine.findVarHandle(QuicTlsEngine.class, "keyExchange", QuicTlsKeyExchange.class).get(this);
+            var keys = MethodHandles.privateLookupIn(QuicTlsKeyExchange.class, MethodHandles.lookup());
+            return (byte[]) keys.findVarHandle(QuicTlsKeyExchange.class, "x25519EphemeralPrivKey", byte[].class).get(exchange);
         }
 
         @Override

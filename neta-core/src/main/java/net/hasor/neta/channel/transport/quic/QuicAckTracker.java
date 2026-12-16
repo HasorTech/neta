@@ -18,28 +18,28 @@ import net.hasor.neta.channel.transport.quic.frame.codec.QuicAckFrames;
  */
 class QuicAckTracker {
     // At most 63 additional gap/range pairs; even eight-byte varints fit in a base-size packet.
-    private static final long                PACKET_NUMBER_LIMIT   = 1L << 62;
-    private static final int                 MAX_RANGES            = 64;
+    private static final long                PACKET_NUMBER_LIMIT     = 1L << 62;
+    private static final int                 MAX_RANGES              = 64;
     // Confirmation is optional. Forgetting an old carrier only postpones pruning until a newer ACK is confirmed.
-    private static final int                 MAX_ACK_CARRIERS      = 64;
-    private final        TreeMap<Long, Long> ackCarriers           = new TreeMap<>();
+    private static final int                 MAX_ACK_CARRIERS        = 64;
+    private final        TreeMap<Long, Long> ackCarriers             = new TreeMap<>();
     private final        PacketRanges        admitted;
     private final        PacketRanges        processed;
     /** Threshold of accumulated ack-eliciting packets before generating an ACK; RFC recommends 2. */
-    private final        int                 ackElicitingThreshold = 2;
+    private static final int                 ACK_ELICITING_THRESHOLD = 2;
     /** Largest packet number received so far; -1 means nothing has been received yet. */
-    private              long                largestReceivedPn     = -1;
+    private              long                largestReceivedPn       = -1;
     /** Monotonic timestamp in nanoseconds when the largest packet number was received. */
-    private              long                largestReceivedTime   = 0;
+    private              long                largestReceivedTime     = 0;
     /** Number of ack-eliciting packets received since the last ACK was sent. */
-    private              int                 pendingAckEliciting   = 0;
-    private              long                largestAckElicitingPn = -1;
+    private              int                 pendingAckEliciting     = 0;
+    private              long                largestAckElicitingPn   = -1;
     /** Whether an ack-eliciting packet requires an immediate ACK due to reordering. */
-    private              boolean             hasGap                = false;
+    private              boolean             hasGap                  = false;
     /** Default exponent for the encoded ack_delay field. */
-    private static final int                 ACK_DELAY_EXPONENT    = 3;
+    private static final int                 ACK_DELAY_EXPONENT      = 3;
     /** Local maximum delay before sending a pending ACK. */
-    private static final long                MAX_ACK_DELAY_NANOS   = TimeUnit.MILLISECONDS.toNanos(25);
+    private static final long                MAX_ACK_DELAY_NANOS     = TimeUnit.MILLISECONDS.toNanos(25);
     private              boolean             hasSentAck;
     private              long                firstPendingAckTime;
 
@@ -137,7 +137,7 @@ class QuicAckTracker {
             return true;
         }
         // Threshold reached.
-        if (this.pendingAckEliciting >= this.ackElicitingThreshold) {
+        if (this.pendingAckEliciting >= ACK_ELICITING_THRESHOLD) {
             return true;
         }
         // Maximum ACK delay exceeded.

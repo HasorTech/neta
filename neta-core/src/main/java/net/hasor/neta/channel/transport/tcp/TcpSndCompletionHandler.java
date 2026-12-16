@@ -206,8 +206,13 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
         }
 
         if (!sndData.hasReadable() && !this.swap.buffer.hasRemaining()) {
-            wContext.popData();
-            sndData.completed();
+            SoSndData removed = wContext.popData();
+            if (removed == sndData) {
+                sndData.completed();
+            } else if (removed != null) {
+                // Close purged the written item after peek. The next item never reached the socket.
+                removed.failed(new SoUnfinishedSndException("channel closed before pending data was sent."));
+            }
         }
 
         if (this.swap.isClosed()) {

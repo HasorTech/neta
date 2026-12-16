@@ -65,7 +65,7 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
     private final    TcpIoBuffer      swap;
     private final    int              connectTimeoutMs;
     private          TcpChannel       netChannel; // Direct reference used by the fast path.
-    private          boolean          readStarted;
+    private          boolean          idleTaskStarted;
     private volatile boolean          closed;
     private final    Object           readControl = new Object();
     private volatile boolean          readDeferred;
@@ -139,12 +139,12 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
         }
 
         try {
-            if (!this.readStarted) {
-                this.readStarted = true;
-                if (this.readIdleTask != null) {
-                    this.readIdleTask.lastReadNanos = System.nanoTime();
-                    this.context.submitSoTask(this.readIdleTask, null);
-                }
+            if (this.readIdleTask != null && !this.idleTaskStarted) {
+                this.idleTaskStarted = true;
+                long now = System.nanoTime();
+                this.readIdleTask.lastReadNanos = now;
+                this.readIdleTask.lastNotificationNanos = now;
+                this.context.submitSoTask(this.readIdleTask, null);
             }
 
             ((Buffer) this.swap.buffer).clear();
@@ -332,6 +332,19 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
      */
     @Override
     public void failed(Throwable e, SoContextService context) {
+        if (e instanceof IOException && this.netChannel != null && this.netChannel.isClose() && !this.channel.isReadShutdownRequested()) {
+            // Wait only for TCP shutdownOutput to commit FIN. An onClose callback may
+            // hold the pipeline lock while waiting for this read buffer to be released.
+            boolean drainingPeer;
+            synchronized (this.channel) {
+                drainingPeer = this.channel.isOpen() && this.channel.isOutputShutdown();
+            }
+            if (drainingPeer) {
+                this.completed(-1, context);
+                return;
+            }
+        }
+
         if (!this.swap.completeIo()) {
             return;
         }
@@ -420,14 +433,11 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
     private static final class ReadIdleTask extends DefaultSoTask {
         private volatile TcpRcvCompletionHandler owner;
         private volatile long                    lastReadNanos;
-        private final    int                     timeoutMs;
         private final    long                    timeoutNanos;
         private          long                    lastNotificationNanos;
-        private          boolean                 notified;
 
         private ReadIdleTask(TcpRcvCompletionHandler owner, int timeoutMs) {
             this.owner = owner;
-            this.timeoutMs = timeoutMs;
             this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             this.delayTask(timeoutMs, TimeUnit.MILLISECONDS);
         }
@@ -445,17 +455,16 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
             }
 
             long now = System.nanoTime();
-            long idleNanos = now - this.lastReadNanos;
-            if (this.notified) {
-                idleNanos = Math.min(idleNanos, now - this.lastNotificationNanos);
-            }
+
+            // Reads and timeout callbacks independently restart the idle interval.
+            long idleNanos = Math.min(now - this.lastReadNanos, now - this.lastNotificationNanos);
             long remaining = this.timeoutNanos - idleNanos;
             if (remaining <= 0) {
                 this.lastNotificationNanos = now;
-                this.notified = true;
                 remaining = this.timeoutNanos;
-                handler.context.notifyRcvChannelException(handler.channelId, false, new SoReadTimeoutException("no data was received within " + this.timeoutMs + " milliseconds."));
+                handler.context.notifyRcvChannelException(handler.channelId, false, new SoReadTimeoutException("no data was received within " + TimeUnit.NANOSECONDS.toMillis(this.timeoutNanos) + " milliseconds."));
             }
+
             if (this.owner == null) {
                 this.finishTask();
             } else {

@@ -14,11 +14,10 @@ import java.util.concurrent.CompletableFuture;
  */
 public final class SoInputCloseEvent extends SoCloseEvent {
     /** Reusable remote-end signal for {@link ProtoContext#fireEventRcv}. */
-    public static final SoInputCloseEvent       INSTANCE = new SoInputCloseEvent(false, true);
+    public static final SoInputCloseEvent       INSTANCE = new SoInputCloseEvent(false);
     /** Reusable local-end signal. Delivered notifications are separate instances. */
-    public static final SoInputCloseEvent       LOCAL    = new SoInputCloseEvent(true, true);
+    public static final SoInputCloseEvent       LOCAL    = new SoInputCloseEvent(true);
     private final       boolean                 local;
-    private final       boolean                 signal;
     private             CompletableFuture<Void> completion;
 
     /** Create a remote input-close notification. */
@@ -28,12 +27,7 @@ public final class SoInputCloseEvent extends SoCloseEvent {
 
     /** Create an input-close notification with the specified origin. */
     public SoInputCloseEvent(boolean local) {
-        this(local, false);
-    }
-
-    private SoInputCloseEvent(boolean local, boolean signal) {
         this.local = local;
-        this.signal = signal;
     }
 
     /** Return true when the application explicitly stopped input with shutdownInput(). */
@@ -49,7 +43,7 @@ public final class SoInputCloseEvent extends SoCloseEvent {
      * Repeated calls return the same Future. Reusable signals cannot be deferred.
      */
     public synchronized CompletableFuture<Void> defer() {
-        if (this.signal) {
+        if (this == INSTANCE || this == LOCAL) {
             throw new IllegalStateException("Defer the delivered notification, not a reusable input-close signal");
         }
 

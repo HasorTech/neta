@@ -22,7 +22,8 @@ public final class QuicInitialProtectionVectors {
         System.arraycopy(encrypted, 0, packet, header.length, encrypted.length);
         byte[] sample = Arrays.copyOfRange(packet, pnOffset + 4, pnOffset + 20);
         assertArrayEquals(HexFormat.of().parseHex(expectedSample), sample);
-        assertArrayEquals(HexFormat.of().parseHex(expectedMask), Arrays.copyOf(QuicCrypto.headerProtectionBlock(keys[2], sample, 0), 5));
+        byte[] mask = QuicCipher.TLS_AES_128_GCM_SHA256.headerProtectionMask(keys[2], sample);
+        assertArrayEquals(HexFormat.of().parseHex(expectedMask), Arrays.copyOf(mask, 5));
         // Preserve the RFC's explicit PN width; the normal builder may choose a shorter valid width.
         QuicCrypto.applyHeaderProtection(packet, pnOffset, pnLength, keys[2], true);
         assertArrayEquals(expectedPacket, packet);

@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicChannelMode;
@@ -266,7 +267,7 @@ class QuicKwikPreferredPmtuInteropTest {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
                 ctx.addLast(new StringDuplex());
-                stream.subscribe(event -> echoes.add((String) event.getData()));
+                stream.subscribe(PlayLoad::isSuccess, event -> echoes.add((String) event.getData()));
             }
         }, (channel, relay, trace) -> {
             var stream = channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS);

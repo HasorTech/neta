@@ -69,6 +69,70 @@ public class NetChannelHalfClosureCapabilityTest {
     }
 
     @Test
+    @Timeout(10)
+    public void transportCancellationAllowsAnotherInputShutdown() throws Throwable {
+        try (Fixture f = new Fixture(true, true)) {
+            f.transport.pendingInput = new BasicFuture<>();
+            Future<?> shutdown = f.channel.shutdownInput();
+            f.transport.pendingInput.cancel(false);
+
+            assertTrue(shutdown.isCancelled());
+            assertFalse(f.channel.isInputAdmissionClosed());
+            f.receive(21);
+            f.assertNoCloseEvents();
+
+            f.transport.pendingInput = null;
+            f.channel.shutdownInput().get(3, TimeUnit.SECONDS);
+            assertEquals(2, f.transport.inputShutdowns.get());
+            assertEquals(1, f.inputEvents.get());
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void cancellingTheWaitDoesNotDiscardTransportEof() throws Throwable {
+        try (Fixture f = new Fixture(true, true)) {
+            CompletableFuture<SoInputCloseEvent> published = new CompletableFuture<>();
+            f.context.subscribeEvent(f.channel.getChannelId(), SubscribeMode.SYNC, payload -> {
+                if (payload.getEvent().getData() instanceof SoInputCloseEvent event) {
+                    published.complete(event);
+                }
+            });
+            f.transport.pendingInput = new BasicFuture<>();
+            Future<?> shutdown = f.channel.shutdownInput();
+            shutdown.cancel(false);
+            f.receive(22);
+
+            f.transport.inputShutdown = true;
+            f.transport.pendingInput.completed(null);
+            assertTrue(published.get(3, TimeUnit.SECONDS).isLocal());
+            assertTrue(shutdown.isCancelled());
+            assertEquals(1, f.inputEvents.get());
+            f.assertHalfClosed(true);
+            f.send(23);
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void closedTransportRejectsImmediateAndPendingWritableNotifications() throws Throwable {
+        try (Fixture f = new Fixture(true, true)) {
+            f.channel.setSendBufferWatermarks(0, 1);
+            synchronized (f.channel) {
+                f.channel.sendData(ByteBuf.wrap(new byte[] { 1 }));
+            }
+            var waiting = f.channel.whenWritable();
+            assertFalse(waiting.isDone());
+
+            f.transport.shutdownOutput();
+            f.channel.wContext.purge(null);
+            assertFalse(f.channel.isWritable());
+            assertInstanceOf(SoCloseException.class, waiting.getCause());
+            assertInstanceOf(SoCloseException.class, f.channel.whenWritable().getCause());
+        }
+    }
+
+    @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void asynchronousInputFailurePreservesTheCauseAndAllowsRetry() throws Throwable {
         try (Fixture f = new Fixture(true, true)) {

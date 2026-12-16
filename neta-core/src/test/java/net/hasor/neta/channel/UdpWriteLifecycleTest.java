@@ -4,12 +4,14 @@
  */
 package net.hasor.neta.channel;
 import java.io.IOException;
+import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.InterruptedByTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
@@ -93,6 +95,51 @@ class UdpWriteLifecycleTest {
             assertSame(failure, pending.future.getCause().getCause());
             assertTrue(pending.buffer.isFree());
             assertTrue(fixture.queue.isEmpty());
+        }
+    }
+
+    @Test
+    public void successfulRetryLeavesTheNextDatagramItsFullRetryBudget() throws Exception {
+        UdpSoConfig config = new UdpSoConfig();
+        config.setSndWriteRetryCount(1);
+        config.setSndWriteRetryIntervalMs(300);
+
+        try (Fixture fixture = new Fixture(config)) {
+            Item first = fixture.enqueue((byte) 'A');
+            Item second = fixture.enqueue((byte) 'B');
+            var task = new UdpWriteTask(fixture.channel, fixture.socket, fixture.queue, fixture.context) {
+                private int attempts;
+
+                @Override
+                protected int doSend(byte[] data) throws IOException {
+                    if (++this.attempts == 1 || this.attempts == 3) {
+                        throw new InterruptedByTimeoutException();
+                    }
+                    return super.doSend(data);
+                }
+            };
+
+            task.run();
+            assertEquals(300, task.getDelayTime());
+            assertEquals(TimeUnit.MILLISECONDS, task.getDelayUnit());
+            assertFalse(first.future.isDone());
+
+            // Each first attempt times out. Both retries use the real socket.
+            finish(task);
+            first.future.get(1, TimeUnit.SECONDS);
+            second.future.get(1, TimeUnit.SECONDS);
+            assertEquals(4, task.attempts);
+            assertTrue(first.buffer.isFree());
+            assertTrue(second.buffer.isFree());
+            assertTrue(fixture.queue.isEmpty());
+
+            fixture.receiver.setSoTimeout(1000);
+            for (byte expected : new byte[] { 'A', 'B' }) {
+                var packet = new DatagramPacket(new byte[16], 16);
+                fixture.receiver.receive(packet);
+                assertEquals(1, packet.getLength());
+                assertEquals(expected, packet.getData()[0]);
+            }
         }
     }
 
@@ -191,47 +238,15 @@ class UdpWriteLifecycleTest {
         }
     }
 
-    private static final class Submission<T> {
-        private final DefaultSoTask task;
-        private final BasicFuture<T> future;
-        private final T result;
-
-        private Submission(DefaultSoTask task, BasicFuture<T> future, T result) {
-            this.task = task;
-            this.future = future;
-            this.result = result;
-        }
+    private record Submission<T>(DefaultSoTask task, BasicFuture<T> future, T result) {
 
         private void complete() {
-                this.future.completed(this.result);
-            }
-
-        public DefaultSoTask getTask() {
-            return this.task;
-        }
-
-        public BasicFuture<T> getFuture() {
-            return this.future;
-        }
-
-        public T getResult() {
-            return this.result;
+            this.future.completed(this.result);
         }
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof Submission<?> other
-                && java.util.Objects.equals(this.task, other.task)
-                && java.util.Objects.equals(this.future, other.future)
-                && java.util.Objects.equals(this.result, other.result);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.task);
-            hash = 31 * hash + java.util.Objects.hashCode(this.future);
-            hash = 31 * hash + java.util.Objects.hashCode(this.result);
-            return hash;
+            return obj instanceof Submission<?> other && Objects.equals(this.task, other.task) && Objects.equals(this.future, other.future) && Objects.equals(this.result, other.result);
         }
 
         @Override

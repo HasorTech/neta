@@ -4,7 +4,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Default UDT congestion window and sending period (draft §7.2). */
 final class UdtCongestionControl {
-    private static final int     SYN_MICROS         = 10_000;
+    static final         int     SYN_MICROS         = 10_000;
     private static final int     INITIAL_WINDOW     = 16;
     private static final int     SEQUENCE_MASK      = Integer.MAX_VALUE;
     //
@@ -23,8 +23,6 @@ final class UdtCongestionControl {
     private              int     decreases;
     private              int     nextDecrease       = 1;
     private              long    lastUpdate;
-    private              long    lastTimeout;
-    private              boolean timeoutSeen;
 
     UdtCongestionControl(int initialSequence, int maximumWindow, int packetSize, long now) {
         this.maximumWindow = Math.max(INITIAL_WINDOW, maximumWindow);
@@ -99,13 +97,10 @@ final class UdtCongestionControl {
         }
     }
 
-    void onTimeout(long rtt, long interval, long now) {
-        if (this.timeoutSeen && now - this.lastTimeout < interval)
-            return;
-        this.lastTimeout = now;
-        this.timeoutSeen = true;
-        if (this.slowStart)
+    void onTimeout(long rtt) {
+        if (this.slowStart) {
             endSlowStart(rtt);
+        }
         this.lossSinceAck = true;
         this.periodMicros = Math.min(1_000_000, this.periodMicros * 2);
     }

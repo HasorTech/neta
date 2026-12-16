@@ -8,7 +8,6 @@
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Iterator;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 
 /**
@@ -381,9 +380,7 @@ public final class QueueByteBuf extends AbstractByteBuf {
      */
     @Override
     public byte readByte() {
-        if (this.freed) {
-            throw new IllegalStateException("has been released.");
-        }
+        checkFree();
 
         int idx = this.readerIndex;
         if (idx >= this.markedWriterIndex) {
@@ -591,63 +588,44 @@ public final class QueueByteBuf extends AbstractByteBuf {
             return;
         }
 
-        if (this.components.size() == 1) {
-            ByteBufComponent c = this.components.get(0);
-            int discardOffset = this.readerIndex;
-            if (discardOffset >= c.length) {
+        int consumed = this.readerIndex;
+        if (consumed == this.totalCapacity) {
+            // Empty messages have no component. Only drop the prefix seen by refresh().
+            this.queue.skipMessage(this.queuePeekCount);
+            this.queuePeekCount = 0;
+            this.components.clear();
+        } else {
+            int full = 0;
+            while (consumed >= this.components.get(full).length) {
+                consumed -= this.components.get(full).length;
+                full++;
+            }
+            if (full > 0) {
+                this.components.subList(0, full).clear();
+                this.queue.skipMessage(full);
+                this.queuePeekCount -= full;
+            }
+
+            ByteBufComponent first = this.components.get(0);
+            // Empty messages can precede or separate readable buffers. Align the queue
+            // with the first remaining component before advancing its reader.
+            while (this.queuePeekCount > this.components.size() && this.queue.peekMessage() != first.buf) {
                 this.queue.skipMessage(1);
                 this.queuePeekCount--;
-                this.components.clear();
-                this.totalCapacity = 0;
-            } else {
-                c.buf.skipReadableBytes(discardOffset);
-                c.cachedArrayBase += discardOffset;
-                c.length -= discardOffset;
-                c.compositeOffset = 0;
-                this.totalCapacity = c.length;
+            }
+            if (consumed > 0) {
+                first.buf.skipReadableBytes(consumed);
+                first.cachedArrayBase += consumed;
+                first.length -= consumed;
             }
 
-            this.lastAccessedComponentIndex = 0;
-            this.markedReaderIndex = 0;
-            this.readerIndex = 0;
-            this.markedWriterIndex = this.totalCapacity;
-            this.writerIndex = this.totalCapacity;
-            return;
-        }
-
-        int discardOffset = this.readerIndex;
-        int skipCount = 0;
-
-        Iterator<ByteBufComponent> it = this.components.iterator();
-
-        while (it.hasNext()) {
-            ByteBufComponent c = it.next();
-            if (c.length <= discardOffset) {
-                discardOffset -= c.length;
-                skipCount++;
-                it.remove();
-            } else {
-                if (discardOffset > 0) {
-                    c.buf.skipReadableBytes(discardOffset);
-                    c.cachedArrayBase += discardOffset;
-                    c.length -= discardOffset;
-                }
-                break;
+            first.compositeOffset = 0;
+            for (int i = 1; i < this.components.size(); i++) {
+                this.components.get(i).compositeOffset -= this.readerIndex;
             }
         }
 
-        if (skipCount > 0) {
-            this.queue.skipMessage(skipCount);
-            this.queuePeekCount -= skipCount;
-        }
-
-        int currentOffset = 0;
-        for (ByteBufComponent c : this.components) {
-            c.compositeOffset = currentOffset;
-            currentOffset += c.length;
-        }
-
-        this.totalCapacity = currentOffset;
+        this.totalCapacity -= this.readerIndex;
         this.lastAccessedComponentIndex = 0;
         this.markedReaderIndex = 0;
         this.readerIndex = 0;

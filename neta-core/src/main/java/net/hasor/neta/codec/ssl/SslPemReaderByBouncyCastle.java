@@ -44,36 +44,28 @@ import org.bouncycastle.pkcs.PKCSException;
  * @see SslUtils
  */
 class SslPemReaderByBouncyCastle {
-    private static final    String    BC_PROVIDER  = "org.bouncycastle.jce.provider.BouncyCastleProvider";
-    private static final    String    BC_PEMPARSER = "org.bouncycastle.openssl.PEMParser";
-    private static final    Logger    logger       = Logger.getLogger(SslPemReaderByBouncyCastle.class);
-    private static volatile Throwable unavailabilityCause;
-    private static volatile Provider  bcProvider;
-    private static volatile boolean   attemptedLoading;
+    private static final String   BC_PROVIDER  = "org.bouncycastle.jce.provider.BouncyCastleProvider";
+    private static final String   BC_PEMPARSER = "org.bouncycastle.openssl.PEMParser";
+    private static final Logger   logger       = Logger.getLogger(SslPemReaderByBouncyCastle.class);
+    private static final Provider PROVIDER     = loadProvider();
 
     public static boolean isAvailable() {
-        if (!attemptedLoading) {
-            tryLoading();
-        }
-        return unavailabilityCause == null;
+        return PROVIDER != null;
     }
 
-    private static void tryLoading() {
+    private static Provider loadProvider() {
         try {
             ClassLoader classLoader = SslPemReaderByBouncyCastle.class.getClassLoader();
-            // Check for bcprov-jdk15on:
-            Class<Provider> bcProviderClass = (Class<Provider>) Class.forName(BC_PROVIDER, true, classLoader);
-            // Check for bcpkix-jdk15on:
+            Class<? extends Provider> providerClass = Class.forName(BC_PROVIDER, true, classLoader).asSubclass(Provider.class);
             Class.forName(BC_PEMPARSER, true, classLoader);
-            bcProvider = ClassUtils.newInstance(bcProviderClass);
+            Provider provider = ClassUtils.newInstance(providerClass);
             logger.debug("Bouncy Castle provider available");
-            attemptedLoading = true;
+            return provider;
         } catch (Throwable e) {
             if (logger.isDebugEnabled()) {
                 logger.error("Cannot load Bouncy Castle provider", e);
             }
-            unavailabilityCause = e;
-            attemptedLoading = true;
+            return null;
         }
     }
 
@@ -86,9 +78,6 @@ class SslPemReaderByBouncyCastle {
      */
     public static PrivateKey getPrivateKey(InputStream keyInputStream, String keyPassword) {
         if (!isAvailable()) {
-            if (logger.isDebugEnabled()) {
-                logger.error("Bouncy castle provider is unavailable.", unavailabilityCause);
-            }
             return null;
         }
         try {
@@ -103,7 +92,7 @@ class SslPemReaderByBouncyCastle {
     }
 
     private static JcaPEMKeyConverter newConverter() {
-        return new JcaPEMKeyConverter().setProvider(bcProvider);
+        return new JcaPEMKeyConverter().setProvider(PROVIDER);
     }
 
     private static PrivateKey getPrivateKey(PEMParser pemParser, String keyPassword) throws IOException, OperatorCreationException, PKCSException {
@@ -132,10 +121,10 @@ class SslPemReaderByBouncyCastle {
                 } else {
                     // assume private key is encrypted
                     if (object instanceof PEMEncryptedKeyPair) {
-                        PEMDecryptorProvider decProv = new JcePEMDecryptorProviderBuilder().setProvider(bcProvider).build(keyPassword.toCharArray());
+                        PEMDecryptorProvider decProv = new JcePEMDecryptorProviderBuilder().setProvider(PROVIDER).build(keyPassword.toCharArray());
                         pk = converter.getKeyPair(((PEMEncryptedKeyPair) object).decryptKeyPair(decProv)).getPrivate();
                     } else if (object instanceof PKCS8EncryptedPrivateKeyInfo) {
-                        InputDecryptorProvider pkcs8InputDecryptorProvider = new JceOpenSSLPKCS8DecryptorProviderBuilder().setProvider(bcProvider).build(keyPassword.toCharArray());
+                        InputDecryptorProvider pkcs8InputDecryptorProvider = new JceOpenSSLPKCS8DecryptorProviderBuilder().setProvider(PROVIDER).build(keyPassword.toCharArray());
                         pk = converter.getPrivateKey(((PKCS8EncryptedPrivateKeyInfo) object).decryptPrivateKeyInfo(pkcs8InputDecryptorProvider));
                     } else {
                         if (logger.isDebugEnabled()) {

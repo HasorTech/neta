@@ -69,7 +69,7 @@ class QuicPendingStreamInteropTest {
                     client.close();
                 }
             } else {
-                try (var connector = KwikEndpoints.server(socket, version)) {
+                try (var connector = KwikEndpoints.serverWithRetryClock(socket, version, new NullLogger())) {
                     connector.registerApplicationProtocol(KwikEndpoints.ALPN, (alpn, peer) -> new ApplicationProtocolConnection() {
                         @Override
                         public void acceptPeerInitiatedStream(QuicStream stream) {
@@ -172,7 +172,8 @@ class QuicPendingStreamInteropTest {
                 client.connect();
                 channel = connected.get(5, TimeUnit.SECONDS);
             } else {
-                connector = KwikEndpoints.server(socket, version, trace);
+                // A wall-clock adjustment between Retry and the next Initial must not invalidate the peer token.
+                connector = KwikEndpoints.serverWithRetryClock(socket, version, trace);
                 connector.registerApplicationProtocol(KwikEndpoints.ALPN, (alpn, peer) -> new ApplicationProtocolConnection() {
                     @Override
                     public void acceptPeerInitiatedStream(QuicStream stream) {

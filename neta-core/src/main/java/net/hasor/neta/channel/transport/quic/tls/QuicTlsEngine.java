@@ -69,7 +69,6 @@ public class QuicTlsEngine {
     private final        boolean                      clientMode;
     // TLS handshake state
     private              byte[]                       clientRandom;
-    private              byte[]                       serverRandom;
     private final        QuicTlsKeyExchange           keyExchange                    = new QuicTlsKeyExchange();
     private              byte[]                       peerQuicTransportParams;
     private              List<String>                 peerAlpnProtocols; // parsed from ClientHello EXT_ALPN
@@ -78,7 +77,6 @@ public class QuicTlsEngine {
     private              String                       peerSniHost;       // server_name from ClientHello SNI extension
     // Generated during handshake
     private final        QuicTlsKeySchedule           keySchedule                    = new QuicTlsKeySchedule();
-    private              byte[]                       sharedSecret;
     private              QuicResumptionCache.Session  resumptionSession;
     private              byte[]                       resumptionPsk;
     private              boolean                      sessionResumed;
@@ -102,13 +100,8 @@ public class QuicTlsEngine {
     private              byte[]                       sourceConnectionId;       // The server or client localCid, corresponding to initial_source_connection_id.
     private              byte[]                       originalDestinationCid;   // Original DCID from the client's first Initial, used only by the server.
     private              byte[]                       retrySourceConnectionId;
-    private              byte[]                       encryptedExtensionsMsg;
-    private              byte[]                       certificateMsg;
-    private              byte[]                       certificateVerifyMsg;
-    private              byte[]                       serverFinishedMsg;
-    private              byte[]                       clientAuthenticationFlight;
-    private              byte[]                       clientFinishedMsg;        // client mode: the generated client Finished
-    private              byte[]                       certificateRequestMsg;
+    private              ByteArrayOutputStream        serverHandshakeFlight;
+    private              byte[]                       clientHandshakeFlight;
     private final        String                       peerHost;
     private final        String                       clientSniHost;
 
@@ -191,7 +184,7 @@ public class QuicTlsEngine {
         try {
             return processClientHelloMessage(clientHello);
         } catch (Exception | Error failure) {
-            discardEphemeralSecrets();
+            this.keyExchange.discardPrivateKeys();
             discardOfferedResumption();
             throw failure;
         } finally {
@@ -231,52 +224,39 @@ public class QuicTlsEngine {
 
         if (!this.keyExchange.hasPeerShare()) {
             this.keyExchange.selectGroup(this.requestedGroup);
-            this.serverRandom = HELLO_RETRY_RANDOM;
-            this.serverHelloMsg = buildServerHello();
+            this.serverHelloMsg = buildServerHello(true);
             this.helloRetry.rememberParameters(clientHello);
             addHelloRetryToTranscript(this.serverHelloMsg);
             this.helloRetried = true;
             return true;
         }
 
-        try {
-            if (this.keyExchange.hasPeerX25519Share()) {
-                this.keyExchange.generateX25519(generateX25519Scalar());
-            } else {
-                this.keyExchange.generateP256(new SecureRandom());
-            }
-            this.sharedSecret = this.keyExchange.sharedSecret();
-            this.serverRandom = new byte[32];
-            new SecureRandom().nextBytes(serverRandom);
-            // P-256's public key is still needed to encode ServerHello.
-            this.serverHelloMsg = buildServerHello();
-            transcriptHash.update(serverHelloMsg);
-            deriveHandshakeSecrets();
-        } finally {
-            discardEphemeralSecrets();
+        if (this.keyExchange.hasPeerX25519Share()) {
+            this.keyExchange.generateX25519(generateX25519Scalar());
+        } else {
+            this.keyExchange.generateP256(new SecureRandom());
         }
+        // Encode the public key before key derivation releases the ephemeral key pair.
+        byte[] serverHello = buildServerHello(false);
+        this.transcriptHash.update(serverHello);
+        deriveHandshakeSecrets(this.keyExchange.sharedSecret());
+        this.serverHelloMsg = serverHello;
 
-        // Generate EncryptedExtensions.
-        this.encryptedExtensionsMsg = buildEncryptedExtensions();
-        transcriptHash.update(encryptedExtensionsMsg);
-
+        // Sign and hash each message in the same order in which it is sent.
+        ByteArrayOutputStream flight = new ByteArrayOutputStream();
+        appendHandshake(flight, buildEncryptedExtensions());
         if (requestsClientCertificate()) {
-            this.certificateRequestMsg = wrapHandshakeMessage(13, ClientCertificateRequest.encode(SIGNATURE_ALGORITHMS_EXTENSION, this.identity.acceptedIssuers()));
-            transcriptHash.update(this.certificateRequestMsg);
+            appendHandshake(flight, wrapHandshakeMessage(13, ClientCertificateRequest.encode(SIGNATURE_ALGORITHMS_EXTENSION, this.identity.acceptedIssuers())));
         }
-
         if (!this.sessionResumed) {
-            this.certificateMsg = this.identity.buildCertificate();
-            transcriptHash.update(certificateMsg);
-            byte[] transcriptSoFar = ((MessageDigest) transcriptHash.clone()).digest();
-            this.certificateVerifyMsg = buildCertificateVerify(transcriptSoFar, signatureScheme, this.identity.signingKey(), !this.clientMode);
-            transcriptHash.update(certificateVerifyMsg);
+            appendHandshake(flight, this.identity.buildCertificate());
+            byte[] transcriptSoFar = ((MessageDigest) this.transcriptHash.clone()).digest();
+            appendHandshake(flight, buildCertificateVerify(transcriptSoFar, signatureScheme, this.identity.signingKey(), !this.clientMode));
         }
 
-        // Generate Finished.
-        byte[] transcriptBeforeFinished = ((MessageDigest) transcriptHash.clone()).digest();
-        this.serverFinishedMsg = buildFinished(false, transcriptBeforeFinished);
-        transcriptHash.update(serverFinishedMsg);
+        byte[] transcriptBeforeFinished = ((MessageDigest) this.transcriptHash.clone()).digest();
+        appendHandshake(flight, buildFinished(false, transcriptBeforeFinished));
+        this.serverHandshakeFlight = flight;
 
         // Derive application traffic secrets.
         deriveApplicationSecrets();
@@ -334,20 +314,12 @@ public class QuicTlsEngine {
      * for building CRYPTO frames.
      */
     public byte[] getHandshakeBytes() {
-        if (this.encryptedExtensionsMsg == null) {
-            return new byte[0];
-        }
-        int requestLength = this.certificateRequestMsg == null ? 0 : this.certificateRequestMsg.length;
-        int certificateLength = this.certificateMsg == null ? 0 : this.certificateMsg.length + this.certificateVerifyMsg.length;
-        ByteBuffer flight = ByteBuffer.allocate(this.encryptedExtensionsMsg.length + requestLength + certificateLength + this.serverFinishedMsg.length);
-        flight.put(this.encryptedExtensionsMsg);
-        if (requestLength != 0) {
-            flight.put(this.certificateRequestMsg);
-        }
-        if (this.certificateMsg != null) {
-            flight.put(this.certificateMsg).put(this.certificateVerifyMsg);
-        }
-        return flight.put(this.serverFinishedMsg).array();
+        return this.serverHandshakeFlight == null ? new byte[0] : this.serverHandshakeFlight.toByteArray();
+    }
+
+    private void appendHandshake(ByteArrayOutputStream flight, byte[] message) {
+        flight.writeBytes(message);
+        this.transcriptHash.update(message);
     }
 
     /** RFC 8446 Section 2: the AEAD selected in the handshake; drives packet protection. */
@@ -471,31 +443,16 @@ public class QuicTlsEngine {
         this.helloRetry.clearParameters();
         this.retryClientHello = null;
         this.serverHelloMsg = null;
-        this.encryptedExtensionsMsg = null;
-        this.certificateRequestMsg = null;
-        this.certificateMsg = null;
-        this.certificateVerifyMsg = null;
-        this.serverFinishedMsg = null;
-        this.clientFinishedMsg = null;
-        this.clientAuthenticationFlight = null;
+        this.serverHandshakeFlight = null;
+        this.clientHandshakeFlight = null;
     }
 
     byte[] generateX25519Scalar() {
         return QuicCrypto.x25519GenScalar();
     }
 
-    boolean hasX25519Scalar() {
-        return this.keyExchange.hasX25519Scalar();
-    }
-
-    private void discardEphemeralSecrets() {
-        eraseSecret(this.sharedSecret);
-        this.sharedSecret = null;
-        this.keyExchange.discardPrivateKeys();
-    }
-
     public void discardApplicationKeys() {
-        discardEphemeralSecrets();
+        this.keyExchange.discardPrivateKeys();
         this.keySchedule.discardApplicationKeys();
     }
 
@@ -571,9 +528,7 @@ public class QuicTlsEngine {
         checkHelloLegacyVersion(msg, pos);
         pos += 2;
 
-        // random, fixed at 32 bytes.
-        this.clientRandom = new byte[32];
-        System.arraycopy(msg, pos, clientRandom, 0, 32);
+        // The transcript covers the full ClientHello, including these 32 random bytes.
         pos += 32;
 
         if (msg[pos++] != 0) {
@@ -864,14 +819,19 @@ public class QuicTlsEngine {
         this.sessionResumed = false;
     }
 
-    private byte[] buildServerHello() throws Exception {
+    private byte[] buildServerHello(boolean retry) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream(256);
 
         // legacy_version
         writeUint16(out, TLS_VERSION_12);
 
-        // random
-        out.write(serverRandom);
+        if (retry) {
+            out.write(HELLO_RETRY_RANDOM);
+        } else {
+            byte[] random = new byte[32];
+            new SecureRandom().nextBytes(random);
+            out.write(random);
+        }
 
         // legacy_session_id_echo
         out.write(0);
@@ -883,14 +843,14 @@ public class QuicTlsEngine {
         out.write(0x00);
 
         // extensions
-        byte[] exts = buildServerHelloExtensions();
+        byte[] exts = buildServerHelloExtensions(retry);
         writeUint16(out, exts.length);
         out.write(exts);
 
         return wrapHandshakeMessage(HT_SERVER_HELLO, out.toByteArray());
     }
 
-    private byte[] buildServerHelloExtensions() throws Exception {
+    private byte[] buildServerHelloExtensions(boolean retry) throws Exception {
         ByteArrayOutputStream exts = new ByteArrayOutputStream(128);
 
         // supported_versions extension
@@ -898,7 +858,7 @@ public class QuicTlsEngine {
                 (byte) (TLS_VERSION_13 >> 8), (byte) (TLS_VERSION_13 & 0xFF) };
         exts.write(svExt);
 
-        if (this.serverRandom == HELLO_RETRY_RANDOM) {
+        if (retry) {
             exts.writeBytes(ByteBuffer.allocate(6).putShort((short) EXT_KEY_SHARE).putShort((short) 2).putShort((short) this.keyExchange.group()).array());
             return exts.toByteArray();
         }
@@ -951,39 +911,23 @@ public class QuicTlsEngine {
     }
 
     void deriveHandshakeSecrets(byte[] shared, byte[] scalar, MessageDigest transcript) throws Exception {
-        this.sharedSecret = shared;
         this.keyExchange.ownX25519Scalar(scalar);
         this.transcriptHash = transcript;
-        deriveHandshakeSecrets();
+        deriveHandshakeSecrets(shared);
     }
 
-    private void deriveHandshakeSecrets() throws Exception {
+    private void deriveHandshakeSecrets(byte[] sharedSecret) throws Exception {
         byte[] earlySecret = null;
         try {
             earlySecret = QuicTlsKeySchedule.deriveEarlySecret(this.sessionResumed, this.resumptionPsk);
             eraseConsumedResumptionPsk();
-            this.keySchedule.deriveHandshakeSecrets(earlySecret, this.sharedSecret, this.transcriptHash, this.quicVersion, this.negotiatedCipher);
+            this.keySchedule.deriveHandshakeSecrets(earlySecret, sharedSecret, this.transcriptHash, this.quicVersion, this.negotiatedCipher);
         } finally {
             eraseSecret(earlySecret);
-            discardEphemeralSecrets();
+            eraseSecret(sharedSecret);
+            this.keyExchange.discardPrivateKeys();
             eraseConsumedResumptionPsk();
         }
-    }
-
-    boolean matchesMasterSecret(byte[] expected) {
-        return this.keySchedule.matchesMasterSecret(expected);
-    }
-
-    boolean hasHandshakeSecrets() {
-        return this.keySchedule.hasHandshakeSecrets();
-    }
-
-    java.util.function.BooleanSupplier masterRetentionStatus() {
-        return this.keySchedule.masterRetentionStatus();
-    }
-
-    java.util.function.BooleanSupplier masterErasureStatus() {
-        return this.keySchedule.masterErasureStatus();
     }
 
     void deriveResumptionMaster() throws Exception {
@@ -1104,7 +1048,7 @@ public class QuicTlsEngine {
             transcriptHash.update(clientHello);
             return clientHello;
         } catch (Exception | Error failure) {
-            discardEphemeralSecrets();
+            this.keyExchange.discardPrivateKeys();
             discardOfferedResumption();
             throw failure;
         }
@@ -1180,24 +1124,6 @@ public class QuicTlsEngine {
         Arrays.fill(binder, (byte) 0);
     }
 
-    boolean hasResumptionOffer() {
-        return this.resumptionPsk != null || this.resumptionSession != null;
-    }
-
-    boolean matchesResumptionOffer(byte[] expected) {
-        return MessageDigest.isEqual(this.resumptionPsk, expected) && this.resumptionSession != null && this.resumptionSession.matchesPsk(expected);
-    }
-
-    java.util.function.BooleanSupplier resumptionErasureStatus() {
-        byte[] offered = this.resumptionPsk;
-        var session = this.resumptionSession;
-        if (offered == null || session == null) {
-            throw new IllegalStateException("No active QUIC resumption offer");
-        }
-        byte[] erased = new byte[offered.length];
-        return () -> Arrays.equals(offered, erased) && session.isPskErased();
-    }
-
     private void discardOfferedResumption() {
         if (this.resumptionPsk != null) {
             Arrays.fill(this.resumptionPsk, (byte) 0);
@@ -1217,7 +1143,7 @@ public class QuicTlsEngine {
         try {
             return processServerHelloMessage(serverHello);
         } catch (Exception | Error failure) {
-            discardEphemeralSecrets();
+            this.keyExchange.discardPrivateKeys();
             discardOfferedResumption();
             throw failure;
         }
@@ -1248,8 +1174,7 @@ public class QuicTlsEngine {
         pos += 2;
 
         // server_random, 32 bytes long.
-        this.serverRandom = new byte[32];
-        System.arraycopy(serverHello, pos, serverRandom, 0, 32);
+        boolean retry = Arrays.equals(serverHello, pos, pos + 32, HELLO_RETRY_RANDOM, 0, HELLO_RETRY_RANDOM.length);
         pos += 32;
 
         int sessionLength = serverHello[pos++] & 255;
@@ -1261,7 +1186,6 @@ public class QuicTlsEngine {
         pos += 2;
         int compression = serverHello[pos++] & 255;
         pos = checkHelloVersion(serverHello, pos, end, false);
-        boolean retry = Arrays.equals(this.serverRandom, HELLO_RETRY_RANDOM);
         if (retry && this.helloRetried) {
             throw new QuicTlsAlertException(10, "Second HelloRetryRequest");
         }
@@ -1374,10 +1298,7 @@ public class QuicTlsEngine {
         // Add ServerHello into the transcript.
         transcriptHash.update(serverHello);
 
-        this.sharedSecret = this.keyExchange.sharedSecret();
-
-        // Derive Handshake-level keys.
-        deriveHandshakeSecrets();
+        deriveHandshakeSecrets(this.keyExchange.sharedSecret());
         return true;
     }
 
@@ -1501,31 +1422,31 @@ public class QuicTlsEngine {
             authentication = new ByteArrayOutputStream();
             int scheme = this.identity.selectClientCredential(request);
             byte[] certificate = scheme < 0 ? wrapHandshakeMessage(HT_CERTIFICATE, new byte[4]) : this.identity.buildCertificate();
-            authentication.writeBytes(certificate);
-            this.transcriptHash.update(certificate);
+            appendHandshake(authentication, certificate);
             if (scheme >= 0) {
                 byte[] verify = buildCertificateVerify(((MessageDigest) this.transcriptHash.clone()).digest(), scheme, this.identity.signingKey(), !this.clientMode);
-                authentication.writeBytes(verify);
-                this.transcriptHash.update(verify);
+                appendHandshake(authentication, verify);
             }
         }
 
         // Generate the client Finished message.
         byte[] transcriptForClientFin = ((MessageDigest) transcriptHash.clone()).digest();
-        this.clientFinishedMsg = buildFinished(true, transcriptForClientFin);
-        transcriptHash.update(clientFinishedMsg);
+        byte[] finished = buildFinished(true, transcriptForClientFin);
+        this.transcriptHash.update(finished);
         deriveResumptionMaster();
         discardOfferedResumption();
-        if (authentication != null) {
-            authentication.writeBytes(clientFinishedMsg);
-            this.clientAuthenticationFlight = authentication.toByteArray();
+        if (authentication == null) {
+            this.clientHandshakeFlight = finished;
+        } else {
+            authentication.writeBytes(finished);
+            this.clientHandshakeFlight = authentication.toByteArray();
         }
 
         return true;
     }
 
     public byte[] clientHandshakeFlight() {
-        return this.clientAuthenticationFlight == null ? this.clientFinishedMsg : this.clientAuthenticationFlight;
+        return this.clientHandshakeFlight;
     }
 
     /**

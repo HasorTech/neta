@@ -5,6 +5,7 @@
 package net.hasor.neta.channel.transport.quic;
 import java.net.InetSocketAddress;
 import java.nio.channels.DatagramChannel;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -58,14 +59,20 @@ class QuicExecutorClosedCleanupTest {
             second = transport.newStreamChannel(4).get(3, TimeUnit.SECONDS);
 
             CountDownLatch closed = new CountDownLatch(3);
-            parent.onClose(ignored -> {
+            var closeOrder = new ConcurrentLinkedQueue<Long>();
+            parent.onClose(channel -> {
+                closeOrder.add(channel.getChannelId());
                 if (shutdownTiming == 2) {
                     context.shutdown();
                 }
                 closed.countDown();
             });
-            first.onClose(ignored -> closed.countDown());
-            second.onClose(ignored -> closed.countDown());
+            for (var child : new QuicStreamChannel[] { first, second }) {
+                child.onClose(channel -> {
+                    closeOrder.add(channel.getChannelId());
+                    closed.countDown();
+                });
+            }
             ByteBuf parentInput = hold(context, parent);
             ByteBuf firstInput = hold(context, first);
             ByteBuf secondInput = hold(context, second);
@@ -79,6 +86,8 @@ class QuicExecutorClosedCleanupTest {
             transport.close();
             boolean allClosed = closed.await(3, TimeUnit.SECONDS);
             assertTrue(allClosed, "parent/first/second closed=" + parent.isClose() + "/" + first.isClose() + "/" + second.isClose() + ", input refCnt=" + parentInput.refCnt() + "/" + firstInput.refCnt() + "/" + secondInput.refCnt());
+            assertEquals(parent.getChannelId(), closeOrder.remove(), "Close the parent before scheduling its children");
+            assertEquals(2, closeOrder.size());
             assertTrue(parent.isClose());
             assertTrue(first.isClose());
             assertTrue(second.isClose());

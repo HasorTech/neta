@@ -8,59 +8,41 @@
 package net.hasor.neta.channel.transport.sctp;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.nio.charset.StandardCharsets;
+import com.sun.nio.sctp.MessageInfo;
 import com.sun.nio.sctp.SctpChannel;
 import com.sun.nio.sctp.SctpServerChannel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 public class SctpSimpleTest {
     @Test
-    public void testSimpleSctp() throws Throwable {
+    @Timeout(10)
+    public void testSimpleSctp() throws Exception {
+        SctpServerChannel server;
         try {
-            SctpChannel.open().close();
-        } catch (Throwable t) {
-            System.out.println("SCTP not supported: " + t.getMessage());
+            server = SctpServerChannel.open();
+        } catch (UnsupportedOperationException | UnsatisfiedLinkError unsupported) {
+            abort("SCTP unavailable on this platform");
             return;
         }
 
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 18888);
-        CountDownLatch latch = new CountDownLatch(1);
-        CountDownLatch serverStarted = new CountDownLatch(1);
+        try (server; SctpChannel client = SctpChannel.open()) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            assertTrue(client.connect(server.getAllLocalAddresses().iterator().next()));
 
-        new Thread(() -> {
-            try {
-                SctpServerChannel server = SctpServerChannel.open();
-                server.bind(address);
-                System.out.println("Server bound at " + address);
-                serverStarted.countDown();
+            try (SctpChannel peer = server.accept()) {
+                byte[] data = "hello".getBytes(StandardCharsets.US_ASCII);
+                assertEquals(data.length, client.send(ByteBuffer.wrap(data), MessageInfo.createOutgoing(null, 0)));
 
-                SctpChannel client = server.accept();
-                System.out.println("Server accepted connection");
-
-                ByteBuffer buf = ByteBuffer.allocate(1024);
-                client.receive(buf, null, null);
-                System.out.println("Server received data");
-                latch.countDown();
-            } catch (Exception e) {
-                e.printStackTrace();
+                ByteBuffer received = ByteBuffer.allocate(data.length);
+                MessageInfo info = peer.receive(received, null, null);
+                assertTrue(info.isComplete());
+                assertEquals(data.length, info.bytes());
+                assertArrayEquals(data, received.array());
             }
-        }).start();
-
-        serverStarted.await(5, TimeUnit.SECONDS);
-
-        SctpChannel client = SctpChannel.open();
-        System.out.println("Client connecting...");
-        boolean connected = client.connect(address);
-        System.out.println("Client connected: " + connected);
-
-        System.out.println("Client sending...");
-        client.send(ByteBuffer.wrap("hello".getBytes()), com.sun.nio.sctp.MessageInfo.createOutgoing(null, 0));
-        System.out.println("Client sent");
-
-        boolean received = latch.await(5, TimeUnit.SECONDS);
-        if (!received) {
-            throw new RuntimeException("Test timed out");
         }
     }
 }

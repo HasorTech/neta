@@ -170,10 +170,7 @@ class QuicPathValidator {
 
     /** Starts migration and detaches cancellation of a superseded attempt. */
     synchronized Runnable prepareMigrationStart(Runnable onTimeout, boolean retainPathCredit) {
-        this.challenge = null;
-        this.firstChallenge = null;
-        BasicFuture<Long> previous = this.validationFuture;
-        this.validationFuture = null;
+        BasicFuture<Long> previous = detachChallenge();
         this.antAmpActive = true;
         this.validated = false;
         if (!retainPathCredit) {
@@ -200,6 +197,7 @@ class QuicPathValidator {
         if (bytes < 0) {
             return false;
         }
+
         if (!this.antAmpActive) {
             return true;
         }
@@ -255,6 +253,7 @@ class QuicPathValidator {
         if (!matchesSentChallenge(responseData)) {
             return null;
         }
+
         this.antAmpActive = false;
         boolean firstMatched = matchesChallenge(this.firstChallenge, responseData);
         if ((firstMatched ? this.firstSentSize : this.sentSize) < MIN_PATH_DATAGRAM) {
@@ -264,14 +263,10 @@ class QuicPathValidator {
             }
             return new ResponseResult(newChallenge(), null, 0);
         }
+
         this.validated = true;
         long rtt = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - (firstMatched ? this.firstSentNanos : this.sentNanos));
-        BasicFuture<Long> future = this.validationFuture;
-        this.validationFuture = null;
-        this.challenge = null;
-        this.firstChallenge = null;
-        this.onTimeoutCallback = null;
-        return new ResponseResult(null, future, rtt);
+        return new ResponseResult(null, detachChallenge(), rtt);
     }
 
     /** Returns a fresh challenge when the address was validated by a datagram smaller than 1200 bytes. */
@@ -280,6 +275,7 @@ class QuicPathValidator {
         if (result == null) {
             return null;
         }
+
         result.complete();
         return result.challenge;
     }
@@ -292,6 +288,7 @@ class QuicPathValidator {
         if (challengeData == null || challengeData.length != 8) {
             return null;
         }
+
         return pathFrame(QuicFrameType.PATH_RESPONSE, challengeData);
     }
 
@@ -306,13 +303,11 @@ class QuicPathValidator {
             if (!challengeExpired(nowNanos)) {
                 return;
             }
-            this.challenge = null;
-            this.firstChallenge = null;
-            future = this.validationFuture;
-            this.validationFuture = null;
+
             callback = this.onTimeoutCallback;
-            this.onTimeoutCallback = null;
+            future = detachChallenge();
         }
+
         try {
             if (future != null) {
                 future.failed(new TimeoutException("QUIC path validation timed out"));
@@ -329,12 +324,18 @@ class QuicPathValidator {
      * notification outside enclosing locks, because future listeners can invoke user code.
      */
     synchronized Runnable prepareClose(Throwable cause) {
+        BasicFuture<Long> future = detachChallenge();
+        return future == null ? null : () -> future.failed(cause);
+    }
+
+    // Called under the validator lock. The caller owns completion after detaching the attempt.
+    private BasicFuture<Long> detachChallenge() {
         this.challenge = null;
         this.firstChallenge = null;
         this.onTimeoutCallback = null;
         BasicFuture<Long> future = this.validationFuture;
         this.validationFuture = null;
-        return future == null ? null : () -> future.failed(cause);
+        return future;
     }
 
     void close(Throwable cause) {

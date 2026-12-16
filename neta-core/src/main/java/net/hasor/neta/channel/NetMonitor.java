@@ -61,4 +61,12 @@ public class NetMonitor {
         this.sndCounterBytes += update;
         this.lastSndTime = System.currentTimeMillis();
     }
+
+    /** Start transport-specific monitoring once the pipeline is active. */
+    protected void onActive(ProtoContext context) {
+    }
+
+    /** Observe a new pipeline event without counting it as network traffic. */
+    protected void onEvent(SoEvent event) {
+    }
 }

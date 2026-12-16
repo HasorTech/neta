@@ -109,10 +109,12 @@ class QuicKwikDatagramLossInteropTest {
                 QuicChannel channel;
                 QuicConnection peer;
                 if (netaServer) {
+                    // Reordered handshake fragments must not shrink the window before the loss gate opens.
+                    var certificate = KwikTransportPeer.useCompactServerCertificate(settings.getSslConfig());
                     var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                     }, settings);
                     KwikEndpoints.onConnection(listener, connected::complete);
-                    client = KwikEndpoints.client(listener.getListenPort(), version).socketFactory(dst -> socket).logger(trace).enableDatagramExtension().build();
+                    client = KwikEndpoints.client(listener.getListenPort(), version, certificate).socketFactory(dst -> socket).logger(trace).enableDatagramExtension().build();
                     KwikTransportPeer.configureClientTransportParameters(client, version, configure);
                     client.connect();
                     peer = client;
@@ -142,10 +144,12 @@ class QuicKwikDatagramLossInteropTest {
                 channel.close().get(3, TimeUnit.SECONDS);
             } finally {
                 socket.release();
-                if (client != null)
+                if (client != null) {
                     client.close();
-                if (server != null)
-                    server.close();
+                }
+                if (server != null) {
+                    KwikEndpoints.closeTestServer(server);
+                }
             }
         } finally {
             manager.shutdown();

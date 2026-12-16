@@ -7,30 +7,29 @@ import java.util.concurrent.TimeUnit;
 
 /** Tracks the sequence range and retained slices of the current queued write. */
 final class UdtSendWindow {
-    private static final int  SEQUENCE_MASK = Integer.MAX_VALUE;
-    private static final long ACK_TIMEOUT   = TimeUnit.SECONDS.toNanos(30);
-
-    private final LinkedHashMap<Integer, Segment> flight           = new LinkedHashMap<>();
-    private final UdtCongestionControl            congestion;
-    private final UdtCongestionController         controller;
-    private final UdtCongestionContext            controlContext;
-    private       long                            lastCustomTimeout;
-    private       boolean                         customTimeoutSeen;
-    private       long                            lastDataSend;
-    private       boolean                         sentData;
-    private       boolean                         probeHeadSent;
-    private       int                             sendBase;
-    private       int                             nextSequence;
-    private       int                             peerLimit;
-    private       int                             lastCreditSerial = -1;
-    private       int                             offset;
-    private       boolean                         abandoning;
-    private       int                             droppedFirst;
-    private       int                             droppedLast;
-    private       long                            dropStarted;
-    private       long                            lastDrop;
-    private       long                            rtt              = 100_000;
-    private       long                            variance         = 50_000;
+    private static final int                             SEQUENCE_MASK    = Integer.MAX_VALUE;
+    private static final long                            ACK_TIMEOUT      = TimeUnit.SECONDS.toNanos(30);
+    private final        LinkedHashMap<Integer, Segment> flight           = new LinkedHashMap<>();
+    private final        UdtCongestionControl            congestion;
+    private final        UdtCongestionController         controller;
+    private final        UdtCongestionContext            controlContext;
+    private              long                            lastTimeout;
+    private              boolean                         timeoutSeen;
+    private              long                            lastDataSend;
+    private              boolean                         sentData;
+    private              boolean                         probeHeadSent;
+    private              int                             sendBase;
+    private              int                             nextSequence;
+    private              int                             peerLimit;
+    private              int                             lastCreditSerial = -1;
+    private              int                             offset;
+    private              boolean                         abandoning;
+    private              int                             droppedFirst;
+    private              int                             droppedLast;
+    private              long                            dropStarted;
+    private              long                            lastDrop;
+    private              long                            rtt              = 100_000;
+    private              long                            variance         = 50_000;
 
     UdtSendWindow(int initialSequence, int peerLimit, int packetSize, long now) {
         this(initialSequence, peerLimit, packetSize, now, null);
@@ -224,32 +223,37 @@ final class UdtSendWindow {
     }
 
     private int window() {
-        if (this.controlContext != null)
-            return Math.min(32_768, this.controlContext.getCongestionWindow());
-        return this.congestion == null ? 1 : this.congestion.window();
+        return this.controlContext == null ? this.congestion.window() : Math.min(32_768, this.controlContext.getCongestionWindow());
     }
 
     private long sendIntervalNanos() {
-        if (this.controlContext != null)
-            return this.controlContext.getSendIntervalNanos();
-        return this.congestion == null ? 0 : this.congestion.intervalNanos();
+        return this.controlContext == null ? this.congestion.intervalNanos() : this.controlContext.getSendIntervalNanos();
     }
 
     private void notifyTimeout(long interval, long now) {
-        if (this.congestion != null)
-            this.congestion.onTimeout(this.rtt, interval, now);
-        if (this.controller != null && (!this.customTimeoutSeen || now - this.lastCustomTimeout >= interval)) {
-            this.customTimeoutSeen = true;
-            this.lastCustomTimeout = now;
+        // Both the EXP timer and individual segments can report the same timeout round.
+        if (this.timeoutSeen && now - this.lastTimeout < interval) {
+            return;
+        }
+        this.timeoutSeen = true;
+        this.lastTimeout = now;
+
+        if (this.controller == null) {
+            this.congestion.onTimeout(this.rtt);
+        } else {
             this.controller.onTimeout(this.controlContext);
         }
     }
 
     private long retransmitInterval() {
         int custom = customTimeoutMillis();
-        if (custom > 0)
+        if (custom > 0) {
             return TimeUnit.MILLISECONDS.toNanos(custom);
-        return TimeUnit.MICROSECONDS.toNanos(Math.min(4_000_000, Math.max(100_000, this.rtt + 4 * this.variance)));
+        }
+
+        // Even on a stable path, a cumulative ACK can wait until the next feedback tick.
+        long micros = this.rtt + 4 * this.variance + UdtCongestionControl.SYN_MICROS;
+        return TimeUnit.MICROSECONDS.toNanos(Math.min(4_000_000, Math.max(100_000, micros)));
     }
 
     int expireMessage(int length, int capacity, long now, DropWriter writer) throws IOException {

@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel.transport.udp;
 import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.*;
 
 /**
@@ -44,6 +45,36 @@ public class UdpChannel extends NetChannel {
      */
     protected UdpChannel(long channelId, NetMonitor monitor, NetListen forListen, ProtoInitializer initializer, AsyncChannel asyncChannel, SoContextService context) throws IOException {
         super(channelId, monitor, forListen, initializer, asyncChannel, context);
+    }
+
+    /**
+     * Renew this UDP server peer for its configured idle timeout without sending a datagram.
+     * Does nothing when idle eviction is disabled or the channel is closing.
+     */
+    public void keepAlive() {
+        this.tryRenew();
+    }
+
+    /**
+     * Keep this UDP server peer alive for at least the given duration from now.
+     * Never shortens an existing deadline or changes the configured idle timeout.
+     * Has no effect on clients, other transports or peers with idle eviction disabled.
+     * @param timeout positive duration
+     * @param unit duration unit
+     */
+    public void keepAlive(long timeout, TimeUnit unit) {
+        if (timeout <= 0) {
+            throw new IllegalArgumentException("timeout must be positive");
+        }
+        long nanos = unit.toNanos(timeout);
+        if (this.monitor instanceof UdpPeerMonitor peer && !this.isClose()) {
+            peer.renew(nanos);
+        }
+    }
+
+    // Claim the peer before delivering a datagram, racing only with idle eviction.
+    boolean tryRenew() {
+        return !this.isClose() && (!(this.monitor instanceof UdpPeerMonitor peer) || peer.renew());
     }
 
     /**

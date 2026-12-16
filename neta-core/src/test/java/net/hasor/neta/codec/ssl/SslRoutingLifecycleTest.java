@@ -9,11 +9,8 @@ package net.hasor.neta.codec.ssl;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Queue;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-import net.hasor.cobble.StringUtils;
-import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -23,6 +20,7 @@ import net.hasor.neta.channel.transport.virtual.VrtListen;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
     @Test
@@ -58,8 +56,7 @@ public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
     @Test
     public void routing_sslEvent_propagation() throws Throwable {
         this.autoCloseNeta(neta -> {
-            AtomicReference<SslHandshakeEvent> capturedEvent = new AtomicReference<>();
-            CountDownLatch eventLatch = new CountDownLatch(1);
+            CompletableFuture<SslHandshakeEvent> completed = new CompletableFuture<>();
 
             SslConfig sslConf = sslConfig();
             sslConf.setAppProtocol(new String[] { "http/2", "http/1.1" });
@@ -81,8 +78,7 @@ public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
                         if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
-                            capturedEvent.set((SslHandshakeEvent) event.getData());
-                            eventLatch.countDown();
+                            completed.complete((SslHandshakeEvent) event.getData());
                         }
                         return true;
                     }
@@ -116,15 +112,13 @@ public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
 
             VrtSocketAddress vrtAddr = new VrtSocketAddress(0, true);
             VrtListen listen = (VrtListen) neta.bind(vrtAddr, serverStack, config);
-            VrtChannel client = (VrtChannel) neta.connectSync(vrtAddr, clientStack, config);
+            neta.connectSync(vrtAddr, clientStack, config);
             listen.waitAnyAccept();
-            ThreadUtils.sleep(1000);
 
-            boolean received = eventLatch.await(3, TimeUnit.SECONDS);
-            assert received : "SslEvent should be received";
-            assert capturedEvent.get() != null : "SslEvent should not be null";
-            assert capturedEvent.get().context() != null : "SslContext should be available";
-            assert StringUtils.equals("http/2", capturedEvent.get().context().getApplicationProtocol()) : "ALPN should be http/2";
+            SslHandshakeEvent event = completed.get(3, TimeUnit.SECONDS);
+            assertTrue(event.isInitial());
+            assertNotNull(event.context());
+            assertEquals("http/2", event.context().getApplicationProtocol());
         });
     }
 }

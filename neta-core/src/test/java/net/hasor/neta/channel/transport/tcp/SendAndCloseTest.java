@@ -22,13 +22,13 @@ import org.junit.jupiter.api.Test;
 public class SendAndCloseTest extends AbstractSoTest {
     @Test
     public void fast_1() throws Exception {
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort());
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
 
         // server fast close
         NetConfig netConfig = new NetConfig();
         netConfig.setPrintLog(true);
         NetManager server = new NetManager(netConfig);
-        server.bind(address, ctx -> {
+        NetListen listen = server.bind(address, ctx -> {
             ctx.addLastEncoder(new ProtoHandler<Object, Object>() {
                 @Override
                 public void onActive(ProtoContext c) throws Throwable {
@@ -47,7 +47,7 @@ public class SendAndCloseTest extends AbstractSoTest {
         }, TcpProvider.newConfig());
 
         // client
-        Socket client = new Socket(address.getHostString(), address.getPort());
+        Socket client = new Socket(address.getHostString(), listen.getListenPort());
         InputStream in = client.getInputStream();
         byte[] byteArray = new byte[1024];
         int read1 = in.read(byteArray);
@@ -58,7 +58,7 @@ public class SendAndCloseTest extends AbstractSoTest {
 
     @Test
     public void safeClose_1() throws Exception {
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort());
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
 
         // server fast close
         NetConfig netConfig = new NetConfig();
@@ -74,7 +74,7 @@ public class SendAndCloseTest extends AbstractSoTest {
         });
 
         // client
-        Socket client = new Socket(address.getHostString(), address.getPort());
+        Socket client = new Socket(address.getHostString(), listen.getListenPort());
         InputStream in = client.getInputStream();
         byte[] byteArray = new byte[1024];
         int read1 = in.read(byteArray);

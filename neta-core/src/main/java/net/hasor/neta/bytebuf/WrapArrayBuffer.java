@@ -31,17 +31,13 @@ import net.hasor.cobble.ref.RecycleObjectPool;
  */
 final class WrapArrayBuffer extends AbstractByteBuf {
     static final RecycleObjectPool<WrapArrayBuffer> RECYCLER = new RecycleObjectPool<>(//
-            WrapArrayBuffer::new, WrapArrayBuffer::resetState, WrapArrayBuffer::onRecycle);
+            WrapArrayBuffer::new, WrapArrayBuffer::resetState, WrapArrayBuffer::resetState);
     private      byte[]                             target;
 
     private WrapArrayBuffer() {
     }
 
     private void resetState() {
-        this.target = null;
-    }
-
-    private void onRecycle() {
         this.target = null;
     }
 

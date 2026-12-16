@@ -13,7 +13,6 @@ public final class ByteBufTestResources implements BeforeEachCallback, AfterEach
     private       ByteBufAllocatorMetric metric;
     private       long                   allocations;
     private       long                   bytes;
-    private       boolean                baselineCaptured;
 
     static PageChunkPool addHeapChunk(BufferPool pool) {
         PageChunkPool chunk = pool.newAllocator(ByteBuffer::allocate);
@@ -28,11 +27,10 @@ public final class ByteBufTestResources implements BeforeEachCallback, AfterEach
 
     @Override
     public void beforeEach(ExtensionContext context) {
-        this.baselineCaptured = false;
-        this.metric = ByteBufAllocator.DEFAULT.metric();
-        this.allocations = this.metric.totalActiveAllocations();
-        this.bytes = this.metric.totalActiveBytes();
-        this.baselineCaptured = true;
+        ByteBufAllocatorMetric metric = ByteBufAllocator.DEFAULT.metric();
+        this.allocations = metric.totalActiveAllocations();
+        this.bytes = metric.totalActiveBytes();
+        this.metric = metric;
     }
 
     @Override
@@ -57,7 +55,7 @@ public final class ByteBufTestResources implements BeforeEachCallback, AfterEach
         }
         this.owned.clear();
 
-        if (this.baselineCaptured) {
+        if (this.metric != null) {
             try {
                 Assertions.assertEquals(this.allocations, this.metric.totalActiveAllocations(), "fixture retained allocations");
                 Assertions.assertEquals(this.bytes, this.metric.totalActiveBytes(), "fixture retained bytes");
@@ -66,7 +64,6 @@ public final class ByteBufTestResources implements BeforeEachCallback, AfterEach
             }
         }
 
-        this.baselineCaptured = false;
         this.metric = null;
         Assertions.assertAll(failures.stream().map(failure -> () -> {
             throw failure;

@@ -220,7 +220,7 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
         String peer = remoteAddr.getAddress().getHostAddress() + ":" + remoteAddr.getPort();
         String remoteID = this.transport.isPacketInfoEnabled() ? ((InetSocketAddress) localAddr).getAddress().getHostAddress() + "/" + peer : peer;
         UdpChannel channel = channelMap.get(remoteID);
-        if (channel != null) {
+        if (channel != null && channel.tryRenew()) {
             return channel;
         }
 
@@ -240,8 +240,9 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
             this.context.initChannel(channel, true);
 
             channelMap.put(remoteID, channel);
-            channel.onClose(c -> channelMap.remove(remoteID));
-            return channel;
+            // A late close must not remove a replacement for the same address.
+            channel.onClose(c -> channelMap.remove(remoteID, c));
+            return channel.isClose() ? null : channel;
         } catch (Throwable e) {
             logger.error("ERROR: AcceptFailed, " + e.getMessage(), e);
             SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
@@ -294,7 +295,8 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
      * @throws IOException if an I/O error occurs during creation
      */
     protected UdpChannel newChannel(String remoteID, NetListen forListen, UdpAsyncChannel realChannel) throws IOException {
-        NetMonitor monitor = new NetMonitor();
+        long idleMs = this.soConfig.getIdleTimeoutMs();
+        NetMonitor monitor = idleMs == 0 ? new NetMonitor() : new UdpPeerMonitor(idleMs);
         UdpChannel channel = new UdpChannel(//
                 realChannel.getChannelId(), //
                 monitor,                    //

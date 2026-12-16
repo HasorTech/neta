@@ -8,10 +8,10 @@
 package net.hasor.neta.codec.ssl.tcp;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import static net.hasor.neta.codec.AbstractSoTest.*;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -285,8 +286,7 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
 
-        AtomicReference<SslCloseNotifyEvent> capturedEvent = new AtomicReference<>();
-        CountDownLatch closeNotifyLatch = new CountDownLatch(1);
+        CompletableFuture<SslCloseNotifyEvent> capturedEvent = new CompletableFuture<>();
 
         // Server: captures SslCloseNotifyEvent when it arrives on the RCV pipeline
         ProtoInitializer serverProto = SoSslUtils.tcpSslSocketProtoStack(sslConf, new ProtoHandler<String, String>() {
@@ -298,8 +298,7 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
             @Override
             public boolean onEvent(ProtoContext context, SoEvent event) {
                 if (event.getEventType() == SslCloseNotifyEvent.class) {
-                    capturedEvent.set((SslCloseNotifyEvent) event.getData());
-                    closeNotifyLatch.countDown();
+                    capturedEvent.complete((SslCloseNotifyEvent) event.getData());
                 }
                 return true;
             }
@@ -329,15 +328,9 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
         clientSsl.closeSSL();
 
         // Wait for server to receive SslCloseNotifyEvent
-        boolean eventReceived = closeNotifyLatch.await(5, TimeUnit.SECONDS);
-        assert eventReceived : "server did not receive SslCloseNotifyEvent within timeout";
+        assertSame(serverSsl, capturedEvent.get(5, TimeUnit.SECONDS).context());
 
-        // KEY assertions:
-        // 1. The event payload carries the server-side SslContext
-        assert capturedEvent.get() != null : "SslCloseNotifyEvent must be captured";
-        assert capturedEvent.get().context() == serverSsl : "event context must be the server SslContext";
-
-        // 2. SSL layer is now closed on the server side
+        // SSL layer is now closed on the server side
         assert !serverSsl.isReady() : "server isReady() must be false after receiving close_notify";
 
         // Wait past notification delivery rather than inspecting state during its callback.
@@ -360,8 +353,7 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
 
-        AtomicReference<SslCloseNotifyEvent> capturedEvent = new AtomicReference<>();
-        CountDownLatch closeNotifyLatch = new CountDownLatch(1);
+        CompletableFuture<SslCloseNotifyEvent> capturedEvent = new CompletableFuture<>();
         java.util.concurrent.BlockingQueue<String> serverReceived = new java.util.concurrent.LinkedBlockingQueue<>();
         java.util.concurrent.BlockingQueue<String> clientReceived = new java.util.concurrent.LinkedBlockingQueue<>();
 
@@ -377,9 +369,9 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
             @Override
             public boolean onEvent(ProtoContext context, SoEvent event) {
                 if (event.getEventType() == SslCloseNotifyEvent.class) {
-                    capturedEvent.set((SslCloseNotifyEvent) event.getData());
-                    capturedEvent.get().context().closeSSL();
-                    closeNotifyLatch.countDown();
+                    SslCloseNotifyEvent alert = (SslCloseNotifyEvent) event.getData();
+                    alert.context().closeSSL();
+                    capturedEvent.complete(alert);
                 }
                 return true;
             }
@@ -409,18 +401,12 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
         clientSsl.closeSSL();
 
         // Wait for server to receive SslCloseNotifyEvent
-        boolean eventReceived = closeNotifyLatch.await(5, TimeUnit.SECONDS);
-        assert eventReceived : "server did not receive SslCloseNotifyEvent — closeSSL() did not send close_notify";
+        assertSame(serverSsl, capturedEvent.get(5, TimeUnit.SECONDS).context());
 
-        // KEY assertions:
-        // 1. Server received the event with the correct SslContext
-        assert capturedEvent.get() != null : "SslCloseNotifyEvent must be captured";
-        assert capturedEvent.get().context() == serverSsl : "event context must be the server SslContext";
-
-        // 2. Client SSL is now disabled
+        // Client SSL is now disabled
         assert !clientSsl.isReady() : "client isReady() must be false after closeSSL()";
 
-        // 3. Server SSL layer is closed (received close_notify)
+        // Server SSL layer is closed (received close_notify)
         assert !serverSsl.isReady() : "server isReady() must be false after receiving close_notify";
 
         client.sendData("plain-request\n").get(5, TimeUnit.SECONDS);
@@ -428,7 +414,7 @@ public class TcpSslCloseNotifyTest extends AbstractSslTest {
         serverSide.sendData("plain-response\n").get(5, TimeUnit.SECONDS);
         org.junit.jupiter.api.Assertions.assertEquals("plain-response", clientReceived.poll(5, TimeUnit.SECONDS));
 
-        // 4. Both peers opted in; assert openness after a real plaintext round trip.
+        // Both peers opted in; assert openness after a real plaintext round trip.
         assert !serverSide.isClose() : "TCP channel must remain open after closeSSL()";
         assert !client.isClose() : "client TCP channel must remain open after closeSSL()";
     }

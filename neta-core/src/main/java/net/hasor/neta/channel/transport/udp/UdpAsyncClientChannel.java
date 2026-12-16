@@ -18,38 +18,9 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 
 /**
- * Connected UDP client transport built on top of {@link UdpTransport}.
- * <p>After {@link #connectTo(ProtoInitializer, Future)} is called, it creates an
- * application-facing {@link UdpChannel}, starts the receive loop on the shared transport layer,
- * and forwards every datagram from the connected peer into the pipeline.
- * <p>When {@link UdpSoConfig#isRcvRemoteOnly()} is enabled, the client receive path discards any
- * datagram that does not come from the configured remote address.
- * <p><b>Client flow:</b>
- * <pre>
- *   connectTo(initializer, future)
- *                 ▼
- *      transport.connect(remoteAddress)
- *                 ▼
- *      create UdpAsyncChannel + UdpChannel
- *                 ▼
- *         context.initChannel(channel)
- *                 ▼
- *         future.completed(channel)
- *                 ▼
- *      transport.startReceiveLoop(...)
- *                 ▼
- *      onDatagram(channel, remoteAddr, data)
- *       ┌─────────┴─────────────────────────────┐
- *       ▼                                       ▼
- *   rcvRemoteOnly=true and                   allowed to receive
- *   remoteAddr != configured remote             │
- *       └── discard and return                  ▼
- *                                   ByteBuffer -> ByteBuf
- *                                               ▼
- *                                  notifyRcvChannelData(...)
- * </pre>
- * <p><b>Failure handling:</b> if an exception occurs during connect, channel creation, or
- * initialization, the future is failed and the context is notified about the connection error.
+ * UDP client with a fixed send destination. By default the socket is connected so the
+ * operating system filters incoming datagrams. To receive from any sender, bind an
+ * unconnected socket and retain the configured peer for outbound messages.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  * @see DatagramChannel
@@ -58,7 +29,6 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
     private static final Logger           logger = Logger.getLogger(UdpAsyncClientChannel.class);
     protected final      UdpTransport     transport;
     protected final      ByteBufAllocator bufAllocator;
-    private volatile     SocketAddress    connectedLocalAddress;
 
     /**
      * Create a UDP client asynchronous channel.
@@ -72,7 +42,6 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
     protected UdpAsyncClientChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig) throws IOException {
         super(channelId, channel, context, remoteAddress, soConfig);
 
-        this.connectedLocalAddress = super.getLocalAddress();
         this.bufAllocator = this.context.getByteBufAllocator();
         int rcvPacketSize = UdpSoConfigUtils.getRcvPacketSize(this.soConfig);
         this.transport = UdpTransport.wrap(channelId, channel, this.context, rcvPacketSize, this);
@@ -87,13 +56,14 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         if (this.context.getConfig().isPrintLog()) {
             logger.info("udpClientSide(" + this.getChannelId() + ") close.");
         }
+
         super.close();
         this.transport.close();
     }
 
     @Override
     public SocketAddress getLocalAddress() {
-        return this.connectedLocalAddress;
+        return this.transport.boundAddress();
     }
 
     /**
@@ -103,10 +73,13 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
      */
     @Override
     public void connectTo(ProtoInitializer initializer, Future<NetChannel> future) {
-        // Perform the underlying connect.
         try {
-            this.transport.connect(this.remoteAddress);
-            this.connectedLocalAddress = this.transport.getLocalAddress();
+            if (this.soConfig.isRcvRemoteOnly()) {
+                this.transport.connect(this.remoteAddress);
+            } else {
+                // A connected UDP socket would discard other senders before onDatagram.
+                this.transport.bind(null);
+            }
         } catch (Throwable e) {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);
             this.failConnect(future, e);
@@ -117,7 +90,7 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         UdpChannel channel;
         try {
             String remoteID = this.remoteAddress.getAddress().getHostAddress() + ":" + this.remoteAddress.getPort();
-            // The connected client owns its socket and selector; close must reach this transport owner.
+            // The client owns its socket and selector; close must reach this transport owner.
             channel = this.newChannel(remoteID, this, initializer);
         } catch (Throwable e) {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);

@@ -18,6 +18,27 @@ import org.junit.jupiter.api.Test;
 
 public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     @Test
+    public void unmatchedMessagesWaitForTheSingleSlotAfterPartitionOutput() throws Throwable {
+        for (var selector : List.of(new MessagePartitionSelector(), new DefaultAwareMessagePartitionSelector())) {
+            List<String> downstream = new ArrayList<>();
+            ProtoConfig singleSlot = new ProtoConfig();
+            singleSlot.setRcvSlotSize(1);
+            ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class) //
+                    .nextPartition("partition", selector, parts -> parts.byInitializer(ctx -> ctx.addLast("pass", new EventEchoHandler()))) //
+                    .nextDecoder("consumer", singleSlot, new DownstreamCollectHandler(downstream)).build();
+
+            ManagedPartitionChannel managed = openChannel(22, initializer);
+            try {
+                // A fills the only slot. B must wait on the parent, whether unmatched or sent to an unconfigured default.
+                managed.getChannel().receiveData(new PartitionMessage(1, "A", true), new PartitionMessage(0, "B", true), new PartitionMessage(1, "C", true));
+                Assertions.assertEquals(List.of("A", "B", "C"), downstream);
+            } finally {
+                managed.close();
+            }
+        }
+    }
+
+    @Test
     public void partitionPipelineShouldIgnoreUnmatchedMessagesAndOnlyCallPolicyOnFirstCreation() throws Throwable {
         final int[] policyCalls = { 0 };
         final int[] branchCalls = { 0 };

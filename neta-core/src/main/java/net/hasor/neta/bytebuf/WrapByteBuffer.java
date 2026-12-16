@@ -46,7 +46,7 @@ final class WrapByteBuffer extends AbstractByteBuf {
 
     private void onRecycle() {
         ByteBuffer buf = this.target;
-        this.target = null;
+        this.resetState();
         // Read-only NIO views cannot back writable allocations or be cleaned independently.
         if (buf != null && !buf.isReadOnly()) {
             if (buf.isDirect()) {

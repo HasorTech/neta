@@ -9,7 +9,9 @@ package net.hasor.neta.channel.transport.tcp;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.AsynchronousSocketChannel;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
@@ -61,6 +63,61 @@ public class TcpSndCompletionHandlerTest {
         } finally {
             provider.shutdown();
             manager.shutdown();
+        }
+    }
+
+    @Test
+    public void closeBetweenPeekAndPopDoesNotAbandonTheNextWrite() throws Exception {
+        try (NetManager manager = new NetManager(); AsynchronousSocketChannel socket = AsynchronousSocketChannel.open()) {
+            TcpProvider provider = new TcpProvider(manager);
+            ControlledWrites transport = new ControlledWrites(socket, provider, (SoContextService) manager.getContext(), new NetMonitor());
+            var peeked = new CompletableFuture<Void>();
+            var purging = new CompletableFuture<Void>();
+            SoSndContext queue = new SoSndContext() {
+                @Override
+                public SoSndData peekData() {
+                    SoSndData head = super.peekData();
+                    if (head != null && !head.hasReadable()) {
+                        // The completion has seen A. Let close remove A before the writer tries to pop it.
+                        peeked.complete(null);
+                        purging.orTimeout(3, TimeUnit.SECONDS).join();
+                    }
+                    return head;
+                }
+            };
+
+            var first = new BasicFuture<NetChannel>();
+            var second = new BasicFuture<NetChannel>();
+            ByteBuf a = ByteBuf.wrap(new byte[] { 1 });
+            ByteBuf b = ByteBuf.wrap(new byte[] { 2 });
+            SoSndData next = WriteRetryTestHelper.sendData(b, second);
+            queue.offer(WriteRetryTestHelper.sendData(a, first));
+            queue.offer(next);
+            try {
+                transport.writer.doWrite(queue);
+                var callback = CompletableFuture.runAsync(transport::completeWrite);
+                first.onFailed(done -> {
+                    // Keep B queued until the late callback returns.
+                    purging.complete(null);
+                    callback.orTimeout(3, TimeUnit.SECONDS).join();
+                });
+                peeked.get(3, TimeUnit.SECONDS);
+                transport.close();
+                queue.purge(new SoCloseException("connection closed"));
+                callback.get(3, TimeUnit.SECONDS);
+
+                assertNotNull(first.getCause());
+                assertNotNull(second.getCause(), "a late completion must not silently dequeue B");
+                assertTrue(a.isFree());
+                assertTrue(b.isFree());
+                assertTrue(queue.isEmpty());
+            } finally {
+                purging.complete(null);
+                queue.purge(null);
+                next.failed(new SoCloseException("test cleanup"));
+                transport.close();
+                provider.shutdown();
+            }
         }
     }
 

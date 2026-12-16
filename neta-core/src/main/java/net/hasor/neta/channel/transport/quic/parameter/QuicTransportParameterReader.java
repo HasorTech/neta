@@ -19,7 +19,6 @@ public final class QuicTransportParameterReader {
     private       int       position;
     private       int       type;
     private       int       valueStart;
-    private       int       valueLength;
     private       long      integerValue;
 
     public QuicTransportParameterReader(byte[] bytes, boolean readingServerParameters) {
@@ -43,7 +42,6 @@ public final class QuicTransportParameterReader {
 
         this.type = id <= Integer.MAX_VALUE ? (int) id : -1;
         this.valueStart = this.position;
-        this.valueLength = (int) length;
         this.integerValue = 0;
         switch (this.type) {
             case PARAM_MAX_IDLE_TIMEOUT, PARAM_MAX_UDP_PAYLOAD_SIZE, PARAM_INITIAL_MAX_DATA, PARAM_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL, PARAM_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE, PARAM_INITIAL_MAX_STREAM_DATA_UNI, PARAM_INITIAL_MAX_STREAMS_BIDI, PARAM_INITIAL_MAX_STREAMS_UNI, PARAM_ACK_DELAY_EXPONENT, PARAM_MAX_ACK_DELAY, PARAM_ACTIVE_CONNECTION_ID_LIMIT, PARAM_MAX_DATAGRAM_FRAME_SIZE -> {
@@ -102,7 +100,7 @@ public final class QuicTransportParameterReader {
                 }
             }
         }
-        this.position = this.valueStart + this.valueLength;
+        this.position = this.valueStart + (int) length;
     }
 
     /** Retains only server parameters applicable to a future 0-RTT attempt. */
@@ -177,7 +175,7 @@ public final class QuicTransportParameterReader {
     }
 
     public int getValueLength() {
-        return this.valueLength;
+        return this.position - this.valueStart;
     }
 
     public long getIntegerValue() {

@@ -359,8 +359,9 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
     void releaseDetached(Object[] items) {
         this.releasingOwned += items.length;
         try {
-            for (Object item : items)
+            for (Object item : items) {
                 SoUtils.release(item);
+            }
         } finally {
             this.releasingOwned -= items.length;
         }
@@ -628,6 +629,7 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
     protected final ProtoQueue<T> owner;
     private final   String        key;
     protected final List<T>       linkedList;
+    // An emptied view stays detached even if a new view later uses the same key.
     private         boolean       closed;
 
     protected ProtoQueueRcvSubQueue(ProtoQueue<T> owner, String key) {
@@ -642,10 +644,6 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
 
     protected boolean isClosed() {
         return this.closed;
-    }
-
-    protected boolean isEmpty() {
-        return this.linkedList.isEmpty();
     }
 
     private void closeIfEmpty() {
@@ -856,7 +854,6 @@ class ProtoQueueRcvSubQueue<T> implements ProtoRcvQueueView<T> {
         }
 
         this.skipMessage(this.linkedList.size());
-        this.closeIfEmpty();
     }
 
     @Override
@@ -902,23 +899,12 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
     }
 
     @Override
-    public boolean hasMore() {
-        return !this.isClosed() && !this.isEmpty();
-    }
-
-    @Override
     public int slotSize() {
-        if (this.isClosed()) {
-            return 0;
-        }
-        return this.owner.slotSize();
+        return this.isClosed() ? 0 : this.owner.slotSize();
     }
 
     @Override
     public boolean offerMessage(T[] offerList) {
-        if (this.isClosed()) {
-            return false;
-        }
         if (ArrayUtils.isEmpty(offerList)) {
             return false;
         }
@@ -933,10 +919,7 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
 
     @Override
     public boolean offerMessage(T offerMessage) {
-        if (this.isClosed()) {
-            return false;
-        }
-        if (this.slotSize() <= 0) {
+        if (!this.hasSlot()) {
             return false;
         }
 
@@ -947,9 +930,6 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
 
     @Override
     public boolean offerMessage(List<T> offerList) {
-        if (this.isClosed()) {
-            return false;
-        }
         if (CollectionUtils.isEmpty(offerList)) {
             return false;
         }
@@ -964,9 +944,6 @@ class ProtoQueueSndSubQueue<T> extends ProtoQueueRcvSubQueue<T> implements Proto
 
     @Override
     public boolean offerMessage(ProtoRcvQueue<T> offerList) {
-        if (this.isClosed()) {
-            return false;
-        }
         if (offerList == null) {
             return false;
         }

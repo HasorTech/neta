@@ -16,7 +16,6 @@ import java.nio.channels.*;
 import java.util.Iterator;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -57,7 +56,6 @@ public class UdpTransport implements Closeable {
     private final        SoContextService                                    context;
     private final        ByteBuffer                                          receiveBuffer;
     private final        Object                                              taskOwner;
-    private final        AtomicBoolean                                       closed             = new AtomicBoolean(false);
     private final        AtomicInteger                                       receiveState       = new AtomicInteger(RECEIVE_IDLE);
     private volatile     SocketAddress                                       localAddress;
     private volatile     NativeUdpPacketInfo                                 packetInfo;
@@ -250,12 +248,12 @@ public class UdpTransport implements Closeable {
      * @param onError the error callback
      */
     private void doReceiveLoop(NativeUdpPacketInfo.Receiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
-        if (this.closed.get() || !this.channel.isOpen() || exitSignal.getAsBoolean()) {
+        if (!this.isOpen() || exitSignal.getAsBoolean()) {
             onClose.run();
             return;
         }
         if (!this.receiveState.compareAndSet(RECEIVE_IDLE, RECEIVE_ACTIVE)) {
-            if (this.closed.get()) {
+            if (!this.isOpen()) {
                 onClose.run();
             }
             return;
@@ -276,7 +274,7 @@ public class UdpTransport implements Closeable {
             }
         }
 
-        if (this.closed.get()) {
+        if (!this.isOpen()) {
             onClose.run();
             return;
         }
@@ -337,7 +335,7 @@ public class UdpTransport implements Closeable {
      * @return true if it is open
      */
     public boolean isOpen() {
-        return !this.closed.get() && this.channel.isOpen();
+        return this.receiveState.get() != RECEIVE_CLOSED && this.channel.isOpen();
     }
 
     /**
@@ -346,28 +344,34 @@ public class UdpTransport implements Closeable {
      */
     @Override
     public void close() throws IOException {
-        if (this.closed.compareAndSet(false, true)) {
-            try {
-                this.selector.close();
-            } catch (Exception ignored) {
-            }
-            synchronized (this.channel) {
-                // Native sends lock the channel, receives lock the backend. Wait for both before closing.
-                NativeUdpPacketInfo backend = this.packetInfo;
-                synchronized (backend == null ? this.channel : backend) {
-                    try {
-                        this.channel.close();
-                    } catch (Exception ignored) {
-                    } finally {
-                        if (backend != null) {
-                            packetInfoChannels.remove(this.channel, backend);
-                        }
+        // Once closed, no new receive can borrow the buffer. An active callback releases it on return.
+        int previous = this.receiveState.getAndSet(RECEIVE_CLOSED);
+        if (previous == RECEIVE_CLOSED) {
+            return;
+        }
+
+        try {
+            this.selector.close();
+        } catch (Exception ignored) {
+        }
+
+        synchronized (this.channel) {
+            // Native sends lock the channel, receives lock the backend. Wait for both before closing.
+            NativeUdpPacketInfo backend = this.packetInfo;
+            synchronized (backend == null ? this.channel : backend) {
+                try {
+                    this.channel.close();
+                } catch (Exception ignored) {
+                } finally {
+                    if (backend != null) {
+                        packetInfoChannels.remove(this.channel, backend);
                     }
                 }
             }
-            if (this.receiveState.getAndSet(RECEIVE_CLOSED) != RECEIVE_ACTIVE) {
-                this.releaseReceiveBuffer();
-            }
+        }
+
+        if (previous == RECEIVE_IDLE) {
+            this.releaseReceiveBuffer();
         }
     }
 

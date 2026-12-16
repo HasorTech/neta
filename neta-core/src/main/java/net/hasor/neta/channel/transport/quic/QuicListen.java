@@ -20,22 +20,20 @@ import net.hasor.neta.channel.transport.udp.UdpNetListen;
  * @author 赵永春 (zyc@hasor.net)
  */
 class QuicListen extends UdpNetListen {
-    private final QuicAsyncServerChannel server;
-
     QuicListen(long channelId, InetSocketAddress listenAddr, QuicAsyncServerChannel channel, ProtoInitializer initializer, SoContextService context, SoConfig soConfig) {
         super(channelId, listenAddr, listenAddr.getPort(), channel, initializer, context, soConfig);
-        this.server = channel;
     }
 
     byte[] addressTokenFrame(SocketAddress target, QuicVersion version) throws GeneralSecurityException {
-        return this.server == null ? null : this.server.addressTokenFrame(target, version);
+        QuicAsyncServerChannel server = serverChannel();
+        return server == null ? null : server.addressTokenFrame(target, version);
     }
 
     QuicAsyncServerChannel serverChannel() {
-        return this.server;
+        return (QuicAsyncServerChannel) this.channel;
     }
 
     int cachedTicketCount() {
-        return this.server.cachedTicketCount();
+        return serverChannel().cachedTicketCount();
     }
 }

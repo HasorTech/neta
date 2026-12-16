@@ -64,7 +64,7 @@ final class QuicApplicationRecovery {
     void start() {
         RecoveryTask task;
         synchronized (connection) {
-            boolean recoveryUnavailable = this.recoveryTask != null || connection.isClosed() || !connection.ownerUdp().isOpen();
+            boolean recoveryUnavailable = this.recoveryTask != null || !connection.isOpen();
             if (recoveryUnavailable || !connection.getHandshake().canUseApplicationData() || connection.applicationChannel() == null) {
                 return;
             }
@@ -252,17 +252,11 @@ final class QuicApplicationRecovery {
                         pacingDelay = recoverLostPackets(pacingDelay);
                         writers.retryBlockedWriters();
                         connection.sendPendingAckLocked();
-                        long now = System.nanoTime();
+                        expired = pings.detachExpired(System.nanoTime());
                         while (pings.hasWaiting()) {
                             PendingPing ping = pings.firstWaiting();
                             if (ping.future.isDone()) {
                                 pings.removeFirstWaiting();
-                            } else if (ping.timedOut(now)) {
-                                pings.removeFirstWaiting();
-                                if (expired == null) {
-                                    expired = new ArrayList<>();
-                                }
-                                expired.add(ping);
                             } else if (connection.sendFrameLocked(new byte[] { QuicFrameType.PING }) == 0) {
                                 if (packetSender.pacingDelayNanos() > 0) {
                                     pacingDelay = Math.min(pacingDelay, packetSender.pacingDelayNanos());
@@ -279,7 +273,6 @@ final class QuicApplicationRecovery {
                                 pathMtu.probeDeferred();
                             }
                         }
-                        expired = pings.detachExpired(now, expired);
                         long delay = Math.min(sentPackets.getRecoveryDelay(QuicSentPacketTracker.APPLICATION), connection.getHandshake().applicationKeyExpiryDelay());
                         if (pathMtu != null) {
                             delay = Math.min(delay, pathMtu.nextDelayMillis());

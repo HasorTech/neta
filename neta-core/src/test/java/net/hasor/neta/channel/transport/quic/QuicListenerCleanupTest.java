@@ -5,15 +5,87 @@
 package net.hasor.neta.channel.transport.quic;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.SoTaskCaptureContext;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuicListenerCleanupTest {
+    @Test
+    void listenerKeepsSharedSocketUntilAnInFlightRecoveryWriteFinishes() throws Throwable {
+        var context = new SoTaskCaptureContext();
+        try (var socket = DatagramChannel.open(); var peer = DatagramChannel.open()) {
+            var loopback = new InetSocketAddress("127.0.0.1", 0);
+            socket.bind(loopback);
+            peer.bind(loopback);
+            var config = new QuicSoConfig();
+            var listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), config);
+            var handshake = new QuicAsyncChannelHandshake(false, config, socket, peer.getLocalAddress(), false);
+            var connection = new QuicChannelAsync(new QuicInitConfigData(), socket, config, context, ignored -> {
+            }, null, handshake);
+            new QuicChannel(connection);
+            assertTrue(listener.registerHandshake(handshake, new byte[] { 1 }));
+            assertTrue(listener.publishConnection(handshake, connection));
+
+            FutureTask<Void> close = new FutureTask<>(() -> {
+                listener.close();
+                return null;
+            });
+            // Recovery holds this monitor from its open check through DatagramChannel.send.
+            synchronized (connection) {
+                assertTrue(connection.isOpen());
+                new Thread(close, "quic-listener-close").start();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (listener.hasConnectionRoutes() && System.nanoTime() < deadline) {
+                    Thread.sleep(1);
+                }
+                assertFalse(listener.hasConnectionRoutes());
+                assertFalse(listener.isOpen());
+                assertFalse(close.isDone());
+                assertEquals(1, QuicDatagramWriter.send(socket, ByteBuffer.wrap(new byte[] { 1 }), peer.getLocalAddress(), null));
+            }
+            close.get(3, TimeUnit.SECONDS);
+            assertTrue(connection.isClosed());
+            assertFalse(socket.isOpen());
+        } finally {
+            context.shutdown();
+        }
+    }
+
+    @Test
+    void failedConnectionInitializerDoesNotScheduleCloseForUnpublishedChannel() throws Throwable {
+        var context = new SoTaskCaptureContext();
+        try (var socket = DatagramChannel.open()) {
+            socket.bind(new InetSocketAddress("127.0.0.1", 0));
+            var address = (InetSocketAddress) socket.getLocalAddress();
+            var config = new QuicSoConfig();
+            try (var listener = new QuicAsyncServerChannel(context.nextID(), socket, context, address, config)) {
+                var failure = new IllegalStateException("deliberate QUIC initializer failure");
+                var listen = new QuicListen(listener.getChannelId(), address, listener, pipeline -> {
+                    throw failure;
+                }, context, config);
+                var handshake = new QuicAsyncChannelHandshake(false, config, socket, address, false);
+                var connection = new QuicChannelAsync(new QuicInitConfigData(), socket, config, context, listen.getInitializer(), listen, handshake);
+
+                assertSame(failure, assertThrows(IllegalStateException.class, () -> new QuicChannel(connection)));
+                assertNull(connection.applicationChannel());
+                connection.close();
+                assertTrue(connection.isClosed());
+                assertTrue(socket.isOpen(), "the listener still owns its UDP socket");
+                assertNull(context.nextSubmission(), "there is no application channel to close");
+            }
+        } finally {
+            context.shutdown();
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({ "false,false", "false,true", "true,false", "true,true" })
     void listenerAttemptsEveryOwnerEvenIfCallbacksAndConnectionCloseThrow(boolean expiryFails, boolean handshakeFails) throws Exception {

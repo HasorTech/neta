@@ -18,6 +18,46 @@ import org.junit.jupiter.api.Test;
 
 public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
     @Test
+    public void immediateSwitchDeliversSeedAfterSingleSlotRecoveryWithoutAnotherRead() throws Throwable {
+        ProtoConfig single = new ProtoConfig();
+        single.setRcvSlotSize(1);
+        List<Integer> received = new ArrayList<>();
+        ProtoInitializer initializer = ctx -> {
+            var routes = ProtoHelper.<Integer, Integer>typedRoutingAsStatic((context, input, output) -> "alpha");
+            var control = routes.control();
+            routes.branchByInitializer("alpha", branch -> {
+                branch.addLastDecoder("forward", single, (ProtoHandler<Integer, Integer>) (context, src, dst) -> {
+                    if (src.hasMore() && dst.hasSlot()) {
+                        dst.offerMessage(src.takeMessage());
+                    }
+                    return ProtoStatus.Next;
+                });
+                branch.addLastDecoder("switch", single, (ProtoHandler<Integer, Integer>) (context, src, dst) -> {
+                    if (src.hasMore()) {
+                        // Taking the only queued message also schedules recovery for alpha.
+                        control.switchRoute("beta", src.takeMessage());
+                    }
+                    return ProtoStatus.Next;
+                });
+            });
+            routes.branchByInitializer("beta", branch -> branch.addLastDecoder("seed", (ProtoHandler<Integer, Integer>) (context, src, dst) -> {
+                if (control.hasSeed()) {
+                    dst.offerMessage((Integer) control.takeSeed());
+                }
+                return ProtoStatus.Next;
+            }));
+            ctx.addLast("router", routes.build());
+        };
+
+        try (NetManager manager = new NetManager()) {
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
+            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add((Integer) data.getData()));
+            channel.receiveData(10);
+            Assertions.assertEquals(List.of(10), received);
+        }
+    }
+
+    @Test
     public void switchRouteWithSeed_shouldExposeOneShotSeedInSameRouterEntry() throws Throwable {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();

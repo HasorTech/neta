@@ -27,12 +27,10 @@ import org.junit.jupiter.api.Test;
 public class TcpNeta2JvmTest extends AbstractSoTest {
     @Test
     public void neta2Jvm_1() throws Exception {
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
-
         // server
         AtomicBoolean serverRead = new AtomicBoolean(false);
-        ServerSocket server = new ServerSocket(safePort);
+        ServerSocket server = new ServerSocket(0);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", server.getLocalPort());
         ThreadUtils.daemonThread(true, (Callable) () -> {
             Socket remote = server.accept();
 

@@ -13,12 +13,9 @@ import java.security.spec.XECPrivateKeySpec;
 import java.security.spec.XECPublicKeySpec;
 import java.util.Arrays;
 import java.util.Locale;
-import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
-import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
-import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.codec.HexUtils;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
@@ -29,8 +26,7 @@ import net.hasor.neta.channel.transport.quic.QuicVersion;
  * @author 赵永春 (zyc@hasor.net)
  */
 public final class QuicCrypto {
-    public static final  int GCM_TAG_LENGTH      = 16;
-    private static final int GCM_TAG_LENGTH_BITS = 128;
+    public static final int GCM_TAG_LENGTH = 16;
 
     private QuicCrypto() {
     }
@@ -250,14 +246,14 @@ public final class QuicCrypto {
      * Encrypts data with AES-128-GCM.
      */
     public static byte[] aesGcmEncrypt(byte[] key, byte[] nonce, byte[] plaintext, byte[] aad) throws Exception {
-        return aesGcm(Cipher.ENCRYPT_MODE, key, nonce, plaintext, aad);
+        return QuicCipher.TLS_AES_128_GCM_SHA256.aeadEncrypt(key, nonce, plaintext, aad);
     }
 
     /**
      * Decrypts data with AES-128-GCM.
      */
     public static byte[] aesGcmDecrypt(byte[] key, byte[] nonce, byte[] ciphertext, byte[] aad) throws Exception {
-        return aesGcm(Cipher.DECRYPT_MODE, key, nonce, ciphertext, aad);
+        return QuicCipher.TLS_AES_128_GCM_SHA256.aeadDecrypt(key, nonce, ciphertext, aad);
     }
 
     /** AEAD seal with the negotiated cipher. */
@@ -268,15 +264,6 @@ public final class QuicCrypto {
     /** AEAD open with the negotiated cipher. */
     public static byte[] aeadDecrypt(QuicCipher cipher, byte[] key, byte[] nonce, byte[] ciphertext, byte[] aad) throws Exception {
         return cipher.aeadDecrypt(key, nonce, ciphertext, aad);
-    }
-
-    private static byte[] aesGcm(int mode, byte[] key, byte[] nonce, byte[] input, byte[] aad) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_LENGTH_BITS, nonce));
-        if (ArrayUtils.isNotEmpty(aad)) {
-            cipher.updateAAD(aad);
-        }
-        return cipher.doFinal(input);
     }
 
     // ── Nonce construction ────────────────────────────────────────────
@@ -295,14 +282,8 @@ public final class QuicCrypto {
 
     // ── Header protection (RFC 9001 §5.4) ────────────────────────────
 
-    static byte[] headerProtectionBlock(byte[] hpKey, byte[] packet, int offset) throws GeneralSecurityException {
-        Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(hpKey, "AES"));
-        return cipher.doFinal(packet, offset, 16);
-    }
-
     /** Header protection mask for the negotiated cipher, see {@link QuicCipher#headerProtectionMask}. */
-    static byte[] headerProtectionBlock(QuicCipher cipher, byte[] hpKey, byte[] packet, int offset) throws GeneralSecurityException {
+    private static byte[] headerProtectionBlock(QuicCipher cipher, byte[] hpKey, byte[] packet, int offset) throws GeneralSecurityException {
         byte[] sample = new byte[16];
         System.arraycopy(packet, offset, sample, 0, 16);
         return cipher.headerProtectionMask(hpKey, sample);

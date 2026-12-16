@@ -30,10 +30,9 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
     public void echoTest() throws Throwable {
         // echo anything from remote
         AtomicInteger cnt = new AtomicInteger();
-        int safePort = safePort();
         TcpSoConfig tcpConf = tcpConfig(2, 32);
 
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         NetManager server = new NetManager(globalConf());
         NetListen listen = server.bind(address, ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
@@ -47,7 +46,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
         }).build(), tcpConf);
 
         // client: send data to server
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         OutputStream soOut = client.getOutputStream();
         byte[] sndBytes = "Hello\n".getBytes();
         soOut.write(sndBytes);
@@ -170,7 +169,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
 
         NetManager server = new NetManager();
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", safePort()), initializer, config);
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, config);
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 client.getOutputStream().write(new byte[32]);
                 client.getOutputStream().flush();

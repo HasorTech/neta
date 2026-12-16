@@ -73,10 +73,9 @@ import net.hasor.neta.channel.*;
 public abstract class AbstractUdpWriteTask extends DefaultSoTask {
     protected final SoContextService context;
     private final   NetChannel       netChannel;
-    private final   NetMonitor       monitor;
     private final   SoSndContext     wContext;
     private         byte[]           sendData;
-    private         int              timeoutRetryCnt = 0;
+    private         int              timeoutRetryCnt;
 
     /**
      * Create a UDP write task.
@@ -86,7 +85,6 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
      */
     public AbstractUdpWriteTask(NetChannel netChannel, SoSndContext wContext, SoContextService context) {
         this.netChannel = netChannel;
-        this.monitor = netChannel.getMonitor();
         this.wContext = wContext;
         this.context = context;
     }
@@ -146,7 +144,9 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
             SoSndData sndData = this.wContext.peekData();
             byte[] bytes = sndData.transferPull();
             if (bytes != null) {
+                // A task can drain several datagrams. Each new datagram has its own retry budget.
                 this.sendData = wrapSendData(bytes);
+                this.timeoutRetryCnt = 0;
             }
         }
 
@@ -156,12 +156,12 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
                 if (write == 0) {
                     this.delayTask(50, TimeUnit.MILLISECONDS);
                     return;
-                } else {
-                    this.monitor.updateSndCounter(write);
-                    this.sendData = null;
                 }
+
+                this.netChannel.getMonitor().updateSndCounter(write);
+                this.sendData = null;
             } catch (Exception e) {
-                if (this.handleException(e, this.wContext)) {
+                if (this.handleException(e)) {
                     return;
                 }
             }
@@ -184,11 +184,10 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
     /**
      * Handle an exception raised during sending.
      * @param e the failure cause
-     * @param wContext the send context
      * @return true if doWork should return immediately; false if cleanup and continuation should
      * still run
      */
-    private boolean handleException(Throwable e, SoSndContext wContext) {
+    private boolean handleException(Throwable e) {
         long channelId = this.netChannel.getChannelId();
 
         if (e instanceof InterruptedByTimeoutException) {
@@ -202,11 +201,10 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
 
             // Retries are exhausted, or retry is disabled. Notify the timeout and discard the current packet.
             String retryInfo = maxRetry > 0 ? ", tried " + this.timeoutRetryCnt + " time(s)" : "";
-            this.timeoutRetryCnt = 0;
             this.sendData = null;
             String errorMsg = "send data timeout with " + this.netChannel.getConfig().getSoWriteTimeoutMs() + " milliseconds" + retryInfo + ".";
             SoWriteTimeoutException failure = new SoWriteTimeoutException(errorMsg);
-            this.failCurrentData(failure, wContext);
+            this.failCurrentData(failure);
             this.context.notifySndChannelException(channelId, false, failure);
             return false; // Fall through so try-finish can pop the discarded item.
         }
@@ -215,19 +213,18 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
         if (e instanceof ClosedChannelException || e instanceof ShutdownChannelGroupException) {
             finalErr = new SoCloseException(e.getMessage(), e);
             this.context.notifySndChannelException(channelId, true, finalErr);
-            this.purgeSndData(e, wContext);
+            this.purgeSndData(e);
         } else {
             finalErr = new SoSndException(e.getMessage(), e);
             this.sendData = null;
-            this.timeoutRetryCnt = 0;
-            this.failCurrentData(finalErr, wContext);
+            this.failCurrentData(finalErr);
             this.context.notifySndChannelException(channelId, false, finalErr);
         }
         return false;
     }
 
-    private void failCurrentData(Throwable failure, SoSndContext wContext) {
-        SoSndData current = wContext.peekData();
+    private void failCurrentData(Throwable failure) {
+        SoSndData current = this.wContext.peekData();
         if (current != null) {
             current.failed(failure);
         }
@@ -236,11 +233,10 @@ public abstract class AbstractUdpWriteTask extends DefaultSoTask {
     /**
      * Purge remaining queued send data and fail each item.
      * @param e the failure cause
-     * @param wContext the send context
      */
-    private void purgeSndData(Throwable e, SoSndContext wContext) {
-        while (!wContext.isEmpty()) {
-            SoSndData sndData = wContext.popData();
+    private void purgeSndData(Throwable e) {
+        while (!this.wContext.isEmpty()) {
+            SoSndData sndData = this.wContext.popData();
             this.submitTask(new SoDelayTask(0)).onFinal(f -> {
                 sndData.failed(e);
             });

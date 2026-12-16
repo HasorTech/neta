@@ -7,11 +7,16 @@
  */
 package net.hasor.neta.channel.transport.sctp;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import com.sun.nio.sctp.MessageInfo;
 import net.hasor.cobble.concurrent.ThreadUtils;
+import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -26,6 +31,42 @@ public class SctpListenTest extends AbstractSoTest {
             return true;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    @Test
+    public void closingListenerDuringFirstFragmentStopsFurtherReads() throws Exception {
+        assumeTrue(checkSupport());
+        NetConfig config = globalConf();
+        config.setTaskThreads(1);
+        // A regression must not read freed direct memory while the test checks for a second receive.
+        config.setBufAllocator(ByteBufUtils.UNPOOLED_HEAP_ALLOCATOR);
+        try (NetManager server = new NetManager(config); var peer = com.sun.nio.sctp.SctpChannel.open()) {
+            SctpSoConfig sctp = SctpProvider.newConfig();
+            sctp.setSwapRcvBuf(4);
+            NetListen listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), sctp);
+            AtomicInteger fragments = new AtomicInteger();
+            CompletableFuture<Boolean> complete = new CompletableFuture<>();
+            CompletableFuture<byte[]> first = new CompletableFuture<>();
+            server.getContext().subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+                SctpMessage message = (SctpMessage) payload.getData();
+                try {
+                    fragments.incrementAndGet();
+                    listener.closeNow();
+                    complete.complete(message.getInfo().isComplete());
+                    first.complete(message.getByteBuf().asByteArray());
+                } finally {
+                    message.release();
+                }
+            });
+
+            peer.connect(listener.getLocalAddr());
+            peer.send(ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), MessageInfo.createOutgoing(null, 0));
+            assertArrayEquals(new byte[] { 1, 2, 3, 4 }, first.get(5, TimeUnit.SECONDS));
+            assertFalse(complete.get(5, TimeUnit.SECONDS));
+            // The only worker must leave readSocket before it can run this barrier.
+            ((SoContextService) server.getContext()).submitSoTask(new SoDelayTask(0), listener).get(5, TimeUnit.SECONDS);
+            assertEquals(1, fragments.get());
         }
     }
 

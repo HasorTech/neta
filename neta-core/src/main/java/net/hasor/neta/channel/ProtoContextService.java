@@ -8,13 +8,14 @@
 package net.hasor.neta.channel;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
+import net.hasor.cobble.concurrent.timer.Timeout;
+import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
-import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 
 /**
  * Default {@link ProtoContext} implementation for one logical channel pipeline.
@@ -38,13 +39,14 @@ class ProtoContextService implements ProtoBuildContext {
     private final        String                                 parentPrevStackName; // node before Router in parent chain (SND direction); null if Router is head-most
     private final        String                                 parentNextStackName; // node after Router in parent chain (RCV direction); null if Router is tail-most
 
-    private final    Map<String, Object>    flashMap;
-    private          Deque<InvocationFrame> statusStack;
-    private          InvocationFrame        statusPrevious;
-    private          InvocationFrame        freeStatus;
-    private volatile InvocationFrame        statusCurrent;
-    private final    ProtoRecoveryState     recoveryState;
-    private          boolean                closingOutput;
+    private final    Map<String, Object>     flashMap;
+    private          InvocationFrame         freeStatus;
+    private volatile InvocationFrame         statusCurrent;
+    private final    ProtoRecoveryState      recoveryState;
+    private          ProtoDuplex<?, ?, ?, ?> recoveryOwner;
+    private          String                  recoveryBranchName;
+    private          boolean                 closingOutput;
+    private          Set<Timeout>            scheduled;
 
     ProtoContextService(SoChannel<?> channel, SoContext soContext) {
         this.channel = channel;
@@ -75,7 +77,7 @@ class ProtoContextService implements ProtoBuildContext {
 
         this.flashMap = parent.flashMap;
         this.statusCurrent = new InvocationFrame();
-        this.recoveryState = new ProtoRecoveryState();
+        this.recoveryState = parent.recoveryState;
 
         this.chainRoot = new ProtoStackChain(rcvSlotSize, sndSlotSize, false, channel);
         this.namedHandlerMap = new HashMap<>();
@@ -109,41 +111,41 @@ class ProtoContextService implements ProtoBuildContext {
 
     // recovery
 
-    void setupRecovery(String ownerId, String branchName) {
-        this.recoveryState.setupSource(ownerId, branchName);
+    void setupRecovery(ProtoDuplex<?, ?, ?, ?> owner, String branchName) {
+        this.recoveryOwner = owner;
+        this.recoveryBranchName = branchName;
     }
 
     void registerRecovery(boolean isRcv) {
-        ProtoRecoveryState root = this.rootRecoveryContext().recoveryState;
         // Each enclosing router must be revisited to reach a recovering nested branch.
         for (ProtoContextService current = this; current != null; current = current.parentCtx) {
-            root.registerRecovery(current.recoveryState, isRcv);
+            this.recoveryState.registerRecovery(isRcv, current.recoveryOwner, current.recoveryBranchName);
         }
     }
 
     int beginRecovery() {
-        return this.rootRecoveryContext().recoveryState.beginRecovery();
+        return this.recoveryState.beginRecovery();
     }
 
     void endRecovery() {
-        this.rootRecoveryContext().recoveryState.endRecovery();
+        this.recoveryState.endRecovery();
     }
 
     boolean canDrainRecovery() {
         // Nested callbacks leave pending work for the outer pipeline pass.
-        return this.statusPrevious == null && this.rootRecoveryContext().recoveryState.hasRecovery();
+        return this.statusCurrent.previous == null && this.recoveryState.hasRecovery();
     }
 
-    boolean hasRecovery(boolean isRcv, String ownerId, String branchName) {
-        return this.rootRecoveryContext().recoveryState.hasRecovery(isRcv, ownerId, branchName);
+    boolean hasRecovery(boolean isRcv, ProtoDuplex<?, ?, ?, ?> owner, String branchName) {
+        return this.recoveryState.hasRecovery(isRcv, owner, branchName);
     }
 
-    boolean hasRecovery(boolean isRcv, String ownerId) {
-        return this.rootRecoveryContext().recoveryState.hasRecovery(isRcv, ownerId);
+    boolean hasRecovery(boolean isRcv, ProtoDuplex<?, ?, ?, ?> owner) {
+        return this.recoveryState.hasRecovery(isRcv, owner);
     }
 
-    String activeRecovery(boolean isRcv, String ownerId) {
-        return this.rootRecoveryContext().recoveryState.activeRecovery(isRcv, ownerId);
+    String activeRecovery(boolean isRcv, ProtoDuplex<?, ?, ?, ?> owner) {
+        return this.recoveryState.activeRecovery(isRcv, owner);
     }
 
     /** Return the registered handler instance by name; return {@code null} if not found. */
@@ -289,41 +291,14 @@ class ProtoContextService implements ProtoBuildContext {
 
     /** Enter a new reentrant pipeline frame. */
     private void pushStatus() {
-        InvocationFrame previous = this.statusCurrent;
         InvocationFrame next = this.freeStatus;
         if (next == null) {
             next = new InvocationFrame();
         } else {
-            this.freeStatus = next.nextFree;
-            next.nextFree = null;
+            this.freeStatus = next.previous;
         }
-
-        if (this.statusPrevious == null) {
-            this.statusPrevious = previous;
-        } else {
-            if (this.statusStack == null) {
-                this.statusStack = new ArrayDeque<>();
-            }
-            this.statusStack.push(previous);
-        }
+        next.previous = this.statusCurrent;
         this.statusCurrent = next;
-    }
-
-    private void popStatus() {
-        if (this.statusPrevious == null) {
-            return;
-        }
-
-        InvocationFrame popped = this.statusCurrent;
-        if (CollectionUtils.isNotEmpty(this.statusStack)) {
-            this.statusCurrent = this.statusStack.pop();
-        } else {
-            this.statusCurrent = this.statusPrevious;
-            this.statusPrevious = null;
-        }
-        popped.clear();
-        popped.nextFree = this.freeStatus;
-        this.freeStatus = popped;
     }
 
     void clearStatus() {
@@ -348,7 +323,7 @@ class ProtoContextService implements ProtoBuildContext {
 
     boolean beginRcvEvent() {
         // Receive recovery must finish before another input pass.
-        boolean recovering = this.rootRecoveryContext().recoveryState.isRecoveringReceive();
+        boolean recovering = this.recoveryState.isRecoveringReceive();
         boolean checkInput = false;
         if (!recovering) {
             // Draining output can reopen input. Other events must be outside an active receive.
@@ -378,8 +353,14 @@ class ProtoContextService implements ProtoBuildContext {
 
     /** Paired with {@code beginRcv}/{@code beginSnd}: pop the current frame, or just clear it when already on the base frame. */
     void end() {
-        this.statusCurrent.clear();
-        this.popStatus();
+        InvocationFrame finished = this.statusCurrent;
+        finished.clear();
+        if (finished.previous != null) {
+            this.statusCurrent = finished.previous;
+            finished.previous = this.freeStatus;
+            this.freeStatus = finished;
+        }
+
         this.exitPipeline();
     }
 
@@ -543,6 +524,50 @@ class ProtoContextService implements ProtoBuildContext {
         return netChannel.sendEncoded(encodedData, true);
     }
 
+    @Override
+    public Timeout schedule(Runnable task, long delay, TimeUnit unit) {
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(unit, "unit");
+        SoContextService service = (SoContextService) this.soContext;
+        synchronized (this.channel) {
+            if (this.chainRoot.isTerminated()) {
+                throw new IllegalStateException("pipeline already closed");
+            }
+            if (this.scheduled == null) {
+                // The timer owns live handles. Do not retain handles cancelled directly by callers.
+                this.scheduled = Collections.newSetFromMap(new WeakHashMap<>());
+            }
+
+            // Never run application code or wait for the channel lock on the shared timer thread.
+            Timeout timeout = service.scheduleTimeout(expired -> {
+                SimpleTask callback = new SimpleTask(() -> this.runScheduled(expired, task));
+                service.submitSoTask(callback, null).onFailed(f -> Logger.getLogger(ProtoContextService.class).error("Scheduled pipeline task failed", f.getCause()));
+            }, delay, unit);
+            this.scheduled.add(timeout);
+            return timeout;
+        }
+    }
+
+    private void runScheduled(Timeout timeout, Runnable task) {
+        try {
+            synchronized (this.channel) {
+                if (this.scheduled.remove(timeout) && !this.channel.isClose()) {
+                    task.run();
+                }
+            }
+        } finally {
+            // A nested send or flush defers transport I/O until the channel lock is released.
+            ((NetChannel) this.channel).flushPendingIo();
+        }
+    }
+
+    void cancelScheduledTasks() {
+        if (this.scheduled != null) {
+            this.scheduled.forEach(Timeout::cancel);
+            this.scheduled.clear();
+        }
+    }
+
     /** {@inheritDoc} */
     @Override
     public Future<?> flush() {
@@ -671,7 +696,7 @@ class ProtoContextService implements ProtoBuildContext {
             synchronized (netChannel) {
                 // Output can publish a change inside a receive frame. A receive replay must not restart itself.
                 boolean publishingOutput = this.isSnd() || this.statusCurrent.drainingOutput;
-                boolean checkInput = rcvDirection && (!this.isRcv() || publishingOutput) && !this.rootRecoveryContext().recoveryState.isRecoveringReceive();
+                boolean checkInput = rcvDirection && (!this.isRcv() || publishingOutput) && !this.recoveryState.isRecoveringReceive();
                 this.fireEventLocked(eventType, event, rcvDirection);
                 boolean canRecheckInput = checkInput && !netChannel.isClose() && !this.chainRoot.isTerminated();
                 if (canRecheckInput && (publishingOutput || this.chainRoot.hasPendingReceive())) {
@@ -699,6 +724,8 @@ class ProtoContextService implements ProtoBuildContext {
 
         if (this.parentCtx != null) {
             SoEvent soEvent = SoEventObject.of(this.channel, eventType, event);
+            // A child pipeline can consume an event before it reaches the root.
+            ((NetChannel) this.channel).getMonitor().onEvent(soEvent);
             String found = rcvDirection ?//
                     this.chainRoot.findNextStack(current) ://
                     this.chainRoot.findPreviousStack(current);
@@ -718,10 +745,6 @@ class ProtoContextService implements ProtoBuildContext {
             String found = rcvDirection ? this.chainRoot.findNextStack(current) : this.chainRoot.findPreviousStack(current);
             ((NetChannel) this.channel).notifyEvent(rcvDirection, found, eventType, event);
         }
-    }
-
-    static boolean receiveProgress(SoEvent event) {
-        return event.getData() instanceof SslHandshakeEvent handshake && handshake.isComplete();
     }
 
     private void fireEventUpward(boolean isRcv, SoEvent soEvent) throws Throwable {
@@ -1008,7 +1031,8 @@ class ProtoContextService implements ProtoBuildContext {
         private String          stackName;
         private Throwable       rcvError;
         private Throwable       sndError;
-        private InvocationFrame nextFree;
+        // Each frame belongs to either the active call stack or the free list.
+        private InvocationFrame previous;
 
         private void clear() {
             this.inRcv = false;

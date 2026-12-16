@@ -8,11 +8,9 @@
 package net.hasor.neta.bytebuf;
 import java.lang.ref.PhantomReference;
 import java.lang.ref.ReferenceQueue;
-import java.util.Collections;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 
@@ -27,7 +25,7 @@ public class ResourceLeakDetector<T> {
     private static final int                      SAMPLING_MASK     = SAMPLING_INTERVAL - 1;
     private static final ThreadLocal<int[]>       sampleCounter     = ThreadLocal.withInitial(() -> new int[] { 0 });
     private static final ReferenceQueue<Object>   refQueue          = new ReferenceQueue<>();
-    private static final Set<DefaultResourceLeak> allLeaks          = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private static final Set<DefaultResourceLeak> allLeaks          = ConcurrentHashMap.newKeySet();
 
     static {
         String levelStr;
@@ -134,16 +132,14 @@ public class ResourceLeakDetector<T> {
     }
 
     private static final class DefaultResourceLeak extends PhantomReference<Object> implements ResourceLeak {
-        private final String        resourceType;
-        private final String        creationRecord;
-        private final AtomicBoolean freed;
+        private final String resourceType;
+        private final String creationRecord;
 
         private DefaultResourceLeak(Object referent, String resourceType, boolean captureStackTrace) {
             super(referent, refQueue);
             // All detectors share the queue; keep the allocating detector's type with its tracker.
             this.resourceType = resourceType;
             this.creationRecord = captureStackTrace ? allocationTrace() : "";
-            this.freed = new AtomicBoolean(false);
             allLeaks.add(this);
         }
 
@@ -158,8 +154,8 @@ public class ResourceLeakDetector<T> {
 
         @Override
         public boolean close() {
-            allLeaks.remove(this);
-            return freed.compareAndSet(false, true);
+            // Explicit release and queue draining compete for the same tracker.
+            return allLeaks.remove(this);
         }
 
         @Override

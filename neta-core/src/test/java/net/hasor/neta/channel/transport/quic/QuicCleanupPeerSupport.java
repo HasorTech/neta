@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetListen;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -64,9 +65,14 @@ public final class QuicCleanupPeerSupport {
         throw new AssertionError("established connection did not retain a closing route with a pending expiry");
     }
 
-    public static void assertListenerResources(NetListen listener, boolean open) {
+    static byte[] resetTokenKey(QuicAsyncServerChannel listener) throws IllegalAccessException {
+        Object tokens = readDeclaredField(listener, "resetTokens", true);
+        return (byte[]) readDeclaredField(tokens, "resetTokenKey", true);
+    }
+
+    public static void assertListenerResources(NetListen listener, boolean open) throws IllegalAccessException {
         var server = ((QuicListen) listener).serverChannel();
-        assertEquals(open, server.hasCredentials(), "listener TLS credentials");
+        assertEquals(open, readDeclaredField(server, "credentials", true) != null, "listener TLS credentials");
         assertEquals(!open, server.resetRoutes().isClosed(), "listener reset index closed");
     }
 

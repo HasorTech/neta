@@ -307,6 +307,15 @@ class QuicKwikServerCertificateInteropTest {
         var trace = new CloseCodeTrace();
         try {
             if (netaServer) {
+                // Trust only the fixture CA. The system root list can exceed Kwik's CRYPTO reordering window.
+                var roots = KeyStore.getInstance(KeyStore.getDefaultType());
+                roots.load(null, null);
+                try (var ca = getClass().getResourceAsStream("/ssl/ca/ca.crt")) {
+                    roots.setCertificateEntry("client-ca", SslUtils.toX509Certificates(ca)[0]);
+                }
+                var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                trust.init(roots);
+                settings.getSslConfig().setTrustManagers(trust.getTrustManagers());
                 settings.setSslConfig(clientAuth(settings.getSslConfig(), SslClientAuth.REQUIRE));
                 var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> initialized.set(true), settings);
                 var peer = KwikEndpoints.client(listener.getListenPort(), version).logger(trace).build();

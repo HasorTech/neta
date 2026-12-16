@@ -15,9 +15,11 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicLimitedListenerTestManager;
+import net.hasor.neta.channel.transport.quic.QuicMessage;
 import net.hasor.neta.channel.transport.quic.real.KwikEndpoints;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +27,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import tech.kwik.core.QuicClientConnection;
 import tech.kwik.core.QuicConnection.QuicVersion;
+import tech.kwik.core.QuicStream;
 import tech.kwik.core.common.EncryptionLevel;
 import tech.kwik.core.crypto.ConnectionSecrets;
 import tech.kwik.core.frame.ConnectionCloseFrame;
@@ -105,15 +108,15 @@ class QuicKwikPendingListenerInteropTest {
             }, settings);
             KwikEndpoints.onConnection(listener, established::add);
             int port = listener.getListenPort();
-            var first = KwikEndpoints.client(port, version).initialRtt(650).socketFactory(destination -> firstGate).logger(trace).build();
-            var second = KwikEndpoints.client(port, version).initialRtt(180).socketFactory(destination -> secondGate).build();
+            var first = KwikEndpoints.client(port, version).initialRtt(650).maxOpenPeerInitiatedUnidirectionalStreams(1).socketFactory(destination -> firstGate).logger(trace).build();
+            var second = KwikEndpoints.client(port, version).initialRtt(180).maxOpenPeerInitiatedUnidirectionalStreams(1).socketFactory(destination -> secondGate).build();
             try {
                 var firstDone = connect(first, expires);
                 firstGate.arrived.get(3, TimeUnit.SECONDS);
                 var secondDone = connect(second, false);
                 if (admitsSibling) {
                     secondDone.get(3, TimeUnit.SECONDS);
-                    pingEstablished(established);
+                    verifyEstablished(established, second);
                 } else {
                     secondGate.sentInitial.get(3, TimeUnit.SECONDS);
                     assertThrows(java.util.concurrent.TimeoutException.class, () -> secondGate.arrived.get(150, TimeUnit.MILLISECONDS));
@@ -126,11 +129,11 @@ class QuicKwikPendingListenerInteropTest {
                 } else {
                     firstGate.release = true;
                     firstDone.get(4, TimeUnit.SECONDS);
-                    pingEstablished(established);
+                    verifyEstablished(established, first);
                 }
                 if (!admitsSibling) {
                     secondDone.get(5, TimeUnit.SECONDS);
-                    pingEstablished(established);
+                    verifyEstablished(established, second);
                 }
                 firstDone.get(5, TimeUnit.SECONDS);
                 assertTrue(established.isEmpty());
@@ -195,10 +198,17 @@ class QuicKwikPendingListenerInteropTest {
         });
     }
 
-    private static void pingEstablished(LinkedBlockingQueue<QuicChannel> established) throws Exception {
+    private static void verifyEstablished(LinkedBlockingQueue<QuicChannel> established, QuicClientConnection peer) throws Exception {
         var channel = established.poll(3, TimeUnit.SECONDS);
         assertNotNull(channel);
-        channel.ping(3000).get(4, TimeUnit.SECONDS);
+        // A reliable stream verifies which peer owns the slot even if the first packet is lost.
+        var incoming = new CompletableFuture<QuicStream>();
+        peer.setPeerInitiatedStreamCallback(incoming::complete);
+        long id = channel.allocateUniStreamId();
+        channel.sendData(QuicMessage.of(id, ByteBuf.wrap(new byte[] { 42 }), true)).get(3, TimeUnit.SECONDS);
+        var stream = incoming.get(3, TimeUnit.SECONDS);
+        assertEquals(id, stream.getStreamId());
+        assertEquals(42, stream.getInputStream().read());
     }
 
     private static final class FlightGate extends DatagramSocket {

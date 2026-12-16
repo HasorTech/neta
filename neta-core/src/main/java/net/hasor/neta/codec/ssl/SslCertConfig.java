@@ -9,10 +9,7 @@ package net.hasor.neta.codec.ssl;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
-import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -301,34 +298,26 @@ public class SslCertConfig {
      * @return the negotiated protocol name, or {@code null} if no agreement
      */
     public String negotiateAlpn(SoChannel<?> channel, List<String> peerProtocols) {
-        // 1. Custom selector has highest priority
+        // Custom selector has highest priority
         if (this.appProtocolSelector != null) {
             return this.appProtocolSelector.selector(channel, peerProtocols);
         }
 
+        String preferred = this.resolveDefaultProtocol();
         if (CollectionUtils.isEmpty(peerProtocols)) {
-            return resolveDefaultProtocol();
+            return preferred;
         }
 
-        // Build local protocol set for fast lookup
-        Set<String> localSet;
-        if (ArrayUtils.isNotEmpty(this.appProtocol)) {
-            localSet = new LinkedHashSet<>(Arrays.asList(this.appProtocol));
-        } else {
-            // No local list configured — accept whatever peer offers
-            // but check default first
-            if (this.defaultAppProtocol != null && peerProtocols.contains(this.defaultAppProtocol)) {
-                return this.defaultAppProtocol;
-            }
+        if (preferred != null && peerProtocols.contains(preferred)) {
+            return preferred;
+        }
+
+        // With no local list, accept the first protocol offered by the peer.
+        if (ArrayUtils.isEmpty(this.appProtocol)) {
             return peerProtocols.get(0);
         }
 
-        // 2. defaultAppProtocol — if it appears in both local and peer lists
-        if (this.defaultAppProtocol != null && localSet.contains(this.defaultAppProtocol) && peerProtocols.contains(this.defaultAppProtocol)) {
-            return this.defaultAppProtocol;
-        }
-
-        // 3. First match in intersection (preserving local order)
+        // First match in intersection (preserving local order)
         for (String local : this.appProtocol) {
             if (peerProtocols.contains(local)) {
                 return local;

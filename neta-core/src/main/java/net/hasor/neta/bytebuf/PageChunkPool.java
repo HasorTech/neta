@@ -8,7 +8,6 @@
 package net.hasor.neta.bytebuf;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Consumer;
 import net.hasor.cobble.ObjectUtils;
 
 /**
@@ -37,17 +36,16 @@ import net.hasor.cobble.ObjectUtils;
  * @see BufferArena
  */
 class PageChunkPool {
-    protected final  byte[]                  chunksMap;
-    private final    int                     memAddress;
-    private final    int                     pageSize;
-    private final    int                     pageCount;
-    private final    int                     capacity;
-    private final    int                     height;
-    private final    PageChunk[]             chunksHeads;
-    private final    ReentrantLock[]         chunksLock;
-    private final    AtomicInteger           used; // -1 permanently retires an empty chunk
-    private volatile Object                  owner;
-    private volatile Consumer<PageChunkPool> notify;
+    protected final  byte[]          chunksMap;
+    private final    int             memAddress;
+    private final    int             pageSize;
+    private final    int             pageCount;
+    private final    int             capacity;
+    private final    int             height;
+    private final    PageChunk[]     chunksHeads;
+    private final    ReentrantLock[] chunksLock;
+    private final    AtomicInteger   used; // -1 permanently retires an empty chunk
+    private volatile BufferArena     owner;
 
     public PageChunkPool(int memAddress, int pageSize, int treeHeight) {
         this.memAddress = memAddress;
@@ -100,26 +98,18 @@ class PageChunkPool {
         }
     }
 
-    public Object getOwner() {
+    public BufferArena getOwner() {
         return this.owner;
     }
 
-    public void setOwner(Object owner) {
+    public void setOwner(BufferArena owner) {
         this.owner = owner;
     }
 
-    public void setNotify(Consumer<PageChunkPool> notify) {
-        this.notify = notify;
-    }
-
-    private void updateUsage(int addon) {
-        this.used.addAndGet(addon);
-        this.notifyUsage();
-    }
-
     private void notifyUsage() {
-        if (this.notify != null) {
-            this.notify.accept(this);
+        BufferArena arena = this.owner;
+        if (arena != null) {
+            arena.usageChanged(this);
         }
     }
 
@@ -299,7 +289,8 @@ class PageChunkPool {
                 this.chunksMap[toByte] = (byte) (this.chunksMap[toByte] & ~mask2);
             }
 
-            this.updateUsage(-pageCnt);
+            this.used.addAndGet(-pageCnt);
+            this.notifyUsage();
         } finally {
             unLock(chunk);
         }
@@ -309,34 +300,18 @@ class PageChunkPool {
         int formByte = look.getFromPage() / 8;
         int toByte = look.getToPage() / 8;
 
-        boolean isFailed = false;
-        int getLock = -1;
-
         for (int i = formByte; i <= toByte; i++) {
-            boolean locked;
-            if (tryLock) {
-                locked = this.chunksLock[i].tryLock();
-            } else {
+            if (!tryLock) {
                 this.chunksLock[i].lock();
-                locked = true;
-            }
-
-            if (locked) {
-                getLock = i;
-            } else {
-                isFailed = true;
-                break;
+            } else if (!this.chunksLock[i].tryLock()) {
+                // Only the preceding regions were acquired by this attempt.
+                for (int j = formByte; j < i; j++) {
+                    this.chunksLock[j].unlock();
+                }
+                return false;
             }
         }
-
-        if (isFailed) {
-            for (int i = formByte; i <= getLock; i++) {
-                this.chunksLock[i].unlock();
-            }
-            return false;
-        } else {
-            return true;
-        }
+        return true;
     }
 
     private void unLock(PageRange look) {

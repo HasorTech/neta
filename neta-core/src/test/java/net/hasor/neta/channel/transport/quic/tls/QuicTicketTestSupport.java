@@ -3,9 +3,12 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel.transport.quic.tls;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static net.hasor.neta.channel.transport.quic.parameter.QuicTransportParameterIds.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,12 +59,50 @@ public final class QuicTicketTestSupport {
         return QuicResumptionCache.CLIENT.put(version, ticket, psk, lifetime, ageAdd, ssl, host, port, alpn, peerChain, localChain);
     }
 
-    public static java.util.function.BooleanSupplier watchResumptionErasure(QuicTlsEngine engine, byte[] expectedPsk) {
-        assertTrue(engine.matchesResumptionOffer(expectedPsk));
-        return engine.resumptionErasureStatus();
+    // Inspect the original arrays. The public PSK accessor returns a defensive copy.
+    public static BooleanSupplier watchResumptionErasure(QuicTlsEngine engine, byte[] expectedPsk) throws IllegalAccessException {
+        byte[] offered = (byte[]) readDeclaredField(engine, "resumptionPsk", true);
+        var session = (QuicResumptionCache.Session) readDeclaredField(engine, "resumptionSession", true);
+        assertArrayEquals(expectedPsk, offered);
+        assertNotNull(session);
+        assertArrayEquals(expectedPsk, session.psk());
+        var erased = watchPskErasure(session);
+        return () -> Arrays.equals(offered, new byte[offered.length]) && erased.getAsBoolean();
     }
 
-    public static void assertNoResumptionOffer(QuicTlsEngine engine) {
-        assertFalse(engine.hasResumptionOffer());
+    public static void assertNoResumptionOffer(QuicTlsEngine engine) throws IllegalAccessException {
+        assertNull(readDeclaredField(engine, "resumptionPsk", true));
+        assertNull(readDeclaredField(engine, "resumptionSession", true));
+    }
+
+    static BooleanSupplier watchTicketErasure(QuicResumptionCache cache, byte[] ticket, net.hasor.neta.codec.ssl.SslCertConfig config) throws IllegalAccessException {
+        synchronized (cache) {
+            Map<?, ?> sessions = (Map<?, ?>) readDeclaredField(cache, "sessions", true);
+            for (Object value : sessions.values()) {
+                var session = (QuicResumptionCache.Session) value;
+                if (session.sslConfig == config && Arrays.equals(ticket, session.ticket())) {
+                    return watchPskErasure(session);
+                }
+            }
+        }
+        throw new AssertionError("Ticket missing before cleanup");
+    }
+
+    static BooleanSupplier watchPskErasure(QuicResumptionCache.Session session) throws IllegalAccessException {
+        byte[] psk = (byte[]) readDeclaredField(session, "psk", true);
+        byte[] zeros = new byte[psk.length];
+        return () -> {
+            synchronized (session) {
+                if (!Arrays.equals(psk, zeros)) {
+                    return false;
+                }
+                try {
+                    session.ticket();
+                    return false;
+                } catch (IllegalStateException closed) {
+                    return true;
+                }
+            }
+        };
     }
 }

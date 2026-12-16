@@ -49,19 +49,15 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
     private final        ProtoRoutingDataSelector<IN, OUT> routing4Data;
     private final        ProtoRoutingEventSelector         routing4Event;
     private final        Map<String, BranchEntry>          branches;
-    private final        List<String>                      branchOrder;
     private final        Set<String>                       activatedBranches;
     private final        ProtoRoutingControl               routingControl;
     private final        ProtoRoutingMode                  routingMode;
-    private final        String                            recoveryOwnerId;
     private              String                            selectedRoute;
     private              String                            pendingRoute;
     private              Object                            pendingRouteSeed;
     private              boolean                           pendingRouteImmediate;
-    private              long                              pendingRouteApplyEntry;
+    private              boolean                           deferUntilNextEntry;
     private              Object                            deliveredSeed;
-    private              long                              routingEntrySeq;
-    private              long                              currentRoutingEntry;
 
     /** Create a static data-routing duplexer. */
     public ProtoRoutingDuplex(ProtoRoutingDataSelector<IN, OUT> routing) {
@@ -79,10 +75,8 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.routing4Event = null;
 
         this.branches = new LinkedHashMap<>();
-        this.branchOrder = new ArrayList<>();
         this.activatedBranches = new LinkedHashSet<>();
         this.routingControl = this.initRoutingControl(routingMode);
-        this.recoveryOwnerId = "route@" + Integer.toHexString(System.identityHashCode(this));
     }
 
     /** Create a routing duplexer that performs static branch selection based on network events. */
@@ -92,10 +86,8 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.routing4Event = Objects.requireNonNull(routing, "routing is null.");
 
         this.branches = new LinkedHashMap<>();
-        this.branchOrder = new ArrayList<>();
         this.activatedBranches = new LinkedHashSet<>();
         this.routingControl = this.initRoutingControl(this.routingMode);
-        this.recoveryOwnerId = "route@" + Integer.toHexString(System.identityHashCode(this));
     }
 
     private ProtoRoutingControl initRoutingControl(ProtoRoutingMode routingMode) {
@@ -134,55 +126,35 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
 
             @Override
             public void switchRoute(String target) {
-                schedulePendingUpgrade(target);
+                schedulePendingUpgrade(target, null, false);
             }
 
             @Override
             public void switchRoute(String target, Object seed) {
-                schedulePendingUpgrade(target, seed);
+                schedulePendingUpgrade(target, seed, false);
             }
 
             @Override
             public void switchRouteNextTick(String target) {
-                schedulePendingUpgradeNextTick(target);
+                schedulePendingUpgrade(target, null, true);
             }
 
             @Override
             public void switchRouteNextTick(String target, Object seed) {
-                schedulePendingUpgradeNextTick(target, seed);
+                schedulePendingUpgrade(target, seed, true);
             }
         };
     }
 
-    /** Record a pending branch-switch request to be executed later. */
-    private void schedulePendingUpgrade(String newBranchName) {
-        this.schedulePendingUpgrade(newBranchName, null, true, false);
-    }
-
-    /** Record a pending branch-switch request with a one-shot seed object. */
-    private void schedulePendingUpgrade(String newBranchName, Object seed) {
-        this.schedulePendingUpgrade(newBranchName, seed, true, false);
-    }
-
-    /** Record a pending branch-switch request that becomes visible on the next routing entry. */
-    private void schedulePendingUpgradeNextTick(String newBranchName) {
-        this.schedulePendingUpgrade(newBranchName, null, false, true);
-    }
-
-    /** Record a pending branch-switch request with a seed that becomes visible on the next routing entry. */
-    private void schedulePendingUpgradeNextTick(String newBranchName, Object seed) {
-        this.schedulePendingUpgrade(newBranchName, seed, false, true);
-    }
-
     /** Record a pending branch-switch request with an optional one-shot seed. */
-    private void schedulePendingUpgrade(String newBranchName, Object seed, boolean immediate, boolean nextTick) {
+    private void schedulePendingUpgrade(String newBranchName, Object seed, boolean nextTick) {
         if (!this.branches.containsKey(newBranchName)) {
             throw new IllegalArgumentException("Unknown branch '" + newBranchName + "' for upgrade, available: " + this.branches.keySet());
         }
 
         this.pendingRoute = newBranchName;
-        this.pendingRouteImmediate = immediate;
-        this.pendingRouteApplyEntry = this.currentRoutingEntry + (nextTick ? 1 : 0);
+        this.pendingRouteImmediate = !nextTick;
+        this.deferUntilNextEntry = nextTick;
         this.pendingRouteSeed = this.releaseSeed(this.pendingRouteSeed);
 
         if (seed != null) {
@@ -216,7 +188,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
      */
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
-        if (this.branchOrder.isEmpty()) {
+        if (this.branches.isEmpty()) {
             throw new IllegalStateException("ProtoRoutingDuplex has no branches registered. At least one branch is required.");
         }
 
@@ -225,10 +197,10 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         String prevStackName = parentCtxService.getChainRoot().findPreviousStack(routerName);
         String nextStackName = parentCtxService.getChainRoot().findNextStack(routerName);
 
-        for (String branchName : this.branchOrder) {
-            BranchEntry entry = this.branches.get(branchName);
+        for (BranchEntry entry : this.branches.values()) {
+            String branchName = entry.branchName;
             ProtoContextService branchCtx = new ProtoContextService(parentCtxService, rcvSize, sndSize, prevStackName, nextStackName);
-            branchCtx.setupRecovery(this.recoveryOwnerId, branchName);
+            branchCtx.setupRecovery(this, branchName);
 
             ProtoStackChain chainRoot = branchCtx.getChainRoot();
             // Run the user-supplied initializer to populate the branch handler chain
@@ -247,7 +219,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
     @Override
     public void onActive(ProtoContext context) throws Throwable {
         if (this.routingMode == ProtoRoutingMode.REALTIME) {
-            for (String branchName : this.branchOrder) {
+            for (String branchName : this.branches.keySet()) {
                 this.activateBranchLifecycle(context, branchName, null, false);
             }
             return;
@@ -277,7 +249,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
             return false;
         }
 
-        this.beginRoutingEntry();
+        this.deferUntilNextEntry = false;
         this.checkAndExecutePendingUpgrade(context);
 
         if (this.selectedRoute == null && this.routing4Event != null) {
@@ -310,7 +282,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
      * chain, and flushing the branch's RCV/SND outputs back to the parent chain.</p>
      */
     private ProtoStatus processMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<IN> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
-        this.beginRoutingEntry();
+        this.deferUntilNextEntry = false;
         boolean immediateUpgradeApplied = this.checkAndExecutePendingUpgrade(context);
 
         if (isRcv) {
@@ -622,8 +594,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
     @Override
     public void onClose(ProtoContext context) {
         this.clearSeedState();
-        for (String name : this.branchOrder) {
-            BranchEntry branch = this.branches.get(name);
+        for (BranchEntry branch : this.branches.values()) {
             if (branch.chainRoot == null) {
                 continue; // branch onInit failed before chainRoot was assigned — skip to avoid NPE
             }
@@ -657,6 +628,11 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
 
         this.checkAndExecutePendingUpgrade(context);
+        // The recovering branch stays active until this round ends. Revisit the parent
+        // so an immediate switch can deliver its seed without another network read.
+        if (this.pendingRouteImmediate && result.getStatus() != ProtoStatus.Abort) {
+            context.registerRecovery(true);
+        }
         return !rcvUp.hasMore() || result.getStatus() != ProtoStatus.Next ? result.getStatus() : null;
     }
 
@@ -724,7 +700,6 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
 
         this.branches.put(name, new BranchEntry(name, initializer));
-        this.branchOrder.add(name);
     }
 
     /**
@@ -807,15 +782,11 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         }
 
         ProtoContextService ctx = (ProtoContextService) context;
-        return ctx.hasRecovery(true, this.recoveryOwnerId, branch.branchName) || ctx.hasRecovery(false, this.recoveryOwnerId, branch.branchName);
+        return ctx.hasRecovery(true, this, branch.branchName) || ctx.hasRecovery(false, this, branch.branchName);
     }
 
     private String currentRecoveryBranch(ProtoContextService context, boolean isRcv) {
-        return context.activeRecovery(isRcv, this.recoveryOwnerId);
-    }
-
-    private void beginRoutingEntry() {
-        this.currentRoutingEntry = ++this.routingEntrySeq;
+        return context.activeRecovery(isRcv, this);
     }
 
     private void activateBranchLifecycle(ProtoContext context, String routeName, String fromRoute, boolean fireRouteChangedEvent) {
@@ -849,10 +820,7 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
 
     /** Check for and execute any branch switch registered for the current round. */
     private boolean checkAndExecutePendingUpgrade(ProtoContext context) {
-        if (this.pendingRoute == null) {
-            return false;
-        }
-        if (this.currentRoutingEntry < this.pendingRouteApplyEntry) {
+        if (this.pendingRoute == null || this.deferUntilNextEntry) {
             return false;
         }
         if (this.shouldDelayPendingUpgrade(context)) {
@@ -866,7 +834,6 @@ public class ProtoRoutingDuplex<IN, OUT> implements ProtoDuplex<IN, Object, Obje
         this.pendingRouteSeed = null;
         boolean immediate = this.pendingRouteImmediate;
         this.pendingRouteImmediate = false;
-        this.pendingRouteApplyEntry = 0;
 
         if (StringUtils.equals(oldRoute, newRoute)) {
             if (nextSeed != null) {

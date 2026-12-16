@@ -7,6 +7,8 @@
  */
 package net.hasor.neta.channel;
 import net.hasor.cobble.concurrent.ThreadUtils;
+import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 
 /**
@@ -15,6 +17,11 @@ import net.hasor.neta.bytebuf.ByteBufUtils;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class WriteRetryTestHelper {
+    /** Construct a real queued write without exposing the package-private constructor. */
+    public static SoSndData sendData(ByteBuf buffer, Future<NetChannel> result) {
+        return new SoSndData(buffer.readableBytes(), new Object[] { buffer }, result, null);
+    }
+
     /** Create a minimal SoContextService backed by a small thread pool. */
     public static SoContextService createContextService() {
         NetConfig config = new NetConfig();

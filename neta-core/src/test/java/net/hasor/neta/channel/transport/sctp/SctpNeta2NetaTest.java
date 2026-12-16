@@ -7,33 +7,36 @@
  */
 package net.hasor.neta.channel.transport.sctp;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
-import java.util.List;
-import net.hasor.cobble.StringUtils;
-import net.hasor.cobble.concurrent.ThreadUtils;
-import net.hasor.cobble.concurrent.future.Future;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.codec.HandlerUtils;
-import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import org.junit.jupiter.api.Test;
 import static net.hasor.neta.channel.AbstractSoTest.globalConf;
-import static net.hasor.neta.channel.AbstractSoTest.safePort;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class SctpNeta2NetaTest {
 
-    private static ProtoInitializer addSctpListProtoStack(ProtoHandler<String, String> last) {
+    private static ProtoInitializer messageStack(BlockingQueue<String> messages) {
         return ProtoHelper.typed(SctpMessage.class, ByteBuf.class).nextDecoder((ProtoHandler<SctpMessage, ByteBuf>) (context, src, dst) -> {
             while (src.hasMore()) {
                 dst.offerMessage(src.takeMessage().getByteBuf());
             }
             return ProtoStatus.Next;
-        }).nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).nextDecoder(last).build();
+        }).nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).nextDecoder((ProtoHandler<String, String>) (context, src, dst) -> {
+            while (src.hasMore()) {
+                messages.add(src.takeMessage());
+            }
+            return ProtoStatus.Next;
+        }).build();
     }
 
     private boolean checkSupport() {
         try {
-            com.sun.nio.sctp.SctpChannel.open();
+            com.sun.nio.sctp.SctpChannel.open().close();
             return true;
         } catch (Throwable e) {
             return false;
@@ -42,68 +45,33 @@ public class SctpNeta2NetaTest {
 
     @Test
     public void sctpWrite_Test() throws Throwable {
-        if (!checkSupport()) {
-            return;
+        assumeTrue(checkSupport());
+        BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+        BlockingQueue<String> replies = new LinkedBlockingQueue<>();
+        BlockingQueue<SoChannel<?>> connections = new LinkedBlockingQueue<>();
+
+        try (NetManager neta = new NetManager(globalConf())) {
+            SctpSoConfig config = SctpProvider.newConfig();
+            NetListen listen = neta.bind(new InetSocketAddress("127.0.0.1", 0), messageStack(requests), config);
+            listen.onAccept(connections::add);
+
+            NetChannel client = neta.connectAsync(listen.getLocalAddr(), messageStack(replies), config).get(5, TimeUnit.SECONDS);
+            client.sendData("first\n");
+            assertEquals("first", requests.poll(5, TimeUnit.SECONDS));
+            NetChannel server = (NetChannel) connections.poll(5, TimeUnit.SECONDS);
+            assertNotNull(server);
+            server.sendData("reply\n");
+            assertEquals("reply", replies.poll(5, TimeUnit.SECONDS));
+
+            // A second read on the same socket must reuse the accepted channel.
+            client.sendData("second\n");
+            assertEquals("second", requests.poll(5, TimeUnit.SECONDS));
+            assertEquals(1, listen.getChannelCount());
+            assertSame(server, listen.findChannel(server.getChannelId()));
+
+            server.onClose(connections::add);
+            client.close();
+            assertSame(server, connections.poll(5, TimeUnit.SECONDS));
         }
-
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
-        List<String> serverRcvData = new ArrayList<>();
-        List<String> clientRcvData = new ArrayList<>();
-        ProtoInitializer clientProto = addSctpListProtoStack(new MyRcvToListProtoHandler(clientRcvData));
-        ProtoInitializer serverProto = addSctpListProtoStack(new MyRcvToListProtoHandler(serverRcvData));
-        NetManager neta = new NetManager(globalConf());
-
-        SctpSoConfig sctpConfig = new SctpSoConfig();
-
-        // server
-        NetListen listen = neta.bind(address, serverProto, sctpConfig);
-
-        // client
-        Future<NetChannel> connect = neta.connectAsync(address, clientProto, sctpConfig);
-        NetChannel clientSite = connect.get();
-        Future<?> send1 = clientSite.sendData("Hello Server, this message form client.\n");
-
-        // server
-        listen.waitAnyAccept();
-
-        // Find the channel accepted by server. 
-        // Note: ID allocation depends on implementation, finding it might tricky if we don't know ID.
-        // But NetListen usually has a way or we can check Neta context.
-        // In the UDP test they did: NetChannel server = (NetChannel) neta.getContext().findChannel(3);
-        // ID 1 is Listen, ID 2 is Client, ID 3 is Accepted Server-side channel.
-        // Let's retry safely.
-        ThreadUtils.sleep(500); // wait reliable connection
-
-        NetChannel server = null;
-        // Search for the accepted channel (it's not the listener, nor the client)
-        // IDs are usually increasing. 
-        // 1=ServerListen, 2=ClientChannel, 3=ServerAcceptedChannel (usually)
-        server = (NetChannel) neta.getContext().findChannel(3);
-
-        if (server == null) {
-            throw new RuntimeException("Server accepted channel not found ID=3");
-        }
-
-        Future<?> send2 = server.sendData("Hello Client, this message form server.\n");
-
-        // wait finish
-        int count = 0;
-
-        while ((serverRcvData.isEmpty() || clientRcvData.isEmpty()) && count++ < 50) {
-            ThreadUtils.sleep(100);
-        }
-
-        if (serverRcvData.isEmpty()) {
-            throw new RuntimeException("Server did not receive data");
-        }
-        if (clientRcvData.isEmpty()) {
-            throw new RuntimeException("Client did not receive data");
-        }
-
-        assert StringUtils.equals(serverRcvData.get(0), "Hello Server, this message form client.");
-        assert StringUtils.equals(clientRcvData.get(0), "Hello Client, this message form server.");
-
-        neta.shutdown();
     }
 }

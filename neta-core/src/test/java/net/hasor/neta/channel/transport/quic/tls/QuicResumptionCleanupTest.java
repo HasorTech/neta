@@ -56,7 +56,7 @@ class QuicResumptionCleanupTest {
         Arrays.fill(psk, (byte) 7);
         var chain = QuicTlsTestSupport.certificate();
         QuicResumptionCache.CLIENT.put(QuicVersion.VERSION_1, ticket, psk, 30, 0, config, "localhost", 443, "neta-quic-test", chain, chain);
-        var erased = QuicResumptionCache.CLIENT.ticketErasureStatus(QuicVersion.VERSION_1, ticket, config, "localhost", 443, "neta-quic-test");
+        var erased = QuicTicketTestSupport.watchTicketErasure(QuicResumptionCache.CLIENT, ticket, config);
         assertNotNull(erased);
         assertFalse(erased.getAsBoolean());
         var snapshots = QuicResumptionCache.CLIENT.clientTicketSnapshots(config, 443);

@@ -13,7 +13,6 @@ package net.hasor.neta.channel;
  * @see PlayLoad
  */
 public class PlayLoadObject implements PlayLoad {
-    private final boolean      success;
     private final Object       data;
     private final Throwable    error;
     private final SoChannel<?> source;
@@ -22,7 +21,6 @@ public class PlayLoadObject implements PlayLoad {
     private final boolean      outbound;
 
     private PlayLoadObject(Object data, Throwable error, SoChannel<?> source, boolean event, boolean inbound, boolean outbound) {
-        this.success = error == null;
         this.data = data;
         this.error = error;
 
@@ -79,7 +77,7 @@ public class PlayLoadObject implements PlayLoad {
 
     @Override
     public boolean isSuccess() {
-        return this.success;
+        return this.error == null;
     }
 
     @Override

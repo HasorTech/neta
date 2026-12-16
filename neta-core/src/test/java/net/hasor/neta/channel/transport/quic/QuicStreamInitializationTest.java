@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel.transport.quic;
+import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
@@ -15,6 +16,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
+import java.util.logging.StreamHandler;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
@@ -31,6 +35,60 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuicStreamInitializationTest {
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void lateResetAfterBidirectionalIdleClose(boolean ackFirst) throws Throwable {
+        try (Fixture fixture = new Fixture(context -> {
+        }, true)) {
+            fixture.transport.getSoConfig().setStreamIdleTimeoutMs(300);
+            QuicStreamChannel stream = fixture.channel.newBidiStreamSync();
+            CompletableFuture<Throwable> failure = new CompletableFuture<>();
+            CountDownLatch closed = new CountDownLatch(1);
+            stream.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, message -> failure.complete(message.getError()));
+            stream.onClose(ignored -> closed.countDown());
+            stream.sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
+
+            assertInstanceOf(QuicIdleTimeoutException.class, failure.get(5, TimeUnit.SECONDS));
+            assertTrue(closed.await(3, TimeUnit.SECONDS));
+            assertNull(fixture.context.findChannel(stream.getChannelId()));
+            assertSame(stream, fixture.channel.findStream(0));
+
+            // Delay the peer's response to STOP_SENDING until the application channel is gone.
+            byte[] localReset = { QuicFrameType.RESET_STREAM, 0, 0, 1 };
+            if (ackFirst) {
+                fixture.transport.acknowledgeStreamOutput(localReset);
+                assertSame(stream, fixture.channel.findStream(0));
+            }
+
+            Logger logger = Logger.getLogger(SoContextService.class.getName());
+            ByteArrayOutputStream errors = new ByteArrayOutputStream();
+            StreamHandler handler = new StreamHandler(errors, new SimpleFormatter());
+            handler.setFilter(record -> (record.getThrown() instanceof QuicStreamResetException || record.getThrown() instanceof QuicStopSendingException) && record.getMessage().endsWith("channelId : " + stream.getChannelId()));
+            logger.addHandler(handler);
+            try {
+                // STOP_SENDING can resolve the stream just before the child unregisters.
+                fixture.context.notifySndChannelException(stream, new QuicStopSendingException(0, stream.getStreamId()));
+
+                // The peer abandoned five bytes. The closed stream still consumes connection credit.
+                fixture.transport.dispatchReceivedFrames(100, new byte[] { QuicFrameType.RESET_STREAM, 0, 0, 5 });
+            } finally {
+                logger.removeHandler(handler);
+                handler.close();
+            }
+            assertEquals("", errors.toString());
+
+            // Both directions must finish before the stream is retired.
+            assertEquals(5, fixture.transport.getFlowControl().getConnectionBytesReceived());
+            if (!ackFirst) {
+                assertSame(stream, fixture.channel.findStream(0));
+                fixture.transport.acknowledgeStreamOutput(localReset);
+            }
+            assertNull(fixture.channel.findStream(0));
+            assertFalse(fixture.channel.getOpenStreams().contains(0L));
+            assertEquals(4, fixture.channel.newBidiStreamSync().getStreamId());
+        }
+    }
+
     @Test
     void opensBothStreamDirectionsSynchronously() throws Throwable {
         try (Fixture fixture = new Fixture(context -> {

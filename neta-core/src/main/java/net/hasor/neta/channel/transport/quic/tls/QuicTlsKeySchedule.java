@@ -6,11 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic.tls;
-
 import java.security.MessageDigest;
 import java.util.Arrays;
-import java.util.Objects;
-import java.util.function.BooleanSupplier;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCipher;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
@@ -121,29 +118,8 @@ final class QuicTlsKeySchedule {
     }
 
     void destroyResumptionSecret() {
-        if (this.resumptionMasterSecret != null) {
-            Arrays.fill(this.resumptionMasterSecret, (byte) 0);
-            this.resumptionMasterSecret = null;
-        }
-    }
-
-    boolean matchesMasterSecret(byte[] expected) {
-        return MessageDigest.isEqual(this.masterSecret, expected);
-    }
-
-    boolean hasHandshakeSecrets() {
-        return this.clientHandshakeTrafficSecret != null || this.serverHandshakeTrafficSecret != null || this.clientHandshakeKeys != null || this.serverHandshakeKeys != null || this.masterSecret != null;
-    }
-
-    BooleanSupplier masterRetentionStatus() {
-        byte[] secret = Objects.requireNonNull(this.masterSecret);
-        return () -> this.masterSecret == secret;
-    }
-
-    BooleanSupplier masterErasureStatus() {
-        byte[] secret = Objects.requireNonNull(this.masterSecret);
-        byte[] zeros = new byte[secret.length];
-        return () -> this.masterSecret == null && Arrays.equals(secret, zeros);
+        eraseSecret(this.resumptionMasterSecret);
+        this.resumptionMasterSecret = null;
     }
 
     void deriveResumptionMaster(MessageDigest transcript) throws Exception {
@@ -185,9 +161,7 @@ final class QuicTlsKeySchedule {
     static void eraseKeys(byte[][] keys) {
         if (keys != null) {
             for (byte[] key : keys) {
-                if (key != null) {
-                    Arrays.fill(key, (byte) 0);
-                }
+                eraseSecret(key);
             }
         }
     }

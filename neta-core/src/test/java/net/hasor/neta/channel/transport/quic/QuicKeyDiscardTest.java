@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static net.hasor.neta.channel.transport.quic.QuicHandshakeState.HANDSHAKE;
 import static net.hasor.neta.channel.transport.quic.QuicHandshakeState.INITIAL;
 import static org.junit.jupiter.api.Assertions.*;
@@ -1225,7 +1226,10 @@ public class QuicKeyDiscardTest {
             assertArrayEquals(retryCid, after.dcid);
             assertArrayEquals(new byte[] { 1 }, after.token);
             endpoint.handshake.stopRecovery();
-            assertFalse(endpoint.handshake.retainsClientInitial());
+            synchronized (endpoint.handshake) {
+                assertNull(readDeclaredField(endpoint.handshake, "pendingClientHello", true));
+                assertNull(readDeclaredField(endpoint.handshake, "initialToken", true));
+            }
         }
     }
 

@@ -8,17 +8,10 @@
 package net.hasor.neta.codec.ssl;
 
 /**
- * Network event fired on the <em>RCV</em> pipeline when a TLS {@code close_notify}
- * alert is received from the remote peer — the "goodbye handshake", symmetric
- * counterpart of the {@link SslHandshakePhaseEnum#COMPLETE} phase of {@link SslHandshakeEvent}.
- * <p>
- * After this event fires the SSL layer has already transitioned to
- * {@link SslHandshakeStatus#Closed}: {@link SslContext#isReady()} returns
- * {@code false}.
- * The TCP connection is <em>not</em> automatically torn down; higher-level
- * handlers decide whether to close the channel or continue communicating
- * (without encryption, in passthrough mode).
- * </p>
+ * Reports the remote peer's TLS {@code close_notify} alert on the receive path.
+ * <p>TLS input has ended and {@link SslContext#isReady()} returns {@code false}.
+ * Output and transport closure are separate. For example, a TLS 1.3 peer can
+ * still send its response after receiving the alert.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-06
  */

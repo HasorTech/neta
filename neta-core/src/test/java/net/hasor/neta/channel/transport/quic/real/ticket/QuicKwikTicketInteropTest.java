@@ -337,7 +337,7 @@ class QuicKwikTicketInteropTest {
             if (invalidNewest)
                 QuicTlsTestSupport.addClientTicketWithoutPeerIdentity(settings, address.getPort());
             if (forgetTicket) {
-                server.close();
+                KwikEndpoints.closeTestServer(server);
                 trace = new KwikServerTicketTrace();
                 server = ticketServer(new DatagramSocket(address), version, trace, retry);
             } else {
@@ -353,7 +353,7 @@ class QuicKwikTicketInteropTest {
         } finally {
             manager.shutdown();
             if (server != null) {
-                server.close();
+                KwikEndpoints.closeTestServer(server);
             }
         }
     }
@@ -391,7 +391,7 @@ class QuicKwikTicketInteropTest {
             assertTrue(QuicTlsTestSupport.clientTicketCount(settings, address.getPort()) > 0);
             trace.reset();
             if (!accept) {
-                server.close();
+                KwikEndpoints.closeTestServer(server);
                 server = ticketServer(new DatagramSocket(address), version, trace, false);
             }
             settings.setEarlyData(net.hasor.neta.channel.transport.quic.QuicEarlyData.bidirectional("resumption-".getBytes(US_ASCII)));
@@ -421,7 +421,7 @@ class QuicKwikTicketInteropTest {
         } finally {
             manager.shutdown();
             if (server != null) {
-                server.close();
+                KwikEndpoints.closeTestServer(server);
             }
         }
     }

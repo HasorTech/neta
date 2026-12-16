@@ -6,10 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec;
-import java.util.List;
 import net.hasor.cobble.ObjectUtils;
-import net.hasor.cobble.io.IOUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufUtils;
+import net.hasor.neta.bytebuf.QueueByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoStatus;
@@ -65,84 +65,27 @@ public class LimitFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
-        if (src.hasMore() && !dst.hasSlot()) {
+        if (!CodecHandlerUtils.hasFrameInput(src)) {
+            return ProtoStatus.Next;
+        }
+
+        if (!dst.hasSlot()) {
             return ProtoStatus.Stop;
         }
 
-        if (src.hasMore()) {
-            boolean hasSlot = true;
-            List<ByteBuf> peekAll = src.peekMessage(src.queueSize());
-            ByteBuf dstBuf = null;
-
-            int offerDataSize = 0;
-
-            for (ByteBuf buf : peekAll) {
-                while (buf.readableBytes() > 0 && hasSlot) {
-                    if (dstBuf == null) {
-                        dstBuf = context.byteBufAllocator().buffer(this.minLength, this.maxLength);
-                    }
-
-                    copy(buf, dstBuf, this.maxLength);
-                    if (dstBuf.writerIndex() == this.maxLength) {
-                        dstBuf.markWriter();
-                        if (!CodecHandlerUtils.offerOwnedBuffer(dst, dstBuf)) {
-                            hasSlot = false;
-                            dstBuf = null;
-                            break;
-                        }
-
-                        offerDataSize += dstBuf.readableBytes();
-                        hasSlot = dst.hasSlot();
-                        dstBuf = null;
-                    }
+        QueueByteBuf input = ByteBufUtils.queueBuffer(src);
+        try {
+            while (input.readableBytes() >= this.minLength && dst.hasSlot()) {
+                int length = Math.min(input.readableBytes(), this.maxLength);
+                ByteBuf frame = context.byteBufAllocator().buffer(length, this.maxLength);
+                if (!CodecHandlerUtils.offerFrame(input, length, frame, dst)) {
+                    break;
                 }
+                input.skipReadableBytes(length);
             }
-
-            // flash last (minLength)
-            if (dstBuf != null) {
-                if (dstBuf.writerIndex() >= this.minLength && hasSlot) {
-                    dstBuf.markWriter();
-                    if (CodecHandlerUtils.offerOwnedBuffer(dst, dstBuf)) {
-                        offerDataSize += dstBuf.readableBytes();
-                        dstBuf = null;
-                    }
-                }
-                IOUtils.closeQuietly(dstBuf);
-            }
-
-            // flash last
-            if (offerDataSize < this.minLength) {
-                for (ByteBuf buf : peekAll) {
-                    buf.resetReader();
-                }
-            } else {
-                for (ByteBuf buf : peekAll) {
-                    buf.resetReader();
-                    int bufSize = buf.readableBytes();
-                    if (bufSize < offerDataSize) {
-                        offerDataSize -= bufSize;
-                        buf.skipReadableBytes(bufSize);
-                        buf.markReader();
-                        src.skipMessage(1);
-                    } else if (bufSize > offerDataSize) {
-                        buf.skipReadableBytes(offerDataSize);
-                        buf.markReader();
-                        break;
-                    } else {
-                        buf.skipReadableBytes(offerDataSize);
-                        buf.markReader();
-                        src.skipMessage(1);
-                        break;
-                    }
-                }
-            }
+            return ProtoStatus.Next;
+        } finally {
+            CodecHandlerUtils.commitFrames(input);
         }
-
-        return ProtoStatus.Next;
-    }
-
-    private int copy(ByteBuf src, ByteBuf dst, int maxLength) {
-        int wlen = Math.min(src.readableBytes(), maxLength - dst.writerIndex());
-        return src.readBuffer(dst, wlen);
     }
 }

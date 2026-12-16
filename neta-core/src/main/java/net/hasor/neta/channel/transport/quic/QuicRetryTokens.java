@@ -131,10 +131,6 @@ final class QuicRetryTokens {
         return cipher;
     }
 
-    synchronized boolean isKeyErased() {
-        return Arrays.equals(this.key, new byte[this.key.length]);
-    }
-
     synchronized void close() {
         if (!this.closed) {
             this.closed = true;

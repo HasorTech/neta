@@ -146,12 +146,16 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
     public void deferredFailureRetainsItsCause() throws Throwable {
         CompletableFuture<CompletableFuture<Void>> finalization = new CompletableFuture<>();
         try (Fixture fixture = deferredFixture(finalization, new ArrayList<>(), new AtomicInteger())) {
+            CompletableFuture<Void> closed = new CompletableFuture<>();
+            fixture.channel.onClose(channel -> closed.complete(null));
             Future<NetChannel> shutdown = fixture.channel.shutdownInput();
             finalization.get(3, TimeUnit.SECONDS);
             SoInputCloseException failure = new SoInputCloseException("Rejected final input");
             finalization.get(3, TimeUnit.SECONDS).completeExceptionally(failure);
 
             assertSame(failure, assertThrows(ExecutionException.class, () -> shutdown.get(3, TimeUnit.SECONDS)).getCause());
+            // The input failure is published before the channel starts closing.
+            closed.get(3, TimeUnit.SECONDS);
             assertTrue(fixture.channel.isClose());
         }
     }

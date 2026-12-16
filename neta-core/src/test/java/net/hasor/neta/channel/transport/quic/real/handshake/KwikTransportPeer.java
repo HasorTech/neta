@@ -8,6 +8,7 @@ import java.net.DatagramSocket;
 import java.nio.ByteBuffer;
 import java.security.KeyStore;
 import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -61,6 +62,13 @@ public final class KwikTransportPeer extends TlsServerEngineFactory {
         this.tickets = tickets;
         this.preferredVersion = preferredVersion;
         this.engineSetup = engineSetup;
+    }
+
+    /** Use a single-packet server handshake when a test needs the initial congestion window. */
+    public static X509Certificate useCompactServerCertificate(SslCertConfig ssl) {
+        ssl.setPrivateKeyDirect(KwikTlsCertificates.ecKey);
+        ssl.setCertChainDirect(new X509Certificate[] { KwikTlsCertificates.ecCertificate });
+        return KwikTlsCertificates.ecCertificate;
     }
 
     public static void configureClientTransportParameters(QuicClientConnection client, QuicVersion version, Consumer<TransportParameters> configure) throws Exception {

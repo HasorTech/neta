@@ -60,8 +60,6 @@ import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 class QuicChannelAsync implements AsyncChannel {
     private static final Logger                          logger            = Logger.getLogger(QuicChannelAsync.class);
     private final        long                            channelId;
-    private final        SocketAddress                   localAddress;
-    private final        boolean                         clientMode;
     private final        QuicSoConfig                    quicSoConfig;
     //
     private final        DatagramChannel                 ownerUdp;
@@ -71,9 +69,9 @@ class QuicChannelAsync implements AsyncChannel {
     private final        SoContextService                context;
     private final        QuicAsyncChannelHandshake       handshake;
     //
-    private final        AtomicBoolean                   closed;
+    // Writes are serialized on this connection. Stream and DATAGRAM initializers also read it outside the lock.
+    private volatile     boolean                         closed;
     //
-    private final        Set<Long>                       streamIds;
     private final        Map<Long, QuicStreamChannel>    streamMap;
     private final        Map<Long, QuicStreamState>      streamStates;
     private final        QuicRetiredStreams              retiredStreams    = new QuicRetiredStreams();
@@ -81,7 +79,6 @@ class QuicChannelAsync implements AsyncChannel {
     // ── ACK, Loss Detection, Congestion Control, Flow Control
     private final        QuicAckTracker                  ackTracker;
     private final        QuicSentPacketTracker           sentPacketTracker;
-    private final        QuicCongestionControl           congestionControl;
     private final        QuicFlowControl                 flowControl;
     //
     // ── Stream Reassembly
@@ -111,7 +108,6 @@ class QuicChannelAsync implements AsyncChannel {
     private final        Map<Long, QuicMessageWriteTask> messageWriters    = new HashMap<>();
     private final        QuicSendPriority                sendPriority      = new QuicSendPriority();
     static final         int                             FLOW_BLOCKED      = -2;
-    final                QuicLocalTransportParameters    localParameters;
     private final        QuicStreamLimits                streamLimits;
     private final        QuicConnectionCredit            credit;
     private final        QuicBlockedWriters              blockedWriters;
@@ -163,10 +159,9 @@ class QuicChannelAsync implements AsyncChannel {
             SoContextService context, ProtoInitializer initializer, QuicListen listen,//
             QuicAsyncChannelHandshake handshake) {
         this.channelId = context.nextID();
-        this.localAddress = handshakeData.getLocalAddr();
         this.paths = new QuicPaths(new QuicPeerPath(ownerUdp, handshakeData.getLocalAddr(), handshakeData.getRemoteAddr(), new QuicPathValidator()));
-        this.clientMode = listen == null;
-        this.streamNumbers = new QuicStreamIds(this.clientMode);
+        boolean clientMode = listen == null;
+        this.streamNumbers = new QuicStreamIds(clientMode);
         this.quicSoConfig = soConfig;
         this.ownerUdp = ownerUdp;
         this.forListen = listen;
@@ -175,18 +170,16 @@ class QuicChannelAsync implements AsyncChannel {
         this.handshake = handshake;
         this.paths.active().lastLocalCid = handshake.getLocalCid();
         this.clientMigration = new QuicClientMigration(this, this.paths, handshakeData.preferredAddress);
-        this.closed = new AtomicBoolean(false);
         this.lastActivityTime = System.currentTimeMillis();
         this.idleTimer = handshake.connectionIdleTimer(handshakeData.getPeerMaxIdleTimeout());
         //
         QuicTlsEngine tls = handshake.getTlsEngine();
-        this.localParameters = handshake.localParameters;
+        QuicLocalTransportParameters localParameters = handshake.localParameters;
         long peerLimit = handshakeData.getDatagramMaxDataSize();
-        long localLimit = tls == null ? Math.min(peerLimit, soConfig.getTpInitialDatagramFrameMaxData()) : this.localParameters.getDatagramFrameSize();
-        this.datagrams = new QuicDatagramEndpoint(this, this.closed, context, initializer, soConfig, localLimit, tls == null ? localLimit : peerLimit);
-        this.streamLimits = new QuicStreamLimits(handshakeData, this.localParameters);
+        long localLimit = tls == null ? Math.min(peerLimit, soConfig.getTpInitialDatagramFrameMaxData()) : localParameters.getDatagramFrameSize();
+        this.datagrams = new QuicDatagramEndpoint(this, localLimit, tls == null ? localLimit : peerLimit);
+        this.streamLimits = new QuicStreamLimits(handshakeData, localParameters);
         //
-        this.streamIds = ConcurrentHashMap.newKeySet();
         this.streamMap = new ConcurrentHashMap<>();
         this.streamStates = new ConcurrentHashMap<>();
         //
@@ -194,12 +187,11 @@ class QuicChannelAsync implements AsyncChannel {
         this.ackTracker = new QuicAckTracker();
         this.sentPacketTracker = handshake.getSentPacketTracker();
         this.sentPacketTracker.setApplicationAckDelay(handshake.getPeerMaxAckDelay());
-        this.congestionControl = this.sentPacketTracker.getCongestionControl();
         long probeLimit = Math.min(handshakeData.getPeerMaxUdpPayloadSize(), QuicPathMtuDiscovery.CONSERVATIVE_UDP_LIMIT);
         this.pathMtu = tls != null && probeLimit > QuicPathValidator.MIN_PATH_DATAGRAM && QuicProvider.preventsIpFragmentation(ownerUdp) ? new QuicPathMtuDiscovery(probeLimit, () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()), this.sentPacketTracker::getApplicationProbeTimeout) : null;
-        this.flowControl = new QuicFlowControl(this.localParameters.getMaxData());
+        this.flowControl = new QuicFlowControl(localParameters.getMaxData());
 
-        this.credit = new QuicConnectionCredit(handshakeData.getPeerMaxData(), this.localParameters.getMaxData(), this.flowControl);
+        this.credit = new QuicConnectionCredit(handshakeData.getPeerMaxData(), localParameters.getMaxData(), this.flowControl);
         this.blockedWriters = new QuicBlockedWriters(this, this.credit);
         this.postHandshakeCrypto = new QuicPostHandshakeCrypto(clientMode, this.handshake.isSslEnabled());
         this.cidManager = new QuicConnectionIdManager(handshake.getLocalCid(), handshake.getRemoteCid(), handshake.getLocalCid().length, handshake.getPeerStatelessResetToken(), handshake.initialCidUsedAddress(), ownerUdp, handshakeData.preferredConnectionId, handshakeData.preferredResetToken);
@@ -289,31 +281,33 @@ class QuicChannelAsync implements AsyncChannel {
                 idleTask = null;
                 expired = isOpen() && idleTimer.remainingMillis(sentPacketTracker.getApplicationProbeTimeout()) == 0;
                 if (expired) {
-                    closed.set(true);
+                    closed = true;
                 }
             }
             if (expired) {
-                finishSilentClose(new QuicIdleTimeoutException("QUIC negotiated connection idle timeout", true));
+                var timeout = new QuicIdleTimeoutException("QUIC negotiated connection idle timeout", true);
+                finishClose(timeout, timeout, false);
             } else {
                 scheduleIdle(checkStreamIdleTimeouts());
             }
         }
     }
 
-    private void finishSilentClose(SoException failure) {
-        releaseRecovery(failure, false);
+    // The caller claims closure under the connection lock. Complete callbacks outside it.
+    // Pending operations get their original failure. Only errors are published to pipelines.
+    private void finishClose(Throwable cause, SoException notification, boolean retainCloseRoutes) {
         try {
-            notifyAllChannelsException(failure);
+            releaseRecovery(cause, retainCloseRoutes);
+            if (notification != null) {
+                notifyAllChannelsException(notification);
+            }
         } finally {
-            if (this.clientMode) {
+            // Server connections share the listener's UDP socket.
+            if (isClientMode()) {
                 IOUtils.closeQuietly(this.ownerUdp);
             }
             closeAllStreams();
         }
-    }
-
-    private void releaseRecovery(Throwable cause) {
-        releaseRecovery(cause, true);
     }
 
     private void releaseRecovery(Throwable cause, boolean retainCloseRoutes) {
@@ -329,7 +323,8 @@ class QuicChannelAsync implements AsyncChannel {
         long terminalDeadline;
         synchronized (this) {
             if (retainCloseRoutes) {
-                terminalDeadline = this.packetSender.closingResponse() == null ? QuicCloseExpiry.deadlineAfter(this.sentPacketTracker.getBackedOffApplicationProbeTimeout()) : this.packetSender.closingResponse().deadline;
+                QuicClosingResponse response = this.packetSender.closingResponse();
+                terminalDeadline = response != null ? response.deadline : QuicCloseExpiry.deadlineAfter(this.sentPacketTracker.getBackedOffApplicationProbeTimeout());
             } else {
                 terminalDeadline = System.nanoTime();
             }
@@ -458,7 +453,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     public boolean isClientMode() {
-        return this.clientMode;
+        return this.forListen == null;
     }
 
     @Override
@@ -479,18 +474,10 @@ class QuicChannelAsync implements AsyncChannel {
         this.clientMigration.probePreferredAddress();
     }
 
-    QuicPeerPath incomingPath(SocketAddress address) {
-        return incomingPath(this.ownerUdp, this.localAddress, address);
-    }
-
-    synchronized QuicPeerPath incomingPath(DatagramChannel socket, SocketAddress address) {
-        return incomingPath(socket, QuicPeerPath.localAddressOf(socket), address);
-    }
-
     synchronized QuicPeerPath incomingPath(DatagramChannel socket, SocketAddress local, SocketAddress address) {
         QuicPeerPath previousAlternate = this.paths.alternate();
         QuicPeerPath incoming = this.paths.incoming(socket, local, address);
-        if (!this.clientMode && previousAlternate != null && previousAlternate != this.paths.alternate() && !isLiveControlPath(previousAlternate)) {
+        if (!isClientMode() && previousAlternate != null && previousAlternate != this.paths.alternate() && !isLiveControlPath(previousAlternate)) {
             // Dispatch starts recovery after accounting for the incoming packet on its path.
             this.recovery.enqueue(retireUnusedPathCids());
         }
@@ -545,7 +532,7 @@ class QuicChannelAsync implements AsyncChannel {
             boolean sameIp = this.paths.active().socket == path.socket && this.paths.active().local.equals(path.local) && this.paths.active().address instanceof InetSocketAddress previous && path.address instanceof InetSocketAddress next && previous.getAddress() != null && previous.getAddress().equals(next.getAddress());
             if (this.pathMtu != null) {
                 this.pathMtu.reset();
-                this.congestionControl.updateMaxDatagramSize(this.pathMtu.currentSize());
+                getCongestionControl().updateMaxDatagramSize(this.pathMtu.currentSize());
             }
             this.sentPacketTracker.selectPath(sameIp);
             path.resetOnAddressValidation = !sameIp;
@@ -574,14 +561,15 @@ class QuicChannelAsync implements AsyncChannel {
             this.paths.commitFailure();
             if (!signalClose) {
                 // RFC 9000 §9.3.2: discard connection state if there is no validated path to resume.
-                this.closed.set(true);
+                this.closed = true;
             }
         }
         String reason = "No validated QUIC path available";
         if (signalClose) {
             closeWithError(QuicErrorCode.NO_VIABLE_PATH, reason, null);
         } else {
-            finishSilentClose(new QuicConnectionCloseException(QuicErrorCode.NO_VIABLE_PATH, reason));
+            var failure = new QuicConnectionCloseException(QuicErrorCode.NO_VIABLE_PATH, reason);
+            finishClose(failure, failure, false);
         }
     }
 
@@ -616,7 +604,7 @@ class QuicChannelAsync implements AsyncChannel {
         QuicPeerPath previous;
         List<byte[]> retireCids;
         synchronized (this) {
-            if (this.closed.get() || this.paths.failed() || this.paths.active() != path) {
+            if (this.closed || this.paths.failed() || this.paths.active() != path) {
                 return;
             }
             long ptoMillis = Math.max(path.priorPathPtoMillis, this.sentPacketTracker.getPathValidationProbeTimeout());
@@ -717,7 +705,7 @@ class QuicChannelAsync implements AsyncChannel {
      * Returns the congestion controller of the current connection.
      */
     QuicCongestionControl getCongestionControl() {
-        return this.congestionControl;
+        return this.sentPacketTracker.getCongestionControl();
     }
 
     /**
@@ -769,7 +757,7 @@ class QuicChannelAsync implements AsyncChannel {
      * Returns whether the current connection has been closed.
      */
     boolean isClosed() {
-        return this.closed.get();
+        return this.closed;
     }
 
     synchronized boolean handleTerminalDatagram(SocketAddress source, int size) {
@@ -779,7 +767,7 @@ class QuicChannelAsync implements AsyncChannel {
     synchronized boolean handleTerminalDatagram(SocketAddress local, SocketAddress source, int size) {
         QuicClosingResponse response = this.packetSender.closingResponse();
         if (response == null) {
-            return this.closed.get();
+            return this.closed;
         }
         response.reply(this.ownerUdp, local, source, size);
         return true;
@@ -830,26 +818,12 @@ class QuicChannelAsync implements AsyncChannel {
     void enterDraining(QuicConnectionCloseException cause) {
         synchronized (this) {
             this.packetSender.clearClosingResponse();
-            if (!this.closed.compareAndSet(false, true)) {
+            if (this.closed) {
                 return;
             }
+            this.closed = true;
         }
-        releaseRecovery(cause);
-        try {
-            notifyAllChannelsException(cause);
-        } finally {
-            if (this.clientMode) {
-                IOUtils.closeQuietly(this.ownerUdp);
-            }
-            closeAllStreams();
-        }
-    }
-
-    /**
-     * Returns the number of active streams on the current connection.
-     */
-    int retainedStreamStateCount() {
-        return this.streamStates.size();
+        finishClose(cause, cause, true);
     }
 
     synchronized long releasedReceiveCredit() {
@@ -858,10 +832,6 @@ class QuicChannelAsync implements AsyncChannel {
 
     synchronized int retainedReassemblers() {
         return this.streamInput.size();
-    }
-
-    synchronized boolean hasReassembler(long streamId) {
-        return this.streamInput.get(streamId) != null;
     }
 
     int retainedReceivePages() {
@@ -919,7 +889,7 @@ class QuicChannelAsync implements AsyncChannel {
      * Applies transport parameters negotiated from the peer's handshake data.
      */
     public void updateInitConfigData(QuicInitConfigData initConfigData) {
-        if (this.closed.get() || initConfigData == null) {
+        if (this.closed || initConfigData == null) {
             return;
         }
 
@@ -931,7 +901,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     public Set<Long> getStreamIds() {
-        return Collections.unmodifiableSet(this.streamIds);
+        return Collections.unmodifiableSet(this.streamStates.keySet());
     }
 
     boolean isStreamChannelMode() {
@@ -943,7 +913,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     public QuicStreamChannel findStream(long streamId) {
-        return this.streamMap.getOrDefault(streamId, null);
+        return this.streamMap.get(streamId);
     }
 
     PreparedQuicMessage prepareMessageWrite(QuicMessage message) throws Throwable {
@@ -971,8 +941,7 @@ class QuicChannelAsync implements AsyncChannel {
                 if (state != null) {
                     return state;
                 }
-                boolean clientInitiated = (streamId & 0x01) == 0;
-                if (this.clientMode != clientInitiated && (streamId < 0 || (streamId & 2) != 0 || !this.streamNumbers.wasPeerOpened(streamId))) {
+                if (!isLocalStream(streamId) && (streamId < 0 || (streamId & 2) != 0 || !this.streamNumbers.wasPeerOpened(streamId))) {
                     throw new IllegalStateException("Peer-initiated stream " + streamId + " has not been opened yet.");
                 }
                 return registerStreamStateLocked(streamId, false);
@@ -991,7 +960,7 @@ class QuicChannelAsync implements AsyncChannel {
                 if (state == null) {
                     state = registerStreamStateLocked(streamId, false);
                 }
-                if (this.handshake.isSslEnabled() && this.clientMode != ((streamId & 1) == 0)) {
+                if (this.handshake.isSslEnabled() && !isLocalStream(streamId)) {
                     this.streamNumbers.recordPeerOpen(streamId);
                 }
                 return state;
@@ -1006,21 +975,21 @@ class QuicChannelAsync implements AsyncChannel {
         if (!this.handshake.isSslEnabled() || streamId < 0 || this.streamStates.containsKey(streamId)) {
             return;
         }
-        boolean local = this.clientMode == ((streamId & 1) == 0);
+        boolean local = isLocalStream(streamId);
         boolean uni = (streamId & 2) != 0;
         if (uni && local != (frameType == QuicFrameType.RESET_STREAM)) {
             return;
         }
         synchronized (this.streamMap) {
             boolean opened = local ? localStreamWasOpened(streamId) : this.streamNumbers.wasPeerOpened(streamId);
-            if (opened && !this.retiredStreams.contains(streamId)) {
+            if (opened && !hasRetiredStream(streamId)) {
                 registerStreamStateLocked(streamId, false);
             }
         }
     }
 
     private void checkStreamLimitBeforeRegistration(long streamId) {
-        if (streamId >= 0 && streamId <= MAX_STREAM_ID && this.handshake.isSslEnabled() && this.clientMode == ((streamId & 1) == 0)) {
+        if (streamId >= 0 && streamId <= MAX_STREAM_ID && this.handshake.isSslEnabled() && isLocalStream(streamId)) {
             checkLocalStreamLimit(streamId, (streamId & 2) == 0);
         }
     }
@@ -1066,7 +1035,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     private QuicStreamState registerStreamStateLocked(long streamId, boolean failIfExists) throws Throwable {
-        if (this.closed.get()) {
+        if (this.closed) {
             throw new SoCloseException("Channel is closed");
         }
 
@@ -1078,11 +1047,10 @@ class QuicChannelAsync implements AsyncChannel {
             return existing;
         }
 
-        if (this.retiredStreams.contains(streamId)) {
+        if (hasRetiredStream(streamId)) {
             throw new IllegalStateException("QUIC stream " + streamId + " is retired");
         }
-        boolean clientInitiated = (streamId & 0x01) == 0;
-        boolean locallyInitiated = (this.clientMode == clientInitiated);
+        boolean locallyInitiated = isLocalStream(streamId);
         boolean bidi = (streamId & 0x02) == 0;
         if (streamId < 0 || streamId > MAX_STREAM_ID) {
             throw new IllegalArgumentException("QUIC stream ID is outside the 62-bit range");
@@ -1104,7 +1072,6 @@ class QuicChannelAsync implements AsyncChannel {
             this.streamNumbers.reserveLocal(streamId);
         }
         this.streamStates.put(streamId, streamState);
-        this.streamIds.add(streamId);
         if (isMessageMuxMode() && this.handshake.isSslEnabled()) {
             armStreamIdle();
         }
@@ -1140,7 +1107,7 @@ class QuicChannelAsync implements AsyncChannel {
         try {
             checkStreamLimitBeforeRegistration(streamId);
             synchronized (this.streamMap) {
-                if (this.closed.get()) {
+                if (this.closed) {
                     throw new SoCloseException("Channel is closed");
                 }
                 if (streamId < 0) {
@@ -1169,34 +1136,30 @@ class QuicChannelAsync implements AsyncChannel {
 
     private QuicStreamChannel initializeRegisteredStream(QuicStreamState state, QuicStopSendingException stop) {
         StreamCreation creation;
-        boolean initialize = false;
         synchronized (this.streamMap) {
             QuicStreamChannel stream = this.streamMap.get(state.streamId);
             if (stream != null) {
                 return stream;
             }
-            if (this.closed.get()) {
+            if (this.closed) {
                 return null;
             }
             creation = this.streamCreations.get(state.streamId);
-            if (creation == null) {
-                creation = new StreamCreation();
-                this.streamCreations.put(state.streamId, creation);
-                initialize = true;
-            } else {
+            if (creation != null) {
                 if (stop != null) {
                     creation.pendingStop = stop;
                     creation.peerInputPending = true;
                 }
                 return null;
             }
+
+            creation = new StreamCreation();
+            this.streamCreations.put(state.streamId, creation);
         }
 
-        if (initialize) {
-            initializeStreamChannel(state, creation, null);
-        }
+        initializeStreamChannel(state, creation, null);
         QuicStreamChannel result = creation.future.getResult();
-        if (result == null && creation.future.isDone() && !this.closed.get()) {
+        if (result == null && creation.future.isDone() && !this.closed) {
             closeWithError(QuicErrorCode.INTERNAL_ERROR, "Cannot configure QUIC stream", null);
         }
         return result;
@@ -1218,7 +1181,7 @@ class QuicChannelAsync implements AsyncChannel {
             }
             this.context.initChannel(stream, true);
             synchronized (this.streamMap) {
-                if (stream.isClose() || this.closed.get() || this.streamCreations.get(state.streamId) != creation || this.streamStates.get(state.streamId) != state) {
+                if (stream.isClose() || this.closed || this.streamCreations.get(state.streamId) != creation || this.streamStates.get(state.streamId) != state) {
                     throw new SoCloseException("Connection or stream closed while creating a stream channel");
                 }
                 pendingReset = creation.pendingReset;
@@ -1235,16 +1198,16 @@ class QuicChannelAsync implements AsyncChannel {
             } catch (Throwable callbackFailure) {
                 logger.error("QUIC stream initialization listener threw", callbackFailure);
             }
-            if (creation.pendingStop != null && !this.closed.get()) {
-                this.context.notifySndChannelException(stream.getChannelId(), false, creation.pendingStop);
+            if (creation.pendingStop != null && !this.closed) {
+                this.context.notifySndChannelException(stream, creation.pendingStop);
             }
             QuicStreamReassembler pending = this.streamInput.get(state.streamId);
             if (pending != null) {
                 this.streamInput.deliver(state.streamId, state, pending, stream);
                 sendReceiveCredits(state);
             }
-            if (pendingReset != null && !this.closed.get()) {
-                this.context.notifyRcvChannelException(stream.getChannelId(), false, pendingReset);
+            if (pendingReset != null && !this.closed) {
+                this.context.notifyRcvChannelException(stream, pendingReset);
                 finishReceiveDelivery(state);
             }
         } catch (Throwable failure) {
@@ -1268,17 +1231,17 @@ class QuicChannelAsync implements AsyncChannel {
             } catch (Throwable callbackFailure) {
                 logger.error("QUIC stream initialization failure listener threw", callbackFailure);
             }
-            if (peerInputPending && !this.closed.get()) {
+            if (peerInputPending && !this.closed) {
                 closeWithError(QuicErrorCode.INTERNAL_ERROR, "Stream initialization failed with pending peer data", null);
             }
         }
     }
 
     private static final class StreamCreation {
-        final Thread                         owner  = Thread.currentThread();
         final BasicFuture<QuicStreamChannel> future = new BasicFuture<>();
         QuicStreamResetException pendingReset;
         QuicStopSendingException pendingStop;
+        // A STREAM can arrive while the initializer runs, before its data reaches the reassembler.
         boolean                  peerInputPending;
     }
 
@@ -1293,7 +1256,7 @@ class QuicChannelAsync implements AsyncChannel {
 
     @Override
     public boolean isOpen() {
-        return !this.closed.get() && this.ownerUdp.isOpen();
+        return !this.closed && this.ownerUdp.isOpen();
     }
 
     @Override
@@ -1333,22 +1296,17 @@ class QuicChannelAsync implements AsyncChannel {
             sendProtectedClose(QuicErrorCode.NO_ERROR, 0, frame, new SoCloseException("QUIC connection closed"), null);
             return;
         }
-        boolean closing;
         synchronized (this) {
-            closing = this.closed.compareAndSet(false, true);
-        }
-        if (closing) {
-            releaseRecovery(new SoCloseException("QUIC connection closed"));
-            // On the client side, ownerUdp belongs exclusively to this QUIC connection.
-            // On the server side, ownerUdp is a shared DatagramChannel managed by NetListen/UdpAsyncServerChannel.
-            if (this.clientMode) {
-                IOUtils.closeQuietly(this.ownerUdp);
+            if (this.closed) {
+                return;
             }
-            closeAllStreams();
+            this.closed = true;
         }
+
+        finishClose(new SoCloseException("QUIC connection closed"), null, true);
     }
 
-    private Future<?> closeAllStreams() {
+    private void closeAllStreams() {
         final QuicDatagramChannel localDatagramChannel;
         final QuicStreamChannel[] localStreams;
         final List<StreamCreation> creatingStreams;
@@ -1362,7 +1320,6 @@ class QuicChannelAsync implements AsyncChannel {
             this.streamMap.clear();
             this.streamStates.clear();
             this.retiredStreams.clear();
-            this.streamIds.clear();
         }
 
         for (StreamCreation creation : creatingStreams) {
@@ -1378,39 +1335,44 @@ class QuicChannelAsync implements AsyncChannel {
             this.sendPriority.clear();
         }
 
-        // Phase 1: close the connection-level QuicChannel.
-        // Phase 2: submit independent close tasks for each child channel so they can run concurrently.
-        return submitChannelClose(this.quicChannel).onFinal(f -> {
+        // A failed initializer leaves no application channel or children to close.
+        QuicChannel parent = this.quicChannel;
+        if (parent == null) {
+            return;
+        }
+
+        // Close the parent first, then schedule its children independently.
+        submitChannelClose(parent, () -> {
             for (QuicStreamChannel stream : localStreams) {
-                submitChannelClose(stream);
+                submitChannelClose(stream, null);
             }
             if (localDatagramChannel != null) {
-                submitChannelClose(localDatagramChannel);
+                submitChannelClose(localDatagramChannel, null);
             }
         });
     }
 
-    private Future<?> submitChannelClose(NetChannel channel) {
-        Future<?> submitted = this.context.submitSoTask(new CloseQuicChannelTask(channel), channel);
-        BasicFuture<NetChannel> closedChannel = new BasicFuture<>();
-        submitted.onFinal(result -> {
-            if (result.getCause() == null && !result.isCancelled()) {
-                closedChannel.completed(channel);
-                return;
+    private void submitChannelClose(NetChannel channel, Runnable afterClose) {
+        Runnable close = () -> {
+            try {
+                channel.closeNow();
+            } catch (Throwable error) {
+                logger.error("Failed to close QUIC channel", error);
             }
-            // Executor shutdown can reject close tasks. Run cleanup on another worker so a
-            // caller holding a stream monitor never closes the parent synchronously.
-            ForkJoinPool.commonPool().execute(() -> {
-                try {
-                    channel.closeNow();
-                    closedChannel.completed(channel);
-                } catch (Throwable error) {
-                    logger.error("Failed to close QUIC channel after task rejection", error);
-                    closedChannel.failed(error);
-                }
-            });
+        };
+        this.context.submitSoTask(new SimpleTask(close), channel).onFinal(result -> {
+            if (result.getCause() != null || result.isCancelled()) {
+                // A rejected task must not close the parent on a caller holding a stream monitor.
+                ForkJoinPool.commonPool().execute(() -> {
+                    close.run();
+                    if (afterClose != null) {
+                        afterClose.run();
+                    }
+                });
+            } else if (afterClose != null) {
+                afterClose.run();
+            }
         });
-        return closedChannel;
     }
 
     //
@@ -1459,7 +1421,7 @@ class QuicChannelAsync implements AsyncChannel {
         boolean closing;
         Exception failure = null;
         synchronized (this) {
-            closing = !this.closed.get();
+            closing = !this.closed;
             if (closing) {
                 try {
                     if (!this.handshake.closeBeforeConfirmation(errorCode, triggeringFrame, frame) && (!this.handshake.canUseApplicationData() || sendFrameLocked(frame) == 0)) {
@@ -1468,7 +1430,7 @@ class QuicChannelAsync implements AsyncChannel {
                 } catch (Exception error) {
                     failure = error;
                 }
-                this.closed.set(true);
+                this.closed = true;
             } else {
                 failure = new SoCloseException("Channel is closed");
             }
@@ -1478,17 +1440,7 @@ class QuicChannelAsync implements AsyncChannel {
                 if (failure instanceof QuicException && ((QuicException) failure).getErrorCode() == QuicErrorCode.AEAD_LIMIT_REACHED) {
                     failOutput(failure);
                 } else {
-                    try {
-                        releaseRecovery(cause);
-                        if (cause instanceof QuicConnectionCloseException error) {
-                            notifyAllChannelsException(error);
-                        }
-                    } finally {
-                        if (this.clientMode) {
-                            IOUtils.closeQuietly(this.ownerUdp);
-                        }
-                        closeAllStreams();
-                    }
+                    finishClose(cause, cause instanceof QuicConnectionCloseException error ? error : null, true);
                 }
             }
         } finally {
@@ -1617,13 +1569,13 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     static class PreparedQuicMessage {
-        private final QuicStreamState state;
-        private final byte[]          data;
-        private final boolean         fin;
-        private       int             offset;
+        private final long    streamId;
+        private final byte[]  data;
+        private final boolean fin;
+        private       int     offset;
 
         private PreparedQuicMessage(QuicStreamState state, byte[] data, boolean fin) {
-            this.state = state;
+            this.streamId = state.streamId;
             this.data = data;
             this.fin = fin;
         }
@@ -1633,12 +1585,13 @@ class QuicChannelAsync implements AsyncChannel {
         }
 
         long streamId() {
-            return this.state.streamId;
+            return this.streamId;
         }
 
         int write(QuicChannelAsync connection, NetChannel channel, PacingRetry retry) throws Exception {
-            retry.offeredBytes = this.data.length - this.offset;
-            int sent = connection.sendStreamBytes(channel, this.state.streamId, this.data, this.offset, this.data.length - this.offset, this.fin, retry);
+            int remaining = this.data.length - this.offset;
+            retry.offeredBytes = remaining;
+            int sent = connection.sendStreamBytes(channel, this.streamId, this.data, this.offset, remaining, this.fin, retry);
             if (sent >= 0) {
                 this.offset += sent;
             }
@@ -1704,7 +1657,7 @@ class QuicChannelAsync implements AsyncChannel {
                     }
                 }
             } catch (Exception e) {
-                this.closed.set(true);
+                this.closed = true;
                 sent = 0;
                 failure = e;
             }
@@ -1740,7 +1693,7 @@ class QuicChannelAsync implements AsyncChannel {
         int type = payload[0] & 255;
         if (QuicFrameType.isStream(type) || type == QuicFrameType.RESET_STREAM || type == QuicFrameType.STOP_SENDING || type == QuicFrameType.MAX_STREAM_DATA || type == QuicFrameType.STREAM_DATA_BLOCKED) {
             long streamId = QuicVarInt.decode(payload, 1)[0];
-            if (this.clientMode == ((streamId & 1) == 0)) {
+            if (isLocalStream(streamId)) {
                 this.streamNumbers.recordLocalOpen(streamId);
             }
         }
@@ -1773,16 +1726,16 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     private void retireTerminalStream(QuicStreamState state) {
-        if (!state.isTerminal(isReceiveOnlyStream(state.streamId))) {
+        if (!state.isTerminal(isReceiveOnlyStream(state.streamId)) || this.closed || this.streamStates.get(state.streamId) != state) {
             return;
         }
-        if (this.streamIds.remove(state.streamId)) {
-            this.retiredStreams.add(state.streamId, state.finalSize);
-            this.streamStates.remove(state.streamId, state);
-            QuicStreamChannel child = this.streamMap.remove(state.streamId);
-            if (child != null) {
-                submitChannelClose(child);
-            }
+
+        // Publish retirement before dropping the active entry so a concurrent registration cannot reopen the ID.
+        this.retiredStreams.add(state.streamId, state.finalSize);
+        this.streamStates.remove(state.streamId);
+        QuicStreamChannel child = this.streamMap.remove(state.streamId);
+        if (child != null) {
+            submitChannelClose(child, null);
         }
     }
 
@@ -1815,7 +1768,7 @@ class QuicChannelAsync implements AsyncChannel {
         }
         long[] streamId = QuicVarInt.decode(frame, 1);
         long id = streamId[0];
-        if (this.retiredStreams.contains(id)) {
+        if (hasRetiredStream(id)) {
             return true;
         }
         QuicStreamState stream = this.streamStates.get(id);
@@ -1839,7 +1792,7 @@ class QuicChannelAsync implements AsyncChannel {
         if (this.handshake.isSslEnabled()) {
             synchronized (this) {
                 QuicStreamState stream = this.streamStates.get(streamId);
-                if (stream == null && !this.retiredStreams.contains(streamId) || ((streamId & 2) != 0 && !isReceiveOnlyStream(streamId))) {
+                if (stream == null && !hasRetiredStream(streamId) || ((streamId & 2) != 0 && !isReceiveOnlyStream(streamId))) {
                     throw new IllegalStateException("QUIC stream has no initialized receive direction");
                 }
                 alreadyStopped = stream == null || stream.receiveFinished || stream.receiveStopped;
@@ -1871,8 +1824,12 @@ class QuicChannelAsync implements AsyncChannel {
         }
     }
 
+    private boolean isLocalStream(long streamId) {
+        return isClientMode() == ((streamId & 1) == 0);
+    }
+
     boolean isReceiveOnlyStream(long streamId) {
-        return (streamId & 2) != 0 && this.clientMode != ((streamId & 1) == 0);
+        return (streamId & 2) != 0 && !isLocalStream(streamId);
     }
 
     Exception sendStreamFin(long id) {
@@ -1882,7 +1839,7 @@ class QuicChannelAsync implements AsyncChannel {
             if (this.earlyOutput.deferFin(state)) {
                 return null;
             }
-            if (this.retiredStreams.contains(id) || this.handshake.isSslEnabled() && isReceiveOnlyStream(id) || state != null && (state.sendReset || state.finSent)) {
+            if (hasRetiredStream(id) || this.handshake.isSslEnabled() && isReceiveOnlyStream(id) || state != null && (state.sendReset || state.finSent)) {
                 return null;
             }
             long offset = state == null ? 0 : state.getSendOffset();
@@ -1903,7 +1860,7 @@ class QuicChannelAsync implements AsyncChannel {
         synchronized (this) {
             QuicStreamState stream = this.streamStates.get(streamId);
             if (this.handshake.isSslEnabled()) {
-                if (stream == null && useCommittedSize && this.retiredStreams.contains(streamId)) {
+                if (stream == null && useCommittedSize && hasRetiredStream(streamId)) {
                     return false;
                 }
                 if (stream == null || isReceiveOnlyStream(streamId)) {
@@ -1937,12 +1894,12 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     private boolean respondToStopSending(long streamId, long errorCode) {
-        boolean locallyInitiated = this.clientMode == ((streamId & 1) == 0);
+        boolean locallyInitiated = isLocalStream(streamId);
         if ((!locallyInitiated && (streamId & 2) != 0) || (locallyInitiated && !this.streamStates.containsKey(streamId) && !localStreamWasOpened(streamId))) {
             closeWithError(QuicErrorCode.STREAM_STATE_ERROR, QuicFrameType.STOP_SENDING, "STOP_SENDING for a stream without a send direction", null);
             return false;
         }
-        if (this.retiredStreams.contains(streamId)) {
+        if (hasRetiredStream(streamId)) {
             return false;
         }
         if (!this.streamStates.containsKey(streamId)) {
@@ -1963,7 +1920,7 @@ class QuicChannelAsync implements AsyncChannel {
     boolean isStreamSendResetOrRetired(long streamId) {
         // NetChannel can ask while holding the child monitor, so avoid acquiring the connection monitor.
         QuicStreamState state = this.streamStates.get(streamId);
-        return state != null ? state.sendReset : this.retiredStreams.contains(streamId);
+        return state != null ? state.sendReset : hasRetiredStream(streamId);
     }
 
     /** Queues a TLS post-handshake message as reliable 1-RTT CRYPTO frames. */
@@ -2017,7 +1974,7 @@ class QuicChannelAsync implements AsyncChannel {
                         throw new IOException("QUIC pending control budget exhausted");
                     }
                 } catch (Exception e) {
-                    this.closed.set(true);
+                    this.closed = true;
                     failure = e;
                     terminal = true;
                 }
@@ -2067,9 +2024,9 @@ class QuicChannelAsync implements AsyncChannel {
             if (retry != null) {
                 retry.delayNanos = 0;
             }
-            if (this.closed.get()) {
+            if (this.closed) {
                 failure = new SoCloseException("Channel is closed");
-            } else if (this.handshake == null || !this.handshake.canUseApplicationData()) {
+            } else if (!this.handshake.canUseApplicationData()) {
                 failure = new IllegalStateException("Handshake not yet established");
             } else if (QuicFrameType.isDatagram(payload[0]) && !datagramHasPriorityTurn(priority)) {
                 failure = new IOException("QUIC DATAGRAM waiting for higher-priority stream");
@@ -2089,7 +2046,7 @@ class QuicChannelAsync implements AsyncChannel {
                     }
                     failure = e;
                 } catch (Exception e) {
-                    this.closed.set(true);
+                    this.closed = true;
                     failure = e;
                     terminal = true;
                 }
@@ -2158,8 +2115,8 @@ class QuicChannelAsync implements AsyncChannel {
         return sent;
     }
 
-    void markOutputClosed() {
-        this.closed.set(true);
+    synchronized void markOutputClosed() {
+        this.closed = true;
     }
 
     void failOutput(Exception failure) {
@@ -2174,16 +2131,8 @@ class QuicChannelAsync implements AsyncChannel {
                 }
             }
         }
-        releaseRecovery(failure);
-        QuicException qe = failure instanceof QuicException ? (QuicException) failure : new QuicException(QuicErrorCode.INTERNAL_ERROR, "QUIC output failed: " + failure.getMessage(), failure);
-        try {
-            notifyAllChannelsException(qe);
-        } finally {
-            if (this.clientMode) {
-                IOUtils.closeQuietly(this.ownerUdp);
-            }
-            closeAllStreams();
-        }
+        QuicException error = failure instanceof QuicException quic ? quic : new QuicException(QuicErrorCode.INTERNAL_ERROR, "QUIC output failed: " + failure.getMessage(), failure);
+        finishClose(failure, error, true);
     }
 
     /**
@@ -2195,7 +2144,7 @@ class QuicChannelAsync implements AsyncChannel {
         Exception failure = null;
         boolean terminal = false;
         synchronized (this) {
-            if (this.closed.get() || !this.handshake.canUseApplicationData()) {
+            if (!isOpen() || !this.handshake.canUseApplicationData()) {
                 failure = new IllegalStateException("Connection not established");
             } else if (this.pings.count() >= MAX_PENDING_PINGS) {
                 failure = new IOException("QUIC pending PING budget exhausted");
@@ -2205,13 +2154,14 @@ class QuicChannelAsync implements AsyncChannel {
                     int sent = sendFrameLocked(QuicVarInt.encode(QuicFrameType.PING));
                     if (sent > 0) {
                         recordPingSent(ping);
-                    } else if (packetSender.pacingDelayNanos() > 0 && this.pings.waitingCount() < MAX_PENDING_PINGS) {
+                    } else if (packetSender.pacingDelayNanos() > 0 || this.paths.active().budget.awaitingAddressValidation()) {
+                        // Pacing and a migrating path can temporarily prevent the first transmission.
                         this.pings.enqueue(ping);
                     } else {
                         failure = new IOException("Failed to send PING frame");
                     }
                 } catch (Exception e) {
-                    this.closed.set(true);
+                    this.closed = true;
                     failure = e;
                     terminal = true;
                 }
@@ -2229,7 +2179,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     synchronized boolean requestKeyUpdate() throws IOException {
-        if (this.closed.get()) {
+        if (this.closed) {
             throw new IllegalStateException("The QUIC connection is closing");
         }
         return this.handshake.requestKeyUpdate();
@@ -2256,7 +2206,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     void dispatchReceivedFrames(long packetNumber, byte[] payload, byte[] destinationCid, QuicPeerPath path, long receivedAt, boolean early) {
-        if (this.closed.get()) {
+        if (this.closed) {
             return;
         }
 
@@ -2301,11 +2251,15 @@ class QuicChannelAsync implements AsyncChannel {
         QuicStreamResetException ex = new QuicStreamResetException(errorCode, streamId, finalSize);
         if (stream != null) {
             if (this.handshake.isSslEnabled()) {
+                // A response to STOP_SENDING can outlive the idle-closed child. Notify only
+                // a still-registered channel, but always finish the protocol state below.
                 stream.markPeerInputReset();
+                this.context.notifyRcvChannelException(stream, ex);
+            } else {
+                this.context.notifyRcvChannelException(stream.getChannelId(), true, ex);
             }
-            this.context.notifyRcvChannelException(stream.getChannelId(), !this.handshake.isSslEnabled(), ex);
         } else if (this.isMessageMuxMode() && this.quicChannel != null) {
-            this.context.notifyRcvChannelException(this.quicChannel.getChannelId(), false, ex);
+            this.context.notifyRcvChannelException(this.quicChannel, ex);
         }
         if (this.handshake.isSslEnabled()) {
             QuicStreamState state = this.streamStates.get(streamId);
@@ -2332,9 +2286,9 @@ class QuicChannelAsync implements AsyncChannel {
             }
         }
         if (stream != null) {
-            this.context.notifySndChannelException(stream.getChannelId(), false, ex);
+            this.context.notifySndChannelException(stream, ex);
         } else if (this.isMessageMuxMode() && this.quicChannel != null) {
-            this.context.notifySndChannelException(this.quicChannel.getChannelId(), false, ex);
+            this.context.notifySndChannelException(this.quicChannel, ex);
         }
         return true;
     }
@@ -2353,7 +2307,7 @@ class QuicChannelAsync implements AsyncChannel {
                     sendPendingAckLocked();
                 }
             } catch (Exception e) {
-                this.closed.set(true);
+                this.closed = true;
                 ackFailure = e;
             }
         }
@@ -2382,7 +2336,7 @@ class QuicChannelAsync implements AsyncChannel {
     private void sendAddressTokenForPath(QuicPeerPath path) {
         byte[] frame;
         synchronized (this) {
-            if (this.forListen == null || !this.handshake.isSslEnabled() || isClosed() || this.paths.active() != path || !path.budget.isValidated()) {
+            if (isClientMode() || !this.handshake.isSslEnabled() || isClosed() || this.paths.active() != path || !path.budget.isValidated()) {
                 return;
             }
             try {
@@ -2447,9 +2401,9 @@ class QuicChannelAsync implements AsyncChannel {
 
     boolean acceptStreamCreditControl(long streamId, int frameType) {
         boolean grantsCredit = frameType == QuicFrameType.MAX_STREAM_DATA;
-        boolean local = this.clientMode == ((streamId & 1) == 0);
+        boolean local = isLocalStream(streamId);
         boolean uni = (streamId & 2) != 0;
-        boolean known = this.streamStates.containsKey(streamId) || this.retiredStreams.contains(streamId);
+        boolean known = this.streamStates.containsKey(streamId) || hasRetiredStream(streamId);
         if (uni && local != grantsCredit || local && !known && !localStreamWasOpened(streamId)) {
             closeWithError(QuicErrorCode.STREAM_STATE_ERROR, frameType, "Invalid stream direction or unopened local stream in flow control frame", null);
             return false;
@@ -2473,13 +2427,13 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     private boolean receiveResetFinalSize(long streamId, long finalSize) {
-        boolean locallyInitiated = this.clientMode == ((streamId & 1) == 0);
+        boolean locallyInitiated = isLocalStream(streamId);
         QuicStreamState state = this.streamStates.get(streamId);
         if (locallyInitiated && ((streamId & 2) != 0 || state == null && !localStreamWasOpened(streamId))) {
             closeWithError(QuicErrorCode.STREAM_STATE_ERROR, QuicFrameType.RESET_STREAM, "RESET_STREAM for a stream without a receive side", null);
             return false;
         }
-        if (this.retiredStreams.contains(streamId)) {
+        if (hasRetiredStream(streamId)) {
             checkRetiredFinalSize(streamId, finalSize, true, QuicFrameType.RESET_STREAM);
             return false;
         }
@@ -2568,8 +2522,7 @@ class QuicChannelAsync implements AsyncChannel {
         // Receiving a STREAM frame for a locally-initiated uni stream from the peer
         // is a STREAM_STATE_ERROR (RFC 9000 §19.8).
         if ((streamId & 0x02) != 0) { // uni stream: bit 1 is set
-            boolean clientInitiated = (streamId & 0x01) == 0;
-            boolean locallyInitiated = (this.clientMode == clientInitiated);
+            boolean locallyInitiated = isLocalStream(streamId);
             if (locallyInitiated) {
                 String msg = "Received STREAM frame on locally-initiated uni stream " + streamId;
                 logger.error(msg);
@@ -2581,17 +2534,22 @@ class QuicChannelAsync implements AsyncChannel {
             }
         }
 
-        if (this.retiredStreams.contains(streamId)) {
-            return checkRetiredFinalSize(streamId, offset + dataLength, fin, frameType) ? pos + dataLength : -1;
-        }
-
         // ── Find or auto-create stream ──────────────────────────────────
         QuicStreamChannel stream = this.streamMap.get(streamId);
         QuicStreamState streamState = this.streamStates.get(streamId);
+        // Closing clears both maps. A frame already being dispatched must not reopen a
+        // peer stream or report a locally opened stream as unknown after teardown.
+        if (this.closed) {
+            return -1;
+        }
+
+        if (hasRetiredStream(streamId)) {
+            return checkRetiredFinalSize(streamId, offset + dataLength, fin, frameType) ? pos + dataLength : -1;
+        }
+
         boolean firstStreamFrame = stream == null && streamState == null;
         if (firstStreamFrame) {
-            boolean clientInitiated = (streamId & 0x01) == 0;
-            boolean locallyInitiated = (this.clientMode == clientInitiated);
+            boolean locallyInitiated = isLocalStream(streamId);
             if (!locallyInitiated || this.handshake.isSslEnabled() && localStreamWasOpened(streamId)) {
                 try {
                     if (!this.handshake.isSslEnabled() && this.isStreamChannelMode()) {
@@ -2671,7 +2629,7 @@ class QuicChannelAsync implements AsyncChannel {
                     }
                 }
                 if (stream == null && !initializing) {
-                    if (!this.closed.get()) {
+                    if (!this.closed) {
                         closeWithError(QuicErrorCode.INTERNAL_ERROR, "Stream initialization failed while receiving data", null);
                     }
                     return -1;
@@ -2688,7 +2646,7 @@ class QuicChannelAsync implements AsyncChannel {
             QuicStreamReassembler reassembler;
             boolean fragmentAccepted;
             synchronized (this) {
-                if (this.closed.get() || streamState.receiveFinished || streamState.receiveDelivered) {
+                if (this.closed || streamState.receiveFinished || streamState.receiveDelivered) {
                     return pos + dataLength;
                 }
                 reassembler = this.streamInput.forStream(streamId);
@@ -2884,28 +2842,18 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     List<byte[]> retireUnusedPathCids() {
-        return this.cidManager.retireUnusedPathCidsWithLocal((socket, local, address) -> this.paths.active().matches(socket, local, address) || this.paths.fallback() != null && this.paths.fallback().matches(socket, local, address) || !this.clientMode && this.previousPathProbe != null && this.previousPathProbe.matches(socket, local, address) || !this.clientMode && this.paths.alternate() != null && this.paths.alternate().matches(socket, local, address));
+        QuicPeerPath active = this.paths.active();
+        QuicPeerPath fallback = this.paths.fallback();
+        QuicPeerPath previous = isClientMode() ? null : this.previousPathProbe;
+        QuicPeerPath alternate = isClientMode() ? null : this.paths.alternate();
+        return this.cidManager.retireUnusedPathCidsWithLocal((socket, local, address) -> //
+                active.matches(socket, local, address) || //
+                        fallback != null && fallback.matches(socket, local, address) || //
+                        previous != null && previous.matches(socket, local, address) || //
+                        alternate != null && alternate.matches(socket, local, address));
     }
 
     Future<Long> migrate() {
         return this.clientMigration.migrate();
-    }
-
-    private static class CloseQuicChannelTask extends DefaultSoTask {
-        private final NetChannel channel;
-
-        public CloseQuicChannelTask(NetChannel channel) {
-            this.channel = channel;
-        }
-
-        @Override
-        protected void doWork(int retryCnt) {
-            try {
-                this.channel.closeNow();
-            } catch (Exception e) {
-                logger.error("Failed to close datagram channel: " + e.getMessage());
-            }
-            finishTask();
-        }
     }
 }

@@ -102,8 +102,6 @@ class QuicAsyncChannelHandshake {
     private final        long[]                                         encryptedHandshakePackets = new long[2];
     //
     // Retry state (RFC 9000 §17.2.5 / §7.3).
-    /** {@code true} once this client has accepted a Retry packet; guards the RFC 9000 §17.2.5.2 "at most one Retry" rule. */
-    private              boolean                                        retryProcessed            = false;
     private              boolean                                        peerInitialProcessed;
     private              boolean                                        clientVersionSelected;
     /** Retry Token to echo in subsequent Initial packets, per RFC 9000 §8.1.2. */
@@ -1034,7 +1032,7 @@ class QuicAsyncChannelHandshake {
         if (retry == null || retryWire == null) {
             return false;
         }
-        if (this.retryProcessed || this.peerInitialProcessed) {
+        if (isRetryProcessed() || this.peerInitialProcessed) {
             if (this.printLog) {
                 logger.info("[QUIC-HS] ignoring additional Retry: already processed one (RFC 9000 §17.2.5.2)");
             }
@@ -1071,10 +1069,9 @@ class QuicAsyncChannelHandshake {
 
         // Retry accepted — apply the new state.
         this.idleTimer.received();
-        this.retryProcessed = true;
         this.initialToken = retry.getRetryToken();
-        this.retrySourceCid = Arrays.copyOf(retry.getScid(), retry.getScid().length);
-        this.remoteCid = Arrays.copyOf(retry.getScid(), retry.getScid().length);
+        this.retrySourceCid = retry.getScid().clone();
+        this.remoteCid = this.retrySourceCid.clone();
         this.sentPacketTracker.resetRecoveryForRetry();
         this.handshakeFlight.clear();
         this.handshakeAcks[LEVEL_INITIAL].commitGeneratedAck();
@@ -1113,7 +1110,7 @@ class QuicAsyncChannelHandshake {
 
     /** Returns {@code true} when a Retry packet has already been consumed by this client handshake. */
     public boolean isRetryProcessed() {
-        return this.retryProcessed;
+        return this.clientMode && this.retrySourceCid != null;
     }
 
     /**
@@ -1149,8 +1146,9 @@ class QuicAsyncChannelHandshake {
         }
 
         if (!isSslEnabled()) {
-            // In non-TLS mode, the server enters ESTABLISHED immediately after Initial.
+            // A plaintext client needs no further confirmation after the server Initial.
             establish();
+            stopRecovery();
             if (this.printLog) {
                 logger.info("[QUIC-HS] complete (client mode, non-TLS)");
             }
@@ -1689,7 +1687,7 @@ class QuicAsyncChannelHandshake {
     }
 
     QuicInitConfigData readPeerConfig(SocketAddress remoteAddr, byte[] peerParams, byte[] expectedOriginalDcid, byte[] expectedScid) {
-        QuicInitConfigData data = this.peerParameters.read(remoteAddr, peerParams, this.clientMode, this.soConfig, expectedOriginalDcid, expectedScid, this.retryProcessed, this.retrySourceCid);
+        QuicInitConfigData data = this.peerParameters.read(remoteAddr, peerParams, this.clientMode, this.soConfig, expectedOriginalDcid, expectedScid, isRetryProcessed(), this.retrySourceCid);
         if (peerParams != null && this.peerParameters.getPeerTransportParamError() == 0) {
             this.idleTimer.setPeerTimeout(data.getPeerMaxIdleTimeout());
         } else if (this.peerParameters.getPeerTransportParamError() != 0 && this.printLog) {
@@ -1744,10 +1742,6 @@ class QuicAsyncChannelHandshake {
 
     synchronized long encryptedHandshakePacketCount(int level) {
         return this.encryptedHandshakePackets[level];
-    }
-
-    synchronized boolean retainsClientInitial() {
-        return this.pendingClientHello != null || this.initialToken != null;
     }
 
     synchronized long handshakePacingDelayNanos() {

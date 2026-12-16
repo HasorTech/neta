@@ -54,7 +54,7 @@ public class QuicApplicationRecoveryTest {
     public void applicationPingUsesRemainingPathCreditWithOrWithoutPendingAck(boolean fitsAck) throws Throwable {
         try (Fixture f = new Fixture(30000, WriteRetryTestHelper.createContextService(), true, ProtectionFailure.NONE)) {
             synchronized (f.transport) {
-                QuicPathValidator budget = f.transport.incomingPath(f.peer.getLocalAddress()).budget;
+                QuicPathValidator budget = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress()).budget;
                 budget.onMigrationStart(null);
                 QuicAckTracker acks = f.transport.getAckTracker();
                 acks.onPacketReceived(1, true);
@@ -91,8 +91,8 @@ public class QuicApplicationRecoveryTest {
     public void alternatePathResponseIsNotBlockedByActivePathAmplificationLimit() throws Throwable {
         try (Fixture f = new Fixture(30000, WriteRetryTestHelper.createContextService(), true, ProtectionFailure.NONE); DatagramChannel migrated = DatagramChannel.open()) {
             migrated.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath original = f.transport.incomingPath(f.peer.getLocalAddress());
-            QuicPeerPath active = f.transport.incomingPath(migrated.getLocalAddress());
+            QuicPeerPath original = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress());
+            QuicPeerPath active = f.transport.incomingPath(f.local, f.local.getLocalAddress(), migrated.getLocalAddress());
             active.lastLocalCid = original.lastLocalCid;
             f.transport.usePeerPath(active, new java.util.ArrayList<>());
             active.budget.prepareMigrationStart(null, true);
@@ -125,7 +125,7 @@ public class QuicApplicationRecoveryTest {
             bootstrap.attachConnection(f.handshake, f.transport, connected);
 
             var remote = f.peer.getLocalAddress();
-            QuicPeerPath path = f.transport.incomingPath(candidate.getChannel(), remote);
+            QuicPeerPath path = f.transport.incomingPath(candidate.getChannel(), candidate.getChannel().getLocalAddress(), remote);
             byte[] spare = { 1, 2, 3, 4, 5, 6, 7, 8 };
             f.transport.getCidManager().onNewConnectionId(1, 0, spare, new byte[16]);
             f.transport.usePeerPath(path, new java.util.ArrayList<>());
@@ -154,9 +154,9 @@ public class QuicApplicationRecoveryTest {
             QuicPeerPath active = f.transport.clientReceivePath(f.local, target);
             assertNotNull(active);
             assertNull(f.transport.clientReceivePath(candidate, target));
-            QuicPeerPath newPath = f.transport.incomingPath(candidate, target);
+            QuicPeerPath newPath = f.transport.incomingPath(candidate, candidate.getLocalAddress(), target);
             assertNotSame(active, newPath);
-            assertSame(newPath, f.transport.incomingPath(candidate, target));
+            assertSame(newPath, f.transport.incomingPath(candidate, candidate.getLocalAddress(), target));
 
             byte[] spare = { 1, 2, 3, 4, 5, 6, 7, 8 };
             f.transport.getCidManager().recordActiveCidSent(f.local, target);
@@ -221,7 +221,7 @@ public class QuicApplicationRecoveryTest {
     public void closingDiscardsOutstandingReverseProbe(boolean drain) throws Throwable {
         try (Fixture f = new Fixture(30000, WriteRetryTestHelper.createContextService(), true, ProtectionFailure.NONE); DatagramChannel alternate = DatagramChannel.open()) {
             alternate.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath candidate = f.transport.incomingPath(alternate.getLocalAddress());
+            QuicPeerPath candidate = f.transport.incomingPath(f.local, f.local.getLocalAddress(), alternate.getLocalAddress());
             f.transport.getCidManager().onNewConnectionId(1, 0, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, new byte[16]);
             candidate.budget.recordIncoming(1200);
             f.transport.probePeerPath(candidate, new byte[] { QuicFrameType.PADDING });
@@ -249,8 +249,8 @@ public class QuicApplicationRecoveryTest {
     public void migratedPreviousPathMatchesOnlyItsOwnChallenge() throws Throwable {
         try (Fixture f = new Fixture(); DatagramChannel migrated = DatagramChannel.open()) {
             migrated.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath oldPath = f.transport.incomingPath(f.peer.getLocalAddress());
-            QuicPeerPath newPath = f.transport.incomingPath(migrated.getLocalAddress());
+            QuicPeerPath oldPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress());
+            QuicPeerPath newPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), migrated.getLocalAddress());
             newPath.lastLocalCid = oldPath.lastLocalCid;
             f.transport.usePeerPath(newPath, new java.util.ArrayList<>());
             newPath.budget.prepareMigrationStart(null, true);
@@ -279,8 +279,8 @@ public class QuicApplicationRecoveryTest {
     public void migrationBackCancelsTheSupersededPreviousPathChallenge() throws Throwable {
         try (Fixture f = new Fixture(); DatagramChannel migrated = DatagramChannel.open()) {
             migrated.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath oldPath = f.transport.incomingPath(f.peer.getLocalAddress());
-            QuicPeerPath newPath = f.transport.incomingPath(migrated.getLocalAddress());
+            QuicPeerPath oldPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress());
+            QuicPeerPath newPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), migrated.getLocalAddress());
             newPath.lastLocalCid = oldPath.lastLocalCid;
             f.transport.usePeerPath(newPath, new java.util.ArrayList<>());
             newPath.budget.prepareMigrationStart(null, true);
@@ -306,8 +306,8 @@ public class QuicApplicationRecoveryTest {
     public void confirmedPreviousPathIsAvailableWhenNewValidationFails() throws Throwable {
         try (Fixture f = new Fixture(); DatagramChannel migrated = DatagramChannel.open()) {
             migrated.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath oldPath = f.transport.incomingPath(f.peer.getLocalAddress());
-            QuicPeerPath newPath = f.transport.incomingPath(migrated.getLocalAddress());
+            QuicPeerPath oldPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress());
+            QuicPeerPath newPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), migrated.getLocalAddress());
             newPath.lastLocalCid = oldPath.lastLocalCid;
             f.transport.usePeerPath(newPath, new java.util.ArrayList<>());
             newPath.budget.prepareMigrationStart(null, true);
@@ -326,8 +326,8 @@ public class QuicApplicationRecoveryTest {
     public void timedOutPreviousPathIsNotUsedAsFallback() throws Throwable {
         try (Fixture f = new Fixture(); DatagramChannel migrated = DatagramChannel.open()) {
             migrated.bind(new InetSocketAddress("127.0.0.1", 0));
-            QuicPeerPath oldPath = f.transport.incomingPath(f.peer.getLocalAddress());
-            QuicPeerPath newPath = f.transport.incomingPath(migrated.getLocalAddress());
+            QuicPeerPath oldPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), f.peer.getLocalAddress());
+            QuicPeerPath newPath = f.transport.incomingPath(f.local, f.local.getLocalAddress(), migrated.getLocalAddress());
             newPath.lastLocalCid = oldPath.lastLocalCid;
             f.transport.usePeerPath(newPath, new java.util.ArrayList<>());
             newPath.budget.prepareMigrationStart(null, true);
@@ -627,9 +627,12 @@ public class QuicApplicationRecoveryTest {
             f.transport.dispatchReceivedFrames(200, QuicDataFrames.encodeStream(3, 8, bytes, 0, 4, true));
             f.transport.dispatchReceivedFrames(201, QuicDataFrames.encodeStream(3, 0, bytes, 0, 4, false));
             f.transport.stopStreamReceive(3, 123, null);
-            assertEquals(1, QuicReceiveCreditTestSupport.retainedStreamStates(f.channel));
+            Set<Long> open = f.channel.getOpenStreams();
+            assertEquals(Set.of(3L), open);
+            assertThrows(UnsupportedOperationException.class, () -> open.remove(3L));
             f.transport.dispatchReceivedFrames(202, QuicDataFrames.encodeStream(3, 4, bytes, 0, 4, false));
-            assertEquals(0, QuicReceiveCreditTestSupport.retainedStreamStates(f.channel));
+            assertTrue(open.isEmpty(), "the read-only view must follow stream retirement");
+            assertNull(f.transport.streamState(3));
             assertEquals(12, QuicReceiveCreditTestSupport.received(f.channel));
         }
     }
@@ -666,7 +669,7 @@ public class QuicApplicationRecoveryTest {
             f.transport.dispatchReceivedFrames(202, new byte[] { QuicFrameType.RESET_STREAM, 3, 0, 3, QuicFrameType.STREAM_DATA_BLOCKED, 3, 3 });
             assertTrue(f.transport.isOpen());
             assertTrue(f.channel.getOpenStreams().isEmpty());
-            assertEquals(0, QuicReceiveCreditTestSupport.retainedStreamStates(f.channel));
+            assertNull(f.transport.streamState(3));
             assertEquals(3, f.transport.getFlowControl().getConnectionBytesReceived());
             assertThrows(IllegalStateException.class, () -> f.transport.registerStreamState(3, true));
             f.transport.dispatchReceivedFrames(203, new byte[] { QuicFrameType.RESET_STREAM, 3, 1, 4 });
@@ -1234,6 +1237,23 @@ public class QuicApplicationRecoveryTest {
                 assertNotNull(closed.getCause());
                 assertEquals(packetNumber, f.handshake.getLastSndAppPacketNumber());
             }
+        }
+    }
+
+    @Test
+    public void payloadlessFinFollowsTheLastStreamChunk() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            f.transport.registerStreamState(0, true);
+            QuicStreamChannelAsync async = new QuicStreamChannelAsync(f.context.nextID(), 0, f.channel, f.context);
+            QuicStreamChannel stream = new QuicStreamChannel(f.channel, async, c -> {
+            }, 100000);
+
+            stream.sendRawData(new byte[] { 42 }).get(2, TimeUnit.SECONDS);
+            assertArrayEquals(new byte[] { 0x0a, 0, 1, 42 }, f.receive(500).payload);
+            stream.sendData(QuicMessage.of(null, true)).get(2, TimeUnit.SECONDS);
+            assertArrayEquals(new byte[] { 0x0f, 0, 1, 0 }, f.receive(500).payload);
+            assertTrue(async.isOutputShutdown());
+            async.close();
         }
     }
 
@@ -1842,6 +1862,62 @@ public class QuicApplicationRecoveryTest {
                 assertEquals(packetNumber, QuicAckFrames.decodeRanges(ack.payload, 1).get(0)[1]);
             }
             assertNull(f.receive(50), "consumed ACK must not be emitted again");
+        }
+    }
+
+    @Test
+    public void pingWaitsForPathCreditThenCompletesOnAck() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            var budget = f.transport.getPathValidator();
+            budget.prepareMigrationStart(null, false);
+            var ping = f.channel.ping(3000);
+            assertFalse(ping.isDone());
+            assertNull(f.receive(30));
+
+            budget.recordIncoming(1200);
+            var packet = f.receive(1000);
+            assertNotNull(packet);
+            assertEquals(QuicFrameType.PING, packet.payload[0]);
+            assertFalse(ping.isDone());
+            f.transport.dispatchReceivedFrames(0, QuicControlFrames.buildAckFrame(packet.packetNumber, 0));
+            assertTrue(ping.get(1, TimeUnit.SECONDS) >= 0);
+        }
+    }
+
+    @Test
+    public void pingReportsFullCongestionWindowOnEstablishedPath() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            f.tracker().onPacketSent(999, null, (int) f.transport.getCongestionControl().getCwnd(), true);
+            var ping = f.channel.ping();
+            assertTrue(ping.isDone());
+            assertInstanceOf(java.io.IOException.class, ping.getCause());
+        }
+    }
+
+    @Test
+    public void closedSocketCannotQueueAnUnboundedPing() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            f.transport.getPathValidator().prepareMigrationStart(null, false);
+            f.local.close();
+            var ping = f.channel.ping();
+            assertTrue(ping.isDone());
+            assertInstanceOf(IllegalStateException.class, ping.getCause());
+        }
+    }
+
+    @Test
+    public void blockedPingDoesNotHideLaterDeadline() throws Throwable {
+        try (Fixture f = new Fixture()) {
+            var budget = f.transport.getPathValidator();
+            budget.prepareMigrationStart(null, false);
+            var first = f.channel.ping();
+            var second = f.channel.ping(50);
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> second.get(2, TimeUnit.SECONDS));
+            assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+            assertFalse(first.isDone());
+            assertTrue(first.cancel(false));
+            budget.recordIncoming(1200);
+            assertNull(f.receive(50));
         }
     }
 

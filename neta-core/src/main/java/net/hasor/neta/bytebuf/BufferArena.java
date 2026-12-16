@@ -40,17 +40,11 @@ class BufferArena {
         this.shareLock = shareLock;
     }
 
-    private static int checkUsage(PageChunkPool pool) {
-        double usage = pool.getUsage();
-        BufferArena arena = (BufferArena) pool.getOwner();
-
-        if (usage < arena.prevValve && arena.prev != null) {
-            return -1;  // move to prev
-        } else if (usage >= arena.nextValve) {
-            return 1;   // move to next
-        } else {
-            return 0;
+    private BufferArena destination(double usage) {
+        if (usage < this.prevValve) {
+            return this.prev;
         }
+        return usage >= this.nextValve ? this.next : null;
     }
 
     public int getChunkCount() {
@@ -112,50 +106,38 @@ class BufferArena {
 
     private void normalOffer(PageChunkPool pool) {
         pool.setOwner(this);
-        pool.setNotify(cbPool -> {
-            // The initial arena also retires idle chunks whose usage did not cross a threshold.
-            if (checkUsage(cbPool) == 0 && (this.prev != null || cbPool.getUsage() > 0.000001d)) {
-                return;
-            }
-
-            try {
-                this.shareLock.lock();
-                this.triggerUsage(cbPool);
-            } finally {
-                this.shareLock.unlock();
-            }
-        });
         this.bufferRing.add(pool);
-
-        if (checkUsage(pool) != 0) {
-            this.triggerUsage(pool);
-        }
+        this.moveIfNeeded(pool);
     }
 
-    private void triggerUsage(PageChunkPool pool) {
-        int mov = checkUsage(pool);
-        if (mov == 0) {
-            if (this.prev == null && pool.getUsage() <= 0.000001d) {
-                // Keep at least one chunk in qInit as warm cache to avoid
-                // costly re-allocation on rapid alloc+free cycles.
-                if (this.bufferRing.size() > 1 && this.bufferPool.freeAllocator(pool)) {
-                    this.bufferRing.remove(pool);
-                }
-            }
+    void usageChanged(PageChunkPool pool) {
+        double usage = pool.getUsage();
+        if (this.destination(usage) == null && (this.prev != null || usage > 0.000001d)) {
             return;
         }
 
-        BufferArena arena = (BufferArena) pool.getOwner();
-        if (mov < 0) {
-            if (arena.prev != null) {
-                arena.bufferRing.remove(pool);
-                arena.prev.normalOffer(pool);
+        this.shareLock.lock();
+        try {
+            // A competing allocation may have moved this chunk while we waited.
+            BufferArena owner = pool.getOwner();
+            if (owner.prev == null && pool.getUsage() <= 0.000001d) {
+                // Keep one warm chunk in the initial arena.
+                if (owner.bufferRing.size() > 1 && owner.bufferPool.freeAllocator(pool)) {
+                    owner.bufferRing.remove(pool);
+                }
+            } else {
+                owner.moveIfNeeded(pool);
             }
-        } else {
-            if (arena.next != null) {
-                arena.bufferRing.remove(pool);
-                arena.next.normalOffer(pool);
-            }
+        } finally {
+            this.shareLock.unlock();
+        }
+    }
+
+    private void moveIfNeeded(PageChunkPool pool) {
+        BufferArena target = this.destination(pool.getUsage());
+        if (target != null) {
+            this.bufferRing.remove(pool);
+            target.normalOffer(pool);
         }
     }
 

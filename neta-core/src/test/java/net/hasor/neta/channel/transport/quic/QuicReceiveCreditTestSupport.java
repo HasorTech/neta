@@ -20,7 +20,7 @@ public final class QuicReceiveCreditTestSupport {
     }
 
     public static int retainedStreamStates(QuicChannel channel) {
-        return channel.asyncChannel().retainedStreamStateCount();
+        return channel.getOpenStreams().size();
     }
 
     public static int retainedReassemblyPages(QuicChannel channel) {

@@ -6,9 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec;
-import java.util.List;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
+import net.hasor.neta.bytebuf.QueueByteBuf;
 import net.hasor.neta.channel.ProtoContext;
 import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.channel.ProtoStatus;
@@ -38,7 +38,6 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
     /** Maximum length of a frame we're willing to decode, Throws an exception when maxLength is exceeded */
     private final int     maxLength;
     private final boolean stripDelimiter;
-    private       ByteBuf pendingLine;
 
     /**
      * Creates a new decoder/encoder.
@@ -70,136 +69,40 @@ public class LineBasedFrameHandler implements ProtoHandler<ByteBuf, ByteBuf> {
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
-        boolean hasAny = false;
-        if (this.pendingLine != null) {
-            if (!dst.offerMessage(this.pendingLine)) {
-                return ProtoStatus.Stop;
-            }
-
-            this.pendingLine = null;
-            hasAny = true;
+        if (!CodecHandlerUtils.hasFrameInput(src)) {
+            return ProtoStatus.Next;
+        }
+        if (!dst.hasSlot()) {
+            return ProtoStatus.Stop;
         }
 
-        while (src.hasMore()) {
-            if (!dst.hasSlot()) {
-                return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
-            }
-
-            List<ByteBuf> peekArray = src.peekMessage(src.queueSize());
-            ByteBuf line = this.expectLine(context, src, peekArray);
-
-            if (line != null) {
-                if (!dst.offerMessage(line)) {
-                    this.pendingLine = line;
-                    return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
+        QueueByteBuf input = ByteBufUtils.queueBuffer(src);
+        try {
+            while (input.readableBytes() > 0 && dst.hasSlot()) {
+                int end = input.expectLine();
+                int length = end < 0 ? input.readableBytes() : end;
+                // A trailing CR may still become the first byte of a split CRLF.
+                if (end < 0 && input.getUInt8(length - 1) == '\r') {
+                    length--;
                 }
-                hasAny = true;
-            } else {
-                break;
-            }
-        }
-
-        return ProtoStatus.Next;
-    }
-
-    @Override
-    public void onClose(ProtoContext context) {
-        ByteBufUtils.releaseAll(this.pendingLine);
-        this.pendingLine = null;
-    }
-
-    private ByteBuf expectLine(ProtoContext ctx, ProtoRcvQueue<ByteBuf> src, List<ByteBuf> peekArray) {
-        int lineOffset = -1;
-        int consumedBytes = 0;
-        int lineBufferIndex = -1;
-
-        for (int i = 0; i < peekArray.size(); i++) {
-            ByteBuf buf = peekArray.get(i);
-            consumedBytes += buf.readableBytes();
-
-            lineOffset = buf.expectLine();
-            if (lineOffset >= 0) {
-                lineBufferIndex = i;
-                break;
-            }
-        }
-
-        if (lineOffset < 0) {
-            if (this.maxLength > 0 && consumedBytes > this.maxLength) {
-                throw new TooLongFrameException("frame length " + consumedBytes + " exceeds " + this.maxLength);
-            }
-            return null;
-        }
-
-        // Calculate content length (bytes before delimiter in the buffer that contains it)
-        ByteBuf lastBuf = peekArray.get(lineBufferIndex);
-        int contentLength = consumedBytes - lastBuf.readableBytes() + lineOffset;
-
-        // Detect cross-buffer \r\n: \r at end of a preceding buffer, \n at position 0 of lastBuf
-        int crBufferIndex = -1;
-        if (lineBufferIndex > 0 && lineOffset == 0 && lastBuf.getUInt8(0) == '\n') {
-            for (int j = lineBufferIndex - 1; j >= 0; j--) {
-                ByteBuf prevBuf = peekArray.get(j);
-                if (prevBuf.readableBytes() > 0) {
-                    if (prevBuf.getUInt8(prevBuf.readableBytes() - 1) == '\r') {
-                        crBufferIndex = j;
-                    }
+                if (this.maxLength > 0 && length > this.maxLength) {
+                    throw new TooLongFrameException("frame length " + length + " exceeds " + this.maxLength);
+                }
+                if (end < 0) {
                     break;
                 }
-            }
-        }
-        boolean crossBufferCrLf = crBufferIndex >= 0;
 
-        // Actual content length excluding all delimiter chars
-        int actualContentLength = crossBufferCrLf ? contentLength - 1 : contentLength;
-        if (this.maxLength > 0 && actualContentLength > this.maxLength) {
-            throw new TooLongFrameException("frame length " + actualContentLength + " exceeds " + this.maxLength);
-        }
-
-        // Determine read/skip parameters for the last buffer
-        int readLen = lineOffset;
-        int skipLen = 0;
-        boolean lastBufDelimiterIsCr = lastBuf.getUInt8(lineOffset) == '\r';
-        if (this.stripDelimiter) {
-            skipLen = lastBufDelimiterIsCr ? 2 : 1;
-        } else {
-            readLen += lastBufDelimiterIsCr ? 2 : 1;
-        }
-
-        // Calculate exact allocation size to avoid over-allocation
-        int allocSize;
-        if (this.stripDelimiter) {
-            allocSize = actualContentLength;
-        } else {
-            allocSize = contentLength + (lastBufDelimiterIsCr ? 2 : 1);
-        }
-
-        ByteBuf tmpBuf = ctx.byteBufAllocator().buffer(Math.max(allocSize, 1));
-
-        for (int i = 0; i <= lineBufferIndex; i++) {
-            ByteBuf buf = peekArray.get(i);
-
-            if (i != lineBufferIndex) {
-                if (this.stripDelimiter && i == crBufferIndex) {
-                    // Cross-buffer \r\n: read content but skip the trailing \r
-                    buf.readBuffer(tmpBuf, buf.readableBytes() - 1);
-                    buf.skipReadableBytes(1);
-                } else {
-                    buf.readBuffer(tmpBuf);
+                int consumed = end + (input.getUInt8(end) == '\r' ? 2 : 1);
+                int outputLength = this.stripDelimiter ? end : consumed;
+                ByteBuf line = context.byteBufAllocator().buffer(Math.max(outputLength, 1));
+                if (!CodecHandlerUtils.offerFrame(input, outputLength, line, dst)) {
+                    return input.readerIndex() == 0 ? ProtoStatus.Stop : ProtoStatus.Next;
                 }
-                buf.markReader();
-                src.skipMessage(1);
-            } else {
-                buf.readBuffer(tmpBuf, readLen);
-                buf.skipReadableBytes(skipLen);
-                buf.markReader();
-                if (buf.readableBytes() <= 0) {
-                    src.skipMessage(1);
-                }
+                input.skipReadableBytes(consumed);
             }
+            return ProtoStatus.Next;
+        } finally {
+            CodecHandlerUtils.commitFrames(input);
         }
-
-        tmpBuf.markWriter();
-        return tmpBuf;
     }
 }

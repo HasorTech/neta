@@ -30,7 +30,6 @@ class BufferWrap implements Buffer {
             BufferWrap::new, BufferWrap::resetState, BufferWrap::onRecycle);
     private              ByteBuffer                    buffer;
     private              byte[]                        heapArray;   // direct heap array (avoids ByteBuffer.wrap)
-    private              boolean                       available;
     private              boolean                       fromSmallCache;
 
     private BufferWrap() {
@@ -39,7 +38,6 @@ class BufferWrap implements Buffer {
     private void resetState() {
         this.buffer = null;
         this.heapArray = null;
-        this.available = false;
         this.fromSmallCache = false;
     }
 
@@ -65,7 +63,6 @@ class BufferWrap implements Buffer {
     static BufferWrap wrap(ByteBuffer buffer, boolean fromSmallCache) {
         BufferWrap view = RECYCLER.get();
         view.buffer = buffer;
-        view.available = true;
         view.fromSmallCache = fromSmallCache;
         return view;
     }
@@ -74,7 +71,6 @@ class BufferWrap implements Buffer {
     static BufferWrap wrapSmallHeap(byte[] array) {
         BufferWrap view = RECYCLER.get();
         view.heapArray = array;
-        view.available = true;
         view.fromSmallCache = true;
         return view;
     }
@@ -90,7 +86,7 @@ class BufferWrap implements Buffer {
 
     @Override
     public boolean isAvailable() {
-        return this.available;
+        return this.heapArray != null || this.buffer != null;
     }
 
     @Override

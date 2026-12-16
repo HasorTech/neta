@@ -69,8 +69,8 @@ class QuicPassiveMigrationCleanupTest {
                     }
                     return true;
                 }, cid -> routes.remove(ByteBuffer.wrap(cid)), listener::computeStatelessResetToken);
-                QuicPeerPath oldPath = transport.incomingPath(peer.getLocalAddress());
-                QuicPeerPath newPath = transport.incomingPath(migrated.getLocalAddress());
+                QuicPeerPath oldPath = transport.incomingPath(local, local.getLocalAddress(), peer.getLocalAddress());
+                QuicPeerPath newPath = transport.incomingPath(local, local.getLocalAddress(), migrated.getLocalAddress());
                 newPath.lastLocalCid = oldPath.lastLocalCid;
                 transport.usePeerPath(newPath, new ArrayList<>());
                 newPath.budget.prepareMigrationStart(null, true);

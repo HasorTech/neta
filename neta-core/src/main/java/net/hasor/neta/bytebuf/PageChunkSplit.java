@@ -35,7 +35,6 @@ class PageChunkSplit implements PageRange {
     private final        AtomicBoolean                     available = new AtomicBoolean(false);
     private              int                               fromPage;
     private              int                               toPage;
-    private              int                               capacity;
     private              PageChunkPool                     chunkPool;
     private              AtomicInteger                     refCount;
 
@@ -46,7 +45,6 @@ class PageChunkSplit implements PageRange {
         this.available.set(false);
         this.fromPage = 0;
         this.toPage = 0;
-        this.capacity = 0;
         this.chunkPool = null;
         this.refCount = null;
     }
@@ -60,7 +58,6 @@ class PageChunkSplit implements PageRange {
         view.chunkPool = chunkPool;
         view.fromPage = fromPage;
         view.toPage = toPage;
-        view.capacity = chunkPool.getPageSize() * (toPage - fromPage + 1);
         view.refCount = refCount;
         view.available.set(true);
         return view;
@@ -86,9 +83,9 @@ class PageChunkSplit implements PageRange {
         return this.chunkPool.getPageSize();
     }
 
-    /** The capacity of this Pages, that is, the maximum number of page. */
+    /** Byte capacity of the current inclusive page range. */
     public int capacity() {
-        return this.capacity;
+        return this.chunkPool == null ? 0 : this.getPageSize() * (this.toPage - this.fromPage + 1);
     }
 
     /** Returns if the current {@link PageChunkSplit} is available */
@@ -139,7 +136,6 @@ class PageChunkSplit implements PageRange {
         PageChunkSplit headChunk = newAllocation(this.chunkPool, headFrom, headTo);
 
         this.fromPage = headTo + 1;
-        this.capacity = this.chunkPool.getPageSize() * (this.toPage - this.fromPage + 1);
 
         return headChunk;
     }

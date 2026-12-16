@@ -31,7 +31,7 @@ class QuicDatagramChannelAsync implements AsyncChannel {
     private final        QuicChannel      quicChannel;
     private final        SoContextService context;
     //
-    private final        AtomicBoolean    closed          = new AtomicBoolean(false);
+    private volatile     boolean          closed;
     private final        AtomicBoolean    writing         = new AtomicBoolean(false);
     private volatile     int              defaultPriority = 3;
 
@@ -88,7 +88,7 @@ class QuicDatagramChannelAsync implements AsyncChannel {
      */
     @Override
     public boolean isOpen() {
-        return !this.closed.get() && !this.quicChannel.isClose();
+        return !this.closed && !this.quicChannel.isClose();
     }
 
     @Override
@@ -126,7 +126,7 @@ class QuicDatagramChannelAsync implements AsyncChannel {
      */
     @Override
     public void close() throws IOException {
-        this.closed.compareAndSet(false, true);
+        this.closed = true;
     }
 
     /**
@@ -142,9 +142,10 @@ class QuicDatagramChannelAsync implements AsyncChannel {
      */
     @Override
     public void write(NetChannel channel, SoSndContext wContext) {
-        if (this.closed.get()) {
+        if (this.closed) {
             return;
         }
+
         if (wContext.isEmpty()) {
             return;
         }

@@ -5,6 +5,7 @@
 package net.hasor.neta.channel.transport.quic.tls;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -15,6 +16,7 @@ import net.hasor.neta.codec.ssl.SslCertConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import static net.hasor.cobble.reflect.FieldUtils.readDeclaredField;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuicResumptionCacheTest {
@@ -88,15 +90,16 @@ class QuicResumptionCacheTest {
     }
 
     @Test
-    void expiresEvictsAndClearsSecrets() {
+    void expiresEvictsAndClearsSecrets() throws Exception {
         AtomicLong now = new AtomicLong();
         QuicResumptionCache cache = new QuicResumptionCache(1, now::get);
         assertTrue(put(cache, 1, 1));
         QuicResumptionCache.Session snapshot = cache.find(QuicVersion.VERSION_1, new byte[] { 1 });
         assertTrue(put(cache, 2, 2));
         assertNull(cache.find(QuicVersion.VERSION_1, new byte[] { 1 }));
+        var erased = QuicTicketTestSupport.watchPskErasure(snapshot);
         snapshot.close();
-        assertTrue(snapshot.isPskErased());
+        assertTrue(erased.getAsBoolean());
         assertThrows(IllegalStateException.class, snapshot::psk);
         now.set(TimeUnit.SECONDS.toNanos(2));
         assertNull(cache.find(QuicVersion.VERSION_1, new byte[] { 2 }));
@@ -111,7 +114,7 @@ class QuicResumptionCacheTest {
     void expiresAndClearsSecretWhileIdle() throws Exception {
         try (QuicResumptionCache cache = new QuicResumptionCache(1)) {
             assertTrue(put(cache, 1, 1));
-            var erased = cache.ticketErasureStatus(QuicVersion.VERSION_1, new byte[] { 1 }, null, null, 0, null);
+            var erased = QuicTicketTestSupport.watchTicketErasure(cache, new byte[] { 1 }, null);
             assertNotNull(erased);
             assertFalse(erased.getAsBoolean());
 
@@ -253,21 +256,21 @@ class QuicResumptionCacheTest {
     }
 
     @Test
-    void closingOrTakingLastEntryCancelsTheCleanupTask() {
+    void closingOrTakingLastEntryCancelsTheCleanupTask() throws Exception {
         QuicResumptionCache cache = new QuicResumptionCache(1);
         assertTrue(put(cache, 1, 600));
-        var scheduled = cache.cleanupCancellationStatus();
+        var scheduled = (ScheduledFuture<?>) readDeclaredField(cache, "cleanup", true);
         assertNotNull(scheduled);
         try (QuicResumptionCache.Session ignored = cache.take(QuicVersion.VERSION_1, new byte[] { 1 })) {
-            assertTrue(scheduled.getAsBoolean());
-            assertNull(cache.cleanupCancellationStatus());
+            assertTrue(scheduled.isCancelled());
+            assertNull(readDeclaredField(cache, "cleanup", true));
         }
         assertTrue(put(cache, 2, 600));
-        scheduled = cache.cleanupCancellationStatus();
+        scheduled = (ScheduledFuture<?>) readDeclaredField(cache, "cleanup", true);
         assertNotNull(scheduled);
         cache.close();
-        assertTrue(scheduled.getAsBoolean());
-        assertNull(cache.cleanupCancellationStatus());
+        assertTrue(scheduled.isCancelled());
+        assertNull(readDeclaredField(cache, "cleanup", true));
     }
 
     @Test

@@ -38,10 +38,6 @@ final class QuicStreamState {
         this.sendOffset = new AtomicLong(0);
     }
 
-    long getStreamId() {
-        return this.streamId;
-    }
-
     boolean isSendComplete() {
         return this.finAcknowledged && this.acknowledgedSendBytes == getSendOffset();
     }

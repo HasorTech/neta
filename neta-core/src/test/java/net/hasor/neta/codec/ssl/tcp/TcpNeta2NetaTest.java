@@ -20,7 +20,8 @@ import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
-import static net.hasor.neta.codec.AbstractSoTest.*;
+import static net.hasor.neta.codec.AbstractSoTest.globalConf;
+import static net.hasor.neta.codec.AbstractSoTest.tcpConfig;
 
 /**
  * @author 赵永春 (zyc@hasor.net)
@@ -29,8 +30,7 @@ import static net.hasor.neta.codec.AbstractSoTest.*;
 public class TcpNeta2NetaTest extends AbstractSslTest {
     @Test
     public void neta_2_neta_1() throws Throwable {
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         NetManager neta = new NetManager(globalConf());
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
@@ -44,7 +44,7 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         NetListen listen = neta.bind(address, serverProto, tcpConf);
 
         // client
-        NetChannel clientSide = neta.connectAsync(address, clientProto, tcpConf).get();
+        NetChannel clientSide = neta.connectAsync(listen.getLocalAddr(), clientProto, tcpConf).get();
         listen.waitAnyAccept();
         NetChannel serverSide = (NetChannel) neta.getContext().findChannel(3);
 
@@ -65,8 +65,7 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
 
     @Test
     public void neta_2_neta_2() throws Throwable {
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         NetManager neta = new NetManager(globalConf());
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
@@ -80,7 +79,7 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         NetListen listen = neta.bind(address, serverProto, tcpConf);
 
         // client
-        NetChannel clientSide = neta.connectAsync(address, clientProto, tcpConf).get();
+        NetChannel clientSide = neta.connectAsync(listen.getLocalAddr(), clientProto, tcpConf).get();
         assert clientSide.getChannelId() == 2;
         Future<?> send1 = clientSide.sendData("Hello Server, this message form client.\n");
 

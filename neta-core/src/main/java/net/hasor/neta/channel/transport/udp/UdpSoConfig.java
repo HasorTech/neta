@@ -29,6 +29,7 @@ import net.hasor.neta.channel.SoConfig;
  * @see net.hasor.neta.channel.SoConfig
  */
 public class UdpSoConfig extends SoConfig {
+    private long    idleTimeoutMs           = 60_000;
     private Integer rcvPacketSize;
     private boolean packetInfoEnabled;
     private boolean rcvRemoteOnly           = true;
@@ -49,6 +50,23 @@ public class UdpSoConfig extends SoConfig {
      */
     protected UdpSoConfig(String providerName) {
         super(providerName);
+    }
+
+    /** Idle timeout for plain UDP server peers, in milliseconds. Defaults to 60 seconds. */
+    public long getIdleTimeoutMs() {
+        return this.idleTimeoutMs;
+    }
+
+    /**
+     * Set the idle timeout for each logical UDP server channel. Zero disables idle eviction.
+     * UDP clients, QUIC and UDT retain their own lifecycles.
+     * @param idleTimeoutMs non-negative timeout in milliseconds
+     */
+    public void setIdleTimeoutMs(long idleTimeoutMs) {
+        if (idleTimeoutMs < 0) {
+            throw new IllegalArgumentException("idleTimeoutMs must be non-negative");
+        }
+        this.idleTimeoutMs = idleTimeoutMs;
     }
 
     /** Whether wildcard listeners preserve the local destination of each datagram. */
@@ -90,7 +108,9 @@ public class UdpSoConfig extends SoConfig {
     }
 
     /**
-     * Set whether the receive side accepts datagrams only from the connected remote address.
+     * Configure a plain UDP client before connecting. By default only datagrams from the
+     * configured peer are accepted. With false, any sender can deliver payloads to the same
+     * pipeline. The configured remote address remains the destination of all sends.
      * @param rcvRemoteOnly whether only datagrams from the configured remote address are accepted
      */
     public void setRcvRemoteOnly(boolean rcvRemoteOnly) {

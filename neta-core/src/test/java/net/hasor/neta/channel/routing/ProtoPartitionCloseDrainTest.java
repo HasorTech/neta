@@ -6,6 +6,7 @@ package net.hasor.neta.channel.routing;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.StringUtils;
@@ -185,6 +186,25 @@ public class ProtoPartitionCloseDrainTest {
         }
     }
 
+    @Test
+    @Timeout(10)
+    public void requestedCloseWaitsForDeferredEofAfterTheLastMessage() throws Throwable {
+        try (Exchange exchange = new Exchange()) {
+            exchange.channel.receiveData(1);
+            exchange.channel.notifyInputClosed();
+            assertNotNull(exchange.endInput);
+            assertTrue(exchange.control.requestClose(KEY));
+
+            // The queue is empty, but the consumer has not finished its EOF callback.
+            exchange.channel.flush().get(3, TimeUnit.SECONDS);
+            exchange.assertOpen();
+
+            exchange.endInput.complete(null);
+            exchange.assertClosed();
+            assertEquals(List.of(1), exchange.received);
+        }
+    }
+
     private final class Exchange implements AutoCloseable {
         final NetManager      manager  = new NetManager();
         final List<Integer>   received = new ArrayList<>();
@@ -193,14 +213,15 @@ public class ProtoPartitionCloseDrainTest {
         final AtomicInteger   created  = new AtomicInteger();
         final AtomicInteger   closed   = new AtomicInteger();
         final VrtChannel      channel;
-        ProtoPartitionControl control;
-        ProtoContext          consumer;
-        ProtoContext          upstream;
-        boolean               pauseReceive;
-        boolean               pauseSend;
-        boolean               pauseUpstream;
-        boolean               closeOnPublication;
-        boolean               closeInsideConsumer;
+        CompletableFuture<Void> endInput;
+        ProtoPartitionControl   control;
+        ProtoContext            consumer;
+        ProtoContext            upstream;
+        boolean                 pauseReceive;
+        boolean                 pauseSend;
+        boolean                 pauseUpstream;
+        boolean                 closeOnPublication;
+        boolean                 closeInsideConsumer;
 
         private Exchange() throws Exception {
             ProtoConfig config = new ProtoConfig();
@@ -236,6 +257,14 @@ public class ProtoPartitionCloseDrainTest {
                     }
                     (isRcv ? received : sent).addAll(values);
                     return ProtoStatus.Next;
+                }
+
+                @Override
+                public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) {
+                    if (isRcv && event.getData() instanceof SoInputCloseEvent input) {
+                        endInput = input.defer();
+                    }
+                    return true;
                 }
 
                 @Override

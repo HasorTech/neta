@@ -7,16 +7,13 @@
  */
 package net.hasor.neta.channel.transport.sctp;
 import java.io.IOException;
-import java.net.SocketAddress;
-import java.util.Objects;
-import java.util.Set;
 import com.sun.nio.sctp.SctpChannel;
 import com.sun.nio.sctp.SctpServerChannel;
 import com.sun.nio.sctp.SctpSocketOption;
-import com.sun.nio.sctp.SctpStandardSocketOptions;
-import com.sun.nio.sctp.SctpStandardSocketOptions.InitMaxStreams;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
+import static com.sun.nio.sctp.SctpStandardSocketOptions.SO_RCVBUF;
+import static com.sun.nio.sctp.SctpStandardSocketOptions.SO_SNDBUF;
 
 /**
  * Helper utilities for SCTP configuration.
@@ -27,111 +24,46 @@ import net.hasor.cobble.logging.Logger;
  * @see SctpSoConfig
  */
 final class SctpSoConfigUtils {
-    private static final Logger                           logger    = Logger.getLogger(SctpSoConfigUtils.class);
-    private static final SctpSocketOption<Integer>        SO_SNDBUF = SctpStandardSocketOptions.SO_SNDBUF;
-    private static final SctpSocketOption<Integer>        SO_RCVBUF = SctpStandardSocketOptions.SO_RCVBUF;
-    private static final SctpSocketOption<Boolean>        SCTP_DISABLE_FRAGMENTS;
-    private static final SctpSocketOption<Boolean>        SCTP_EXPLICIT_COMPLETE;
-    private static final SctpSocketOption<Integer>        SCTP_FRAGMENT_INTERLEAVE;
-    private static final SctpSocketOption<InitMaxStreams> SCTP_INIT_MAXSTREAMS;
-    private static final SctpSocketOption<Boolean>        SCTP_NODELAY;
-    private static final SctpSocketOption<SocketAddress>  SCTP_PRIMARY_ADDR;
-    private static final SctpSocketOption<SocketAddress>  SCTP_SET_PEER_PRIMARY_ADDR;
-    private static final SctpSocketOption<Boolean>        SO_KEEPALIVE;
-    private static final SctpSocketOption<Integer>        TCP_KEEPIDLE;
-    private static final SctpSocketOption<Integer>        TCP_KEEPINTERVAL;
-    private static final SctpSocketOption<Integer>        TCP_KEEPCOUNT;
-
-    static {
-        SctpSocketOption<Boolean> sctpDisableFragments = null;
-        SctpSocketOption<Boolean> sctpExplicitComplete = null;
-        SctpSocketOption<Integer> sctpFragmentInterleave = null;
-        SctpSocketOption<InitMaxStreams> sctpInitMaxStreams = null;
-        SctpSocketOption<Boolean> sctpNoDelay = null;
-        SctpSocketOption<SocketAddress> sctpPrimaryAddr = null;
-        SctpSocketOption<SocketAddress> sctpSetPeerPrimaryAddr = null;
-        SctpSocketOption<Boolean> soKeepAlive = null;
-        SctpSocketOption<Integer> tcpKeepIdle = null;
-        SctpSocketOption<Integer> tcpKeepInterval = null;
-        SctpSocketOption<Integer> tcpKeepCount = null;
-
-        try (SctpChannel c = SctpChannel.open()) {
-            Set<SctpSocketOption<?>> options = c.supportedOptions();
-            for (SctpSocketOption<?> opt : options) {
-                if (StringUtils.equalsIgnoreCase("SCTP_DISABLE_FRAGMENTS", opt.name())) {
-                    sctpDisableFragments = (SctpSocketOption<Boolean>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_EXPLICIT_COMPLETE", opt.name())) {
-                    sctpExplicitComplete = (SctpSocketOption<Boolean>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_FRAGMENT_INTERLEAVE", opt.name())) {
-                    sctpFragmentInterleave = (SctpSocketOption<Integer>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_INIT_MAXSTREAMS", opt.name())) {
-                    sctpInitMaxStreams = (SctpSocketOption<InitMaxStreams>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_NODELAY", opt.name())) {
-                    sctpNoDelay = (SctpSocketOption<Boolean>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_PRIMARY_ADDR", opt.name())) {
-                    sctpPrimaryAddr = (SctpSocketOption<SocketAddress>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SCTP_SET_PEER_PRIMARY_ADDR", opt.name())) {
-                    sctpSetPeerPrimaryAddr = (SctpSocketOption<SocketAddress>) opt;
-                } else if (StringUtils.equalsIgnoreCase("SO_KEEPALIVE", opt.name())) {
-                    soKeepAlive = (SctpSocketOption<Boolean>) opt;
-                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPIDLE", opt.name())) {
-                    tcpKeepIdle = (SctpSocketOption<Integer>) opt;
-                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPINTERVAL", opt.name())) {
-                    tcpKeepInterval = (SctpSocketOption<Integer>) opt;
-                } else if (StringUtils.equalsIgnoreCase("TCP_KEEPCOUNT", opt.name())) {
-                    tcpKeepCount = (SctpSocketOption<Integer>) opt;
-                }
-            }
-        } catch (Throwable e) {
-            logger.warn("your jdk does not support SCTP options, " + e.getMessage());
-        } finally {
-            SCTP_DISABLE_FRAGMENTS = sctpDisableFragments;
-            SCTP_EXPLICIT_COMPLETE = sctpExplicitComplete;
-            SCTP_FRAGMENT_INTERLEAVE = sctpFragmentInterleave;
-            SCTP_INIT_MAXSTREAMS = sctpInitMaxStreams;
-            SCTP_NODELAY = sctpNoDelay;
-            SCTP_PRIMARY_ADDR = sctpPrimaryAddr;
-            SCTP_SET_PEER_PRIMARY_ADDR = sctpSetPeerPrimaryAddr;
-            SO_KEEPALIVE = soKeepAlive;
-            TCP_KEEPIDLE = tcpKeepIdle;
-            TCP_KEEPINTERVAL = tcpKeepInterval;
-            TCP_KEEPCOUNT = tcpKeepCount;
-        }
-    }
+    private static final Logger logger = Logger.getLogger(SctpSoConfigUtils.class);
 
     private SctpSoConfigUtils() {
     }
 
-    private static <T> void setOption(SctpServerChannel channel, SctpSocketOption<T> option, T value, String optionName) throws IOException {
-        if (option == null || value == null) {
+    private static <T> void setOption(SctpServerChannel channel, SctpSocketOption<T> option, T value) throws IOException {
+        if (value == null) {
             return;
         }
         try {
             channel.setOption(option, value);
         } catch (UnsupportedOperationException e) {
-            logger.warn("the platform does not support " + optionName);
+            logger.warn("the platform does not support " + option.name());
         }
     }
 
-    private static <T> void setOption(SctpChannel channel, SctpSocketOption<T> option, T value, String optionName) throws IOException {
-        if (option == null || value == null) {
+    private static <T> void setOption(SctpChannel channel, SctpSocketOption<T> option, T value) throws IOException {
+        if (value == null) {
             return;
         }
         try {
             channel.setOption(option, value);
         } catch (UnsupportedOperationException e) {
-            logger.warn("the platform does not support " + optionName);
+            logger.warn("the platform does not support " + option.name());
         }
     }
 
-    private static void configRcvSnd(SctpSoConfig config, SctpServerChannel channel) throws IOException {
-        setOption(channel, SO_RCVBUF, config.getSoRcvBuf(), "SO_RCVBUF");
-        setOption(channel, SO_SNDBUF, config.getSoSndBuf(), "SO_SNDBUF");
-    }
+    // Keep-alive options are provider-specific. Look them up on the socket being configured.
+    private static <T> void setOptional(SctpChannel channel, String name, T value) throws IOException {
+        if (value == null) {
+            return;
+        }
 
-    private static void configRcvSnd(SctpSoConfig config, SctpChannel channel) throws IOException {
-        setOption(channel, SO_RCVBUF, config.getSoRcvBuf(), "SO_RCVBUF");
-        setOption(channel, SO_SNDBUF, config.getSoSndBuf(), "SO_SNDBUF");
+        for (SctpSocketOption<?> option : channel.supportedOptions()) {
+            if (StringUtils.equalsIgnoreCase(name, option.name()) && option.type().isInstance(value)) {
+                @SuppressWarnings("unchecked") SctpSocketOption<T> supported = (SctpSocketOption<T>) option;
+                setOption(channel, supported, value);
+                return;
+            }
+        }
     }
 
     /**
@@ -142,7 +74,8 @@ final class SctpSoConfigUtils {
      * @throws IOException if an I/O error occurs while applying the configuration
      */
     public static void configListen(SctpSoConfig config, SctpServerChannel channel) throws IOException {
-        configRcvSnd(config, channel);
+        setOption(channel, SO_RCVBUF, config.getSoRcvBuf());
+        setOption(channel, SO_SNDBUF, config.getSoSndBuf());
     }
 
     /**
@@ -152,36 +85,27 @@ final class SctpSoConfigUtils {
      * @throws IOException if an I/O error occurs while applying the configuration
      */
     public static void configSocket(SctpSoConfig config, SctpChannel channel) throws IOException {
-        configRcvSnd(config, channel);
+        setOption(channel, SO_RCVBUF, config.getSoRcvBuf());
+        setOption(channel, SO_SNDBUF, config.getSoSndBuf());
 
-        if (config.getSoKeepAlive() != null) {
-            setOption(channel, SO_KEEPALIVE, config.getSoKeepAlive(), "SO_KEEPALIVE");
-        }
-        if (Boolean.TRUE.equals(config.getSoKeepAlive())) {
-            setOption(channel, TCP_KEEPIDLE, config.getSoKeepIdleSec(), "TCP_KEEPIDLE");
-            setOption(channel, TCP_KEEPINTERVAL, config.getSoKeepIntervalSec(), "TCP_KEEPINTERVAL");
-            setOption(channel, TCP_KEEPCOUNT, config.getSoKeepCount(), "TCP_KEEPCOUNT");
+        Boolean keepAlive = config.getSoKeepAlive();
+        setOptional(channel, "SO_KEEPALIVE", keepAlive);
+        if (Boolean.TRUE.equals(keepAlive)) {
+            setOptional(channel, "TCP_KEEPIDLE", config.getSoKeepIdleSec());
+            setOptional(channel, "TCP_KEEPINTERVAL", config.getSoKeepIntervalSec());
+            setOptional(channel, "TCP_KEEPCOUNT", config.getSoKeepCount());
         }
     }
 
     /**
-     * Calculate the buffer size used for receiving a single packet.
-     * <p>When both the underlying receive buffer and the swap buffer are configured, the smaller
-     * value is used. When only one of them is configured, that value is used directly.
+     * Cap the receive swap buffer at the socket receive buffer size when configured.
      * @param config the SCTP configuration
      * @return the receive buffer size for a single packet
      */
     public static int getRcvPacketSize(SctpSoConfig config) {
-        // rcv buffer size
-        Integer rcvBufSize = config.getSoRcvBuf();
-        Integer rcvPacketSize = config.getSwapRcvBuf();
-        if (rcvBufSize != null && rcvPacketSize != null) {
-            rcvPacketSize = Math.min(rcvBufSize, rcvPacketSize);
-        } else if (rcvPacketSize == null) {
-            rcvPacketSize = rcvBufSize;
-        }
-
-        return Objects.requireNonNull(rcvPacketSize, "Both rcvPacketSize and rcvBufSize are missing. At least one of them must be set.");
+        Integer socketSize = config.getSoRcvBuf();
+        int swapSize = config.getSwapRcvBuf();
+        return socketSize == null ? swapSize : Math.min(socketSize, swapSize);
     }
 
     /**

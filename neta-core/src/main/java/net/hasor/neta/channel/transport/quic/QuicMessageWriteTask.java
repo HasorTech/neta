@@ -40,7 +40,7 @@ class QuicMessageWriteTask extends QuicCreditWriteTask {
             if (!(value instanceof QuicMessage message)) {
                 SoSndException error = new SoSndException("QUIC message mux mode requires QuicMessage outbound data");
                 try {
-                    connection.getContext().notifySndChannelException(channel.getChannelId(), false, error);
+                    connection.getContext().notifySndChannelException(channel, error);
                 } finally {
                     data.failed(error);
                 }
@@ -94,6 +94,7 @@ class QuicMessageWriteTask extends QuicCreditWriteTask {
             if (this.prepared == null) {
                 this.prepared = this.connection.prepareMessageWrite(entry.message);
             }
+
             int sent = this.prepared.write(this.connection, this.channel, this.pacing);
             if (sent == QuicChannelAsync.FLOW_BLOCKED) {
                 awaitCredit(this.connection, this.streamId, this.connection::isOpen);
@@ -121,7 +122,7 @@ class QuicMessageWriteTask extends QuicCreditWriteTask {
         this.queue.remove();
         try {
             if (failure != null) {
-                this.connection.getContext().notifySndChannelException(this.channel.getChannelId(), false, failure);
+                this.connection.getContext().notifySndChannelException(this.channel, failure);
             }
         } finally {
             entry.batch.finish(failure);
@@ -170,6 +171,7 @@ class QuicMessageWriteTask extends QuicCreditWriteTask {
                 if (this.failure == null) {
                     this.failure = cause;
                 }
+
                 if (--this.remaining != 0) {
                     return;
                 }

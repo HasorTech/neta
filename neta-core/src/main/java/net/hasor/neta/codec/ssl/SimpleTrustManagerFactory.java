@@ -28,15 +28,8 @@ import javax.net.ssl.TrustManagerFactorySpi;
  * A skeletal {@link javax.net.ssl.TrustManagerFactory} that simplifies the
  * creation of custom {@link javax.net.ssl.TrustManager} implementations.
  * <p>Adapted from {@code io.netty.handler.ssl.util.SimpleTrustManagerFactory}.
- * <p><b>Motivation:</b> the standard {@link javax.net.ssl.TrustManagerFactory} SPI
- * requires providing a concrete {@link javax.net.ssl.TrustManagerFactorySpi} at
- * construction time, but there is no way to obtain the {@code Spi} instance after
- * construction, making it impossible to wire callbacks back from the SPI to the
- * factory.  This class works around the limitation with a {@link ThreadLocal} hack:
- * the SPI is created in the {@code withInitial} supplier, stored in
- * {@code CURRENT_SPI}, and immediately retrieved by the constructor to call
- * {@link SimpleTrustManagerFactorySpi#init(SimpleTrustManagerFactory)}, which
- * registers the callback and then removes the {@code ThreadLocal} entry.
+ * <p>Each factory passes its own SPI to the superclass constructor, then wires
+ * the SPI callbacks to the newly constructed factory.
  * <p><b>Usage:</b> subclasses implement three abstract methods:
  * <ul>
  *   <li>{@link #engineInit(java.security.KeyStore)}: initialise from a KeyStore (may
@@ -55,15 +48,6 @@ public abstract class SimpleTrustManagerFactory extends TrustManagerFactory {
     private static final Provider PROVIDER = new Provider("", 0.0, "") {
     };
 
-    /**
-     * {@link SimpleTrustManagerFactorySpi} must have a reference to {@link SimpleTrustManagerFactory}
-     * to delegate its callbacks back to {@link SimpleTrustManagerFactory}.  However, it is impossible to do so,
-     * because {@link TrustManagerFactory} requires {@link TrustManagerFactorySpi} at construction time and
-     * does not provide a way to access it later.
-     * To work around this issue, we use an ugly hack which uses a {@link ThreadLocal}.
-     */
-    private static final ThreadLocal<SimpleTrustManagerFactorySpi> CURRENT_SPI = ThreadLocal.withInitial(SimpleTrustManagerFactorySpi::new);
-
     /** Creates a new instance. */
     protected SimpleTrustManagerFactory() {
         this("");
@@ -74,10 +58,12 @@ public abstract class SimpleTrustManagerFactory extends TrustManagerFactory {
      * @param name the name of this {@link TrustManagerFactory}
      */
     protected SimpleTrustManagerFactory(String name) {
-        super(CURRENT_SPI.get(), PROVIDER, name);
-        CURRENT_SPI.get().init(this);
-        CURRENT_SPI.remove();
-        Objects.requireNonNull(name, "name is null.");
+        this(name, new SimpleTrustManagerFactorySpi());
+    }
+
+    private SimpleTrustManagerFactory(String name, SimpleTrustManagerFactorySpi spi) {
+        super(spi, PROVIDER, Objects.requireNonNull(name, "name is null."));
+        spi.parent = this;
     }
 
     /** Initializes this factory with a source of certificate authorities and related trust material. */
@@ -89,13 +75,9 @@ public abstract class SimpleTrustManagerFactory extends TrustManagerFactory {
     /** Returns one trust manager for each type of trust material. */
     protected abstract TrustManager[] engineGetTrustManagers();
 
-    static final class SimpleTrustManagerFactorySpi extends TrustManagerFactorySpi {
+    private static final class SimpleTrustManagerFactorySpi extends TrustManagerFactorySpi {
         private          SimpleTrustManagerFactory parent;
         private volatile TrustManager[]            trustManagers;
-
-        private void init(SimpleTrustManagerFactory parent) {
-            this.parent = parent;
-        }
 
         @Override
         protected void engineInit(KeyStore keyStore) throws KeyStoreException {

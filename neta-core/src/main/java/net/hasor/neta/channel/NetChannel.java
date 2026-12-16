@@ -36,30 +36,38 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2023-09-24
  */
 public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<NetChannel> {
-    private static final Logger             logger              = Logger.getLogger(NetChannel.class);
-    private static final ByteBuf[]          EMPTY_BYTEBUF_ARRAY = new ByteBuf[0];
-    protected final      AsyncChannel       asyncChannel;
-    protected final      NetListen          forListen;
-    protected final      SoSndContext       wContext;
-    protected final      SoContextService   soContext;
-    protected final      NetMonitor         monitor;
-    protected final      ProtoStackChain    protoStack;
-    protected final      AtomicBoolean      closeStatus;
-    protected final      Future<NetChannel> closeFuture;
-    protected final      Object             readTimeoutSyncObj;
+    private static final Logger              logger              = Logger.getLogger(NetChannel.class);
+    private static final ByteBuf[]           EMPTY_BYTEBUF_ARRAY = new ByteBuf[0];
+    protected final      AsyncChannel        asyncChannel;
+    protected final      NetListen           forListen;
+    protected final      SoSndContext        wContext;
+    protected final      SoContextService    soContext;
+    protected final      NetMonitor          monitor;
+    protected final      ProtoStackChain     protoStack;
+    protected final      AtomicBoolean       closeStatus;
+    protected final      Future<NetChannel>  closeFuture;
+    protected final      Object              readTimeoutSyncObj;
+    private final        ProtoContextService protoCtx;
+    private final        AtomicBoolean       closeCleanupStarted = new AtomicBoolean();
+    private final        long                channelId;
+    private final        Object[]            singleRcvBuf        = new Object[1]; // reusable 1-element array for single RCV
+    protected volatile   int                 readWaiters;
+    private              long                readGeneration; // guarded by readTimeoutSyncObj
+    private              boolean             inputClosePublished;
+    private              boolean             outputCloseNotified; // Protocol event delivery, not transport state.
+    private volatile     Future<NetChannel>  outputShutdownFuture;
+    private              Future<NetChannel>  inputShutdownFuture;
+    private              ClosePhase          closePhase          = ClosePhase.IDLE;
+    private              boolean             initializing;
 
-    private final      ProtoContextService protoCtx;
-    private final      AtomicBoolean       closeCleanupStarted = new AtomicBoolean();
-    private final      long                channelId;
-    private final      Object[]            singleRcvBuf        = new Object[1]; // reusable 1-element array for single RCV
-    protected volatile int                 readWaiters;
-    private            long                readGeneration; // guarded by readTimeoutSyncObj
-    private            boolean             inputClosePublished;
-    private            boolean             outputCloseNotified; // Protocol event delivery, not transport state.
-    private volatile   Future<NetChannel>  outputShutdownFuture;
-    private            Future<NetChannel>  inputShutdownFuture;
-    private            boolean             closeTaskStarted;
-    private            boolean             initializing;
+    // One drain task serves shutdownOutput and close. Only that task advances the phase
+    // after submission. A completed half-close returns to IDLE so close() can still drain the peer.
+    private enum ClosePhase {
+        IDLE,
+        DRAIN_WRITES,
+        DRAIN_FAREWELL,
+        WAIT_PEER
+    }
 
     /**
      * Create a logical channel bound to the underlying asynchronous transport channel and protocol stack.
@@ -295,69 +303,61 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     }
 
     @Override
-    public Future<NetChannel> shutdownInput() {
-        synchronized (this) {
-            if (this.inputShutdownFuture != null) {
-                return this.inputShutdownFuture;
-            }
-            if (this.isInputAdmissionClosed()) {
-                return Futures.buildCompleted(this);
-            }
-            if (!this.asyncChannel.supportsInputShutdown()) {
-                return Futures.buildFailed(new UnsupportedOperationException("Input shutdown is not supported"));
-            }
+    public synchronized Future<NetChannel> shutdownInput() {
+        if (this.inputShutdownFuture != null) {
+            return this.inputShutdownFuture;
+        }
+        if (this.isInputAdmissionClosed()) {
+            return Futures.buildCompleted(this);
+        }
+        if (!this.asyncChannel.supportsInputShutdown()) {
+            return Futures.buildFailed(new UnsupportedOperationException("Input shutdown is not supported"));
+        }
 
-            Future<NetChannel> future = new BasicFuture<>();
-            this.inputShutdownFuture = future;
-            try {
-                // A transport listener may reenter this channel while holding its future's lock.
-                // Register once so there is no second registration racing with that listener.
-                this.asyncChannel.shutdownInput().onFinal(f -> {
-                    if (f.isCancelled()) {
+        Future<NetChannel> request = new BasicFuture<>();
+        this.inputShutdownFuture = request;
+        try {
+            this.asyncChannel.shutdownInput().onFinal(transport -> {
+                synchronized (this) {
+                    if (this.closeCleanupStarted.get() || this.inputShutdownFuture != request) {
                         return;
                     }
-
-                    synchronized (this) {
-                        Throwable cause = f.getCause();
-                        if (cause == null) {
-                            this.scheduleInputClose();
-                        } else if (!this.closeCleanupStarted.get()) {
-                            if (this.inputShutdownFuture == future) {
-                                this.inputShutdownFuture = null;
-                            }
-                            future.failed(cause);
+                    if (transport.isCancelled() || transport.getCause() != null) {
+                        // Reopen admission before notifying a caller that may immediately retry.
+                        this.inputShutdownFuture = null;
+                        if (transport.isCancelled()) {
+                            request.cancel(false);
+                        } else {
+                            request.failed(transport.getCause());
                         }
+                    } else {
+                        this.scheduleInputClose();
                     }
-                });
-            } catch (Exception e) {
-                this.inputShutdownFuture = null;
-                future.failed(e);
-                return future;
-            }
-            return future;
+                }
+            });
+        } catch (Exception failure) {
+            this.inputShutdownFuture = null;
+            request.failed(failure);
         }
+        return request;
     }
 
     private void scheduleInputClose() {
-        // Transport completion guarantees that the final received bytes have reached the pipeline.
-        // Dispatch outside activation and the caller's pipeline lock.
-        Future<NetChannel> future = this.inputShutdownFuture;
-        if (this.initializing || future == null || future.isDone()) {
+        // Cancelling the caller's wait cannot undo a completed transport shutdown.
+        Future<NetChannel> request = this.inputShutdownFuture;
+        if (this.initializing || request == null || this.protoStack.isInputClosed() || this.closeCleanupStarted.get()) {
             return;
         }
 
         this.soContext.submitSoTask(new SimpleTask(() -> {
-            if (future.isDone()) {
-                return;
-            }
             try {
                 this.notifyInputClosed();
             } catch (Throwable e) {
-                future.failed(e);
+                request.failed(e);
                 this.soContext.notifyRcvChannelException(this.channelId, true, new SoInputCloseException("Input shutdown failed", e));
             }
         }), this).onFailed(f -> {
-            future.failed(f.getCause());
+            request.failed(f.getCause());
             this.closeNow();
         });
     }
@@ -384,6 +384,9 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             this.protoStack.onInit(this.protoCtx);
             if (!this.isClose()) {
                 this.protoStack.onActive(this.protoCtx);
+                if (!this.isClose()) {
+                    this.monitor.onActive(this.protoCtx);
+                }
             }
             initialized = true;
         } catch (Throwable failure) {
@@ -393,7 +396,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             synchronized (this) {
                 this.initializing = false;
                 if (initialized) {
-                    if (this.inputShutdownFuture != null && !this.inputShutdownFuture.isDone() && this.asyncChannel.isInputShutdown()) {
+                    if (this.inputShutdownFuture != null && this.asyncChannel.isInputShutdown()) {
                         this.scheduleInputClose();
                     }
                     if (this.closeStatus.get() || this.outputShutdownFuture != null) {
@@ -426,11 +429,11 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     private void startCloseTask() {
         synchronized (this) {
-            if (this.initializing || this.closeTaskStarted) {
+            if (this.initializing || this.closePhase != ClosePhase.IDLE || this.closeCleanupStarted.get()) {
                 return;
             }
 
-            this.closeTaskStarted = true;
+            this.closePhase = ClosePhase.DRAIN_WRITES;
             this.soContext.submitSoTask(new CloseTask(), this).onFailed(f -> {
                 try {
                     if (this.outputShutdownFuture != null) {
@@ -532,7 +535,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     /** Returns whether the channel is open and its encoded-output watermarks permit more writes. */
     public boolean isWritable() {
-        return !this.isSendClosed() && this.wContext.isWritable();
+        return !this.isSendClosed(true) && this.wContext.isWritable();
     }
 
     /**
@@ -545,33 +548,28 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         return this.wContext.whenWritable();
     }
 
-    /** Feed raw received data into the protocol stack; must be called from a single thread. */
-    protected void notifyRcv(Object[] rcvBytes) throws Throwable {
+    private void signalReadWaiters() {
         if (this.readWaiters > 0) {
             synchronized (this.readTimeoutSyncObj) {
                 this.readGeneration++;
                 this.readTimeoutSyncObj.notifyAll();
             }
         }
+    }
 
+    /** Feed raw received data into the protocol stack; must be called from a single thread. */
+    protected void notifyRcv(Object[] rcvBytes) throws Throwable {
+        this.signalReadWaiters();
         try {
             synchronized (this) {
-                boolean cleanupStarted = this.closeCleanupStarted.get();
-                // Outside close cleanup, a progress pass with no payload can still drain the pipeline.
-                if (cleanupStarted || (this.rejectsInput() && rcvBytes != null && rcvBytes.length > 0)) {
-                    if (rcvBytes != null) {
-                        for (Object input : rcvBytes) {
-                            SoUtils.release(input);
-                        }
-                    }
+                // A progress pass with no payload can still drain the pipeline after EOF.
+                boolean hasData = rcvBytes != null && rcvBytes.length > 0;
+                if (hasData ? this.rejectsInput() : this.closeCleanupStarted.get()) {
+                    releaseData(rcvBytes);
                     return;
                 }
 
-                ChainResult cr = this.protoStack.onRcv(this.protoCtx, null, rcvBytes, null);
-                if (cr.dataSize() > 0) {
-                    appendSoSndTask(toSoSndData(Futures.buildNoop(), cr.takeData()));
-                }
-                this.finishInputClose(cr);
+                this.finishReceive(this.protoStack.onRcv(this.protoCtx, null, rcvBytes, null));
             }
         } finally {
             this.flushPendingIo();
@@ -584,23 +582,12 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             return;
         }
 
-        ChainResult cr = this.protoStack.onRcv(this.protoCtx, null, null, null);
-        if (cr.dataSize() > 0) {
-            appendSoSndTask(toSoSndData(Futures.buildNoop(), cr.takeData()));
-        }
-
-        this.finishInputClose(cr);
+        this.finishReceive(this.protoStack.onRcv(this.protoCtx, null, null, null));
     }
 
     /** Single-element fast path for {@link #notifyRcv}; reuses a cached array to avoid allocation. */
     public void notifyRcvSingle(Object rcvByte) throws Throwable {
-        if (this.readWaiters > 0) {
-            synchronized (this.readTimeoutSyncObj) {
-                this.readGeneration++;
-                this.readTimeoutSyncObj.notifyAll();
-            }
-        }
-
+        this.signalReadWaiters();
         try {
             synchronized (this) {
                 // A transport callback can acquire this lock after close has drained the stack.
@@ -611,11 +598,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
                 this.singleRcvBuf[0] = rcvByte;
                 try {
-                    ChainResult cr = this.protoStack.onRcv(this.protoCtx, null, this.singleRcvBuf, null);
-                    if (cr.dataSize() > 0) {
-                        appendSoSndTask(toSoSndData(Futures.buildNoop(), cr.takeData()));
-                    }
-                    this.finishInputClose(cr);
+                    this.finishReceive(this.protoStack.onRcv(this.protoCtx, null, this.singleRcvBuf, null));
                 } finally {
                     this.singleRcvBuf[0] = null;
                 }
@@ -640,15 +623,18 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
                     return;
                 }
 
-                ChainResult cr = this.protoStack.endInput(this.protoCtx);
-                if (cr.dataSize() > 0) {
-                    appendSoSndTask(toSoSndData(Futures.buildNoop(), cr.takeData()));
-                }
-                this.finishInputClose(cr);
+                this.finishReceive(this.protoStack.endInput(this.protoCtx));
             }
         } finally {
             this.flushPendingIo();
         }
+    }
+
+    private void finishReceive(ChainResult result) {
+        if (result.dataSize() > 0) {
+            this.appendSoSndTask(this.toSoSndData(Futures.buildNoop(), result.takeData()));
+        }
+        this.finishInputClose(result);
     }
 
     private void finishInputClose(ChainResult result) {
@@ -718,6 +704,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     /** Own event execution and its queued recovery, regardless of the event's entry point. */
     void dispatchEvent(boolean isRcv, String stackName, SoEvent event) {
         try {
+            this.monitor.onEvent(event);
             if (isRcv && event.getData() instanceof SoInputCloseEvent) {
                 this.notifyInputClosed();
             } else {
@@ -801,7 +788,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         try {
             synchronized (this) {
                 if (this.isOutputClosed() || (!admitted && this.rejectsPipelineOutput(true))) {
-                    releaseEncodedData(writeData);
+                    releaseData(writeData);
                     future.failed(new SoCloseException("the channel is closed."));
                     return future;
                 }
@@ -872,8 +859,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
         try {
             synchronized (this) {
-                boolean outputClosed = this.isClose() || this.isOutputClosed();
-                if (outputClosed || writeData != null && this.outputShutdownFuture != null) {
+                if (this.isSendClosed(writeData != null)) {
                     future.failed(new SoCloseException("the channel output is closed."));
                     return future;
                 }
@@ -948,7 +934,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         } catch (Throwable failure) {
             // Dropped encoded bytes cannot be retried on a stateful connection.
             this.closeStatus.set(true);
-            releaseEncodedData(wrap);
+            releaseData(wrap);
             try {
                 this.soContext.doCloseChannel(this, "encoded output conversion failed", failure);
             } catch (Throwable cleanupFailure) {
@@ -966,8 +952,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             return future;
         }
 
-        boolean outputClosed = this.isClose() || this.isOutputClosed();
-        if (outputClosed || sending && this.outputShutdownFuture != null) {
+        if (this.isSendClosed(sending)) {
             future.failed(new SoCloseException("the channel is closed."));
             return future;
         }
@@ -1004,8 +989,9 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         return this.inputShutdownFuture != null ? SoInputCloseEvent.LOCAL : SoInputCloseEvent.INSTANCE;
     }
 
-    private boolean isSendClosed() {
-        return this.isClose() || this.outputShutdownFuture != null || this.isOutputClosed();
+    // A pending output shutdown rejects new messages but still allows flushing accepted data.
+    private boolean isSendClosed(boolean sending) {
+        return this.isClose() || this.isOutputClosed() || (sending && this.outputShutdownFuture != null);
     }
 
     /**
@@ -1016,38 +1002,39 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         return 0;
     }
 
-    private int finishOutputClose(boolean waitingForPeer) throws Exception {
-        synchronized (this) {
-            if (this.closeCleanupStarted.get()) {
-                return 0;
-            }
+    private synchronized int finishOutputClose() throws Exception {
+        if (this.closeCleanupStarted.get()) {
+            return 0;
+        }
 
-            if (this.closeStatus.get() || this.outputShutdownFuture == null) {
-                int peerDrainMillis = this.gracefulPeerDrainMillis();
-                if (!waitingForPeer && peerDrainMillis > 0 && !this.isTransportInputClosed()) {
-                    if (!this.asyncChannel.isOutputShutdown()) {
-                        this.asyncChannel.shutdownOutput();
-                    }
-                    this.notifyOutputClosed();
-                    // A fast peer may already have answered the FIN.
-                    if (!this.isTransportInputClosed()) {
-                        return peerDrainMillis;
-                    }
-                }
+        // A full close only needs a separate FIN when the transport allows a peer drain.
+        boolean fullClose = this.closeStatus.get();
+        int peerDrainMillis = fullClose ? this.gracefulPeerDrainMillis() : 0;
+        if (fullClose && (peerDrainMillis <= 0 || this.isTransportInputClosed())) {
+            this.dispose(null, true);
+            return 0;
+        }
+
+        if (!this.asyncChannel.isOutputShutdown()) {
+            this.asyncChannel.shutdownOutput();
+        }
+        this.notifyOutputClosed();
+
+        if (fullClose) {
+            // EOF may have arrived while submitting FIN or running the output callbacks.
+            if (this.isTransportInputClosed()) {
                 this.dispose(null, true);
                 return 0;
             }
-
-            if (!this.asyncChannel.isOutputShutdown()) {
-                this.asyncChannel.shutdownOutput();
-            }
-            this.notifyOutputClosed();
-            this.closeTaskStarted = false;
-            if (this.closeStatus.get() || this.protoStack.isInputComplete()) {
-                this.soContext.notifyChannelClose(this.channelId, false);
-            }
-            return 0;
+            this.closePhase = ClosePhase.WAIT_PEER;
+            return peerDrainMillis;
         }
+
+        this.closePhase = ClosePhase.IDLE;
+        if (this.closeStatus.get() || this.protoStack.isInputComplete()) {
+            this.dispose(null);
+        }
+        return 0;
     }
 
     private void notifyOutputClosed() {
@@ -1082,29 +1069,23 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     /** Apply output admission for application writes and flushes called from the pipeline. */
     boolean rejectsPipelineOutput(boolean sending) {
-        boolean outputStopping = this.isClose() || this.isOutputClosed() || (sending && this.outputShutdownFuture != null);
-        return outputStopping && !this.protoCtx.isClosingOutput();
+        return this.isSendClosed(sending) && !this.protoCtx.isClosingOutput();
     }
 
-    private boolean hasPendingOutput() {
-        synchronized (this) {
-            return this.wContext.hasPendingData() || this.protoStack.hasQueuedSend();
-        }
+    private synchronized boolean hasPendingOutput() {
+        return this.wContext.hasPendingData() || this.protoStack.hasQueuedSend();
     }
 
-    private boolean fireCloseEvent() {
-        synchronized (this) {
-            if (this.isOutputClosed()) {
-                return true;
-            }
+    private synchronized void fireCloseEvent() {
+        if (!this.isOutputClosed()) {
             if (this.hasPendingOutput()) {
-                return false;
+                return;
             }
 
             SoEvent event = SoEventObject.of(this, SoCloseEvent.class, SoCloseEvent.INSTANCE);
             this.protoCtx.runClosingOutput(() -> this.dispatchEvent(false, null, event));
-            return true;
         }
+        this.closePhase = ClosePhase.DRAIN_FAREWELL;
     }
 
     /**
@@ -1134,12 +1115,18 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     /** Drain accepted output, publish farewell data, then finish directional or full closure. */
     private final class CloseTask extends DefaultSoTask {
-        private boolean eventFired;
-        private boolean waitingForPeer;
-
         @Override
         protected void doWork(int retryCnt) {
             if (closeCleanupStarted.get()) {
+                this.finishTask();
+                return;
+            }
+
+            if (closePhase == ClosePhase.WAIT_PEER) {
+                // FIN was committed on the previous pass. Only the peer deadline remains.
+                synchronized (NetChannel.this) {
+                    dispose(null, true);
+                }
                 this.finishTask();
                 return;
             }
@@ -1161,17 +1148,16 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
                 return;
             }
 
-            if (!this.eventFired) {
-                this.eventFired = fireCloseEvent();
+            if (closePhase == ClosePhase.DRAIN_WRITES) {
+                fireCloseEvent();
                 flushForClose();
                 this.continueTask();
                 return;
             }
 
             try {
-                int peerDrainMillis = finishOutputClose(this.waitingForPeer);
+                int peerDrainMillis = finishOutputClose();
                 if (peerDrainMillis > 0) {
-                    this.waitingForPeer = true;
                     this.delayTask(peerDrainMillis, TimeUnit.MILLISECONDS);
                 } else {
                     this.finishTask();
@@ -1204,7 +1190,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
                 return;
             }
             if (!this.asyncChannel.isOpen()) {
-                releaseEncodedData(closeData);
+                releaseData(closeData);
                 return;
             }
 
@@ -1213,37 +1199,19 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             closeData = null;
             sndData = toSoSndData(completion, output);
 
-            if (!this.asyncChannel.isOpen()) {
-                sndData.failed(new SoCloseException("the channel is closed."));
-                return;
-            }
-
             appendSoSndTask(sndData);
         } catch (Throwable e) {
-            if (isExpectedCloseDuringFlush(e)) {
-                SoCloseException closeError = new SoCloseException("the channel is closed.", e);
-                if (sndData != null) {
-                    if (!this.wContext.isEmpty()) {
-                        this.wContext.purge(closeError);
-                    } else {
-                        sndData.failed(closeError);
-                    }
-                } else {
-                    releaseEncodedData(closeData);
-                }
-                this.failOutputShutdown(e);
-                return;
+            boolean expected = isExpectedCloseDuringFlush(e);
+            if (!expected) {
+                logger.error("snd(" + this.channelId + ") flushForClose failed, " + e.getMessage(), e);
             }
-
-            logger.error("snd(" + this.channelId + ") flushForClose failed, " + e.getMessage(), e);
-            if (sndData != null) {
-                if (!this.wContext.isEmpty()) {
-                    this.wContext.purge(e);
-                } else {
-                    sndData.failed(e);
-                }
+            Throwable failure = expected ? new SoCloseException("the channel is closed.", e) : e;
+            if (sndData == null) {
+                releaseData(closeData);
+            } else if (this.wContext.isEmpty()) {
+                sndData.failed(failure);
             } else {
-                releaseEncodedData(closeData);
+                this.wContext.purge(failure);
             }
             this.failOutputShutdown(e);
         }
@@ -1260,11 +1228,11 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         }
     }
 
-    private static void releaseEncodedData(Object[] closeData) {
-        if (closeData == null) {
+    private static void releaseData(Object[] data) {
+        if (data == null) {
             return;
         }
-        for (Object item : closeData) {
+        for (Object item : data) {
             SoUtils.release(item);
         }
     }
@@ -1276,15 +1244,6 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             }
         }
         return false;
-    }
-
-    /** Schedules a flush through the channel pipeline after a protocol deadline. */
-    public Timeout scheduleFlush(String stackName, long delay, TimeUnit unit) {
-        return this.soContext.scheduleTimeout(timeout -> {
-            if (!this.isClose()) {
-                this.flush(stackName);
-            }
-        }, delay, unit);
     }
 
     /**

@@ -24,12 +24,15 @@ import org.junit.jupiter.api.Test;
 public class VrtSubscribeTest {
     @Test
     public void inboundWithoutSubscriberReleasesTransferredReference() throws Throwable {
-        verifyUnobservedInbound(false);
+        verifyTransfer(false, channel -> {
+        });
     }
 
     @Test
     public void filteredInboundReleasesTransferredReference() throws Throwable {
-        verifyUnobservedInbound(true);
+        AtomicInteger callbacks = new AtomicInteger();
+        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> callbacks.incrementAndGet()));
+        org.junit.jupiter.api.Assertions.assertEquals(0, callbacks.get());
     }
 
     @Test
@@ -166,34 +169,6 @@ public class VrtSubscribeTest {
             channel.closeNow();
 
             org.junit.jupiter.api.Assertions.assertEquals(1, input.refCnt(), "only the explicitly retained test reference survives");
-            org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] { 1, 2, 3 }, input.asByteArray());
-        } finally {
-            try {
-                manager.shutdown();
-            } finally {
-                input.release();
-            }
-        }
-    }
-
-    private void verifyUnobservedInbound(boolean filtered) throws Throwable {
-        NetManager manager = new NetManager();
-        ByteBuf input = ByteBufAllocator.DEFAULT.buffer(3);
-        input.writeBytes(new byte[] { 1, 2, 3 });
-        input.markWriter();
-        AtomicInteger callbacks = new AtomicInteger();
-        try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
-            if (filtered) {
-                channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> callbacks.incrementAndGet());
-            }
-
-            input.retain();
-            channel.receiveData(input);
-            channel.closeNow();
-
-            org.junit.jupiter.api.Assertions.assertEquals(0, callbacks.get());
-            org.junit.jupiter.api.Assertions.assertEquals(1, input.refCnt(), "unobserved input must release only the transferred reference");
             org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] { 1, 2, 3 }, input.asByteArray());
         } finally {
             try {

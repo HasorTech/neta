@@ -117,7 +117,7 @@ class QuicKwikEcnFeedbackInteropTest {
                     client.close();
                 }
                 if (server != null) {
-                    server.close();
+                    KwikEndpoints.closeTestServer(server);
                 }
             }
         } finally {

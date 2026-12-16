@@ -245,9 +245,7 @@ public class CompositeByteBuf extends AbstractByteBuf {
      */
     @Override
     public byte readByte() {
-        if (this.freed) {
-            throw new IllegalStateException("has been released.");
-        }
+        checkFree();
 
         int idx = this.readerIndex;
         if (idx >= this.markedWriterIndex) {

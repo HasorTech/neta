@@ -300,6 +300,7 @@ class QuicSentPacketTracker {
                 }
             }
         }
+
         if (info.elicitsPto()) {
             space.ptoElicitingInFlight++;
             space.lastPtoElicitingSent = info.sentTime;
@@ -345,6 +346,7 @@ class QuicSentPacketTracker {
             if (range == null || range.length != 2 || range[0] < 0 || range[0] > range[1]) {
                 throw new QuicException(QuicErrorCode.FRAME_ENCODING_ERROR, "Invalid ACK range");
             }
+
             descending &= range[1] < previousLow;
             previousLow = range[0];
             if (range[1] > newLargestAcked) {
@@ -372,7 +374,6 @@ class QuicSentPacketTracker {
         SentPacketInfo largestNewlyAcked = null;
         SentPacketInfo firstAcked = null;
         SentPacketInfo lastAcked = null;
-        boolean activeAcknowledged = false;
         boolean activeEliciting = false;
         int newlyMarked = 0;
         int newlyMarkedOnCurrentPath = 0;
@@ -395,6 +396,7 @@ class QuicSentPacketTracker {
                     if (info.pmtuProbe) {
                         result.pmtuEvents.add(new PmtuProbeEvent(info.packetNumber, info.size, info.pathGeneration, true, history == space.recentLosses));
                     }
+
                     byte[] payload = info.lostPayload == null ? info.payload : info.lostPayload.get();
                     if (payload != null) {
                         result.ackedPayloads.add(payload);
@@ -405,6 +407,7 @@ class QuicSentPacketTracker {
                     if (info.ect0) {
                         newlyMarked++;
                     }
+
                     if (info.pathGeneration == this.pathGeneration) {
                         if (level == APPLICATION && info.ackEliciting && !info.pmtuProbe) {
                             if (info.size < QuicPathValidator.MIN_PATH_DATAGRAM) {
@@ -413,18 +416,20 @@ class QuicSentPacketTracker {
                                 result.largestBaseAck = Math.max(result.largestBaseAck, info.packetNumber);
                             }
                         }
+
                         space.largestActiveAcked = Math.max(space.largestActiveAcked, info.packetNumber);
                         acknowledgeCongestionOrder(info.sendOrder);
-                        activeAcknowledged = true;
                         largestActiveOrder = Math.max(largestActiveOrder, info.sendOrder);
                         if (info.ect0) {
                             newlyMarkedOnCurrentPath++;
                         }
                         activeEliciting |= info.ackEliciting;
                     }
+
                     if (history == space.sentPackets && info.elicitsPto()) {
                         space.ptoElicitingInFlight--;
                     }
+
                     if (info.inFlight && !info.declaredLost) {
                         removeFlightBytes(info);
                         result.ackedBytes += info.size;
@@ -448,6 +453,7 @@ class QuicSentPacketTracker {
                     packet.payload = null;
                 }
             }
+
             for (SentPacketInfo packet : space.recentLosses) {
                 if (packet.lostPayload != null && result.ackedPayloads.contains(packet.lostPayload.get())) {
                     packet.lostPayload.clear();
@@ -458,6 +464,8 @@ class QuicSentPacketTracker {
         if (arrivedOnActivePath && activeEliciting && largestNewlyAcked.pathGeneration == this.pathGeneration && largestNewlyAcked.packetNumber == newLargestAcked) {
             recordRttSample(Math.max(1, receivedAtMillis - largestNewlyAcked.sentTime), delayMicros);
         }
+
+        boolean activeAcknowledged = largestActiveOrder >= 0;
         if (level == APPLICATION && advancesLargest && this.applicationEcn.acknowledged(feedback, newlyMarked, newlyMarkedOnCurrentPath, activeAcknowledged)) {
             this.congestionControl.onCongestionEvent(largestActiveOrder, this.lastSendOrder);
         }

@@ -34,7 +34,7 @@ class QuicCipherConfigurationTest extends AbstractSoTest {
         var clientEvents = new AtomicInteger();
 
         try (NetManager neta = new NetManager(globalConf())) {
-            var listener = neta.bind(new InetSocketAddress("127.0.0.1", safePort()), observeHandshake(serverResult, serverEvents), server);
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), observeHandshake(serverResult, serverEvents), server);
             var connection = (QuicChannel) neta.connectSync(listener.getLocalAddr(), observeHandshake(clientResult, clientEvents), client);
 
             var clientComplete = clientResult.get(5, TimeUnit.SECONDS);
@@ -50,7 +50,7 @@ class QuicCipherConfigurationTest extends AbstractSoTest {
     @Test
     void rejectsPeersWithNoSharedCipher() throws Throwable {
         try (NetManager neta = new NetManager(globalConf())) {
-            var listener = neta.bind(new InetSocketAddress("127.0.0.1", safePort()), ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             }, serverConfig("TLS_CHACHA20_POLY1305_SHA256"));
             IOException rejected = assertThrows(IOException.class, () -> neta.connectSync(listener.getLocalAddr(), ctx -> {
             }, clientConfig("TLS_AES_128_GCM_SHA256")));

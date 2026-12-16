@@ -92,10 +92,12 @@ class QuicKwikCoalescedCidInteropTest {
                 assertArrayEquals(request, stream.getInputStream().readNBytes(request.length));
                 assertTrue(trace.acks.stream().noneMatch(ack -> ack.getAcknowledgedRanges().stream().anyMatch(r -> r.contains(rejected))));
             } finally {
-                if (client != null)
+                if (client != null) {
                     client.close();
-                if (server != null)
-                    server.close();
+                }
+                if (server != null) {
+                    KwikEndpoints.closeTestServer(server);
+                }
             }
         } finally {
             manager.shutdown();

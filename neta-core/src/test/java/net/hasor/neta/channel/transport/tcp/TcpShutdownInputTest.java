@@ -58,8 +58,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
         }).build();
 
         // start listen
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(8, 30);
 
         NetManager server = new NetManager(globalConf());
@@ -67,7 +66,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
 
         // start client and snd data
         ThreadUtils.daemonThread(true, (Callable) () -> {
-            Socket client = new Socket("127.0.0.1", safePort);
+            Socket client = new Socket("127.0.0.1", listen.getListenPort());
             OutputStream out = client.getOutputStream();
             out.write("Hello".getBytes());
             out.flush();
@@ -195,15 +194,14 @@ public class TcpShutdownInputTest extends AbstractSoTest {
         }).build();
 
         // start listen
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(8, 30);
 
         NetManager server = new NetManager(globalConf());
         NetListen listen = server.bind(address, initializer, tcpConf);
 
         // start client
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         whiteHole(client);
         ThreadUtils.sleep(300);
 
@@ -291,15 +289,14 @@ public class TcpShutdownInputTest extends AbstractSoTest {
     @Test
     public void rcvRemoteShutdownOutputTest_01() throws Throwable {
         // start server
-        int safePort = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", safePort);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(8, 30);
 
         NetManager server = new NetManager(globalConf());
         NetListen listen = server.bind(address, ProtoHelper.standard().build(), tcpConf);
 
         // connect to server
-        Socket client = new Socket("127.0.0.1", safePort);
+        Socket client = new Socket("127.0.0.1", listen.getListenPort());
         listen.waitAnyAccept();
         NetChannel channel = listen.findChannel(2);
 

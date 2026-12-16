@@ -1,9 +1,6 @@
 package net.hasor.neta.channel.transport.udt;
 import java.io.IOException;
-import java.net.Inet6Address;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
-import java.net.SocketTimeoutException;
+import java.net.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.util.Objects;
@@ -66,8 +63,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         this.initializer = initializer;
         try {
             UdpSoConfigUtils.configSocket(this.soConfig, this.channel);
-            if (this.rendezvousAddress != null)
+            if (this.rendezvousAddress != null) {
                 this.channel.bind(this.rendezvousAddress);
+            }
+
             this.transport.connect(this.remoteAddress);
             this.bound = this.transport.getLocalAddress();
             int initialSequence = ThreadLocalRandom.current().nextInt(1, 1 << 30);
@@ -77,7 +76,14 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
                 this.rendezvous = new UdtRendezvousHandshake(this.socketType, this.id, initialSequence, MSS, WINDOW);
                 this.handshake = this.rendezvous.request();
             }
-            this.transport.startReceiveLoop((address, packet) -> receive(packet), () -> !isOpen(), () -> this.context.notifyChannelClose(this.channelId, false), this::fail);
+
+            this.transport.startReceiveLoop((address, packet) -> {
+                receive(packet);
+            }, () -> {
+                return !isOpen();
+            }, () -> {
+                this.context.notifyChannelClose(this.channelId, false);
+            }, this::receiveFailed);
             request();
         } catch (Exception failure) {
             fail(failure);
@@ -85,20 +91,43 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     private synchronized void request() {
-        if (this.connecting == null || !isOpen())
+        if (this.connecting == null || !isOpen()) {
             return;
+        }
         try {
             if (this.connecting.isCancelled() || (this.soConfig.getConnectTimeoutMs() > 0 && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - this.start) >= this.soConfig.getConnectTimeoutMs())) {
                 throw new SocketTimeoutException("UDT handshake timed out");
             }
-            reply();
+
+            try {
+                reply();
+            } catch (PortUnreachableException failure) {
+                if (!waitingForRendezvousPeer()) {
+                    throw failure;
+                }
+            }
+
             this.context.submitSoTask(new SoDelayTask(250), this).onFinal(f -> {
-                if (f.getCause() == null && !f.isCancelled())
+                if (f.getCause() == null && !f.isCancelled()) {
                     request();
+                }
             });
         } catch (Exception failure) {
             fail(failure);
         }
+    }
+
+    // Simultaneous open can start before the other UDP port is bound. The socket may
+    // report that initial refusal on either read or write. Keep the normal retry deadline.
+    private boolean waitingForRendezvousPeer() {
+        return this.connecting != null && this.rendezvous != null && this.rendezvous.peer() == null;
+    }
+
+    private synchronized void receiveFailed(IOException failure) {
+        if (failure instanceof PortUnreachableException && waitingForRendezvousPeer()) {
+            return;
+        }
+        fail(failure);
     }
 
     private synchronized void fail(Exception failure) {
@@ -108,6 +137,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         } else if (isOpen()) {
             this.context.notifyRcvChannelException(this.channelId, true, new SoRcvException(failure.getMessage(), failure));
         }
+
         try {
             close();
         } catch (IOException suppressed) {
@@ -123,19 +153,17 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         this.transport.send(this.handshake.encode(timestamp(), this.remoteAddress.getAddress()), this.bound, this.remoteAddress);
     }
 
-    private UdtHandshake response() {
-        return new UdtHandshake(this.socketType, this.peer, this.id, this.receiveWindow.expected(), this.packetSize, WINDOW, UdtHandshake.RESPONSE, this.handshake.cookie());
-    }
-
     private void establish(UdtHandshake hs, int localSequence) {
         this.peer = hs.socketId();
         this.packetSize = Math.min(MSS, hs.packetSize());
+
         if (isMessageMode()) {
             this.messageReceiver = new UdtMessageReceiver(this.packetSize - 28);
             this.receiveWindow = new UdtReceiveWindow(hs.initialSequence(), this.messageReceiver::credit);
         } else {
             this.receiveWindow = new UdtReceiveWindow(hs.initialSequence());
         }
+
         var factory = ((UdtSoConfig) this.soConfig).getCongestionControllerFactory();
         var controller = factory == null ? null : Objects.requireNonNull(factory.get(), "UDT congestion controller");
         this.sendWindow = new UdtSendWindow(localSequence, hs.window(), this.packetSize, System.nanoTime(), controller);
@@ -145,9 +173,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     synchronized void accept(UdtHandshake request, NetListen listen, SocketAddress local, Runnable cleanup) throws IOException {
         this.bound = local;
         establish(request, request.initialSequence());
-        this.handshake = request;
-        this.handshake = response();
+        this.handshake = new UdtHandshake(this.socketType, this.peer, this.id, this.receiveWindow.expected(), this.packetSize, WINDOW, UdtHandshake.RESPONSE, request.cookie());
+
         reply();
+
         this.stream = new UdtChannel(this, listen, listen.getInitializer(), this.context);
         this.stream.onClose(f -> cleanup.run());
         initStream();
@@ -167,33 +196,34 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         scheduleExpiration();
     }
 
-    private int expirationDelayMillis(long now) {
-        this.expiration.setRetransmissionTimeoutMillis(this.sendWindow.customTimeoutMillis());
-        return this.expiration.nextDelayMillis(now, this.sendWindow.rttMicros(), this.sendWindow.varianceMicros());
-    }
-
     private void scheduleExpiration() {
-        if (!isOpen())
+        if (!isOpen()) {
             return;
+        }
+
         long scheduledAt = System.nanoTime();
-        int delay = expirationDelayMillis(scheduledAt);
+        int delay = this.expiration.nextDelayMillis(scheduledAt, this.sendWindow);
         this.expirationCheckAt = scheduledAt + TimeUnit.MILLISECONDS.toNanos(delay);
         this.expirationTask = this.context.submitSoTask(new SoDelayTask(delay), this);
         this.expirationTask.onFinal(f -> {
             synchronized (this) {
-                if (this.expirationTask != f)
+                if (this.expirationTask != f) {
                     return;
+                }
+
                 this.expirationTask = null;
-                if (f.getCause() != null || f.isCancelled() || !isOpen())
+                if (f.getCause() != null || f.isCancelled() || !isOpen()) {
                     return;
+                }
+
                 try {
                     long now = System.nanoTime();
-                    this.expiration.setRetransmissionTimeoutMillis(this.sendWindow.customTimeoutMillis());
                     if (this.expiration.expired(now)) {
                         this.peerShutdown = true;
                         throw new SocketTimeoutException("UDT peer expired");
                     }
-                    if (this.expiration.probeDue(now, this.sendWindow.rttMicros(), this.sendWindow.varianceMicros()) && !this.sendWindow.onExpiration(now)) {
+
+                    if (this.expiration.probeDue(now, this.sendWindow) && !this.sendWindow.onExpiration(now)) {
                         sendLifecycleControl(1);
                     }
                     scheduleExpiration();
@@ -213,11 +243,14 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
 
     private void rearmEarlierExpiration(long now) {
         Future<?> scheduled = this.expirationTask;
-        if (scheduled == null || !isOpen())
+        if (scheduled == null || !isOpen()) {
             return;
-        long delay = TimeUnit.MILLISECONDS.toNanos(expirationDelayMillis(now));
-        if (this.expirationCheckAt - now <= delay)
+        }
+
+        long delay = TimeUnit.MILLISECONDS.toNanos(this.expiration.nextDelayMillis(now, this.sendWindow));
+        if (this.expirationCheckAt - now <= delay) {
             return;
+        }
 
         // A packet can reset a backed-off timer to an earlier deadline.
         this.expirationTask = null;
@@ -234,11 +267,15 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     private void receivePacket(ByteBuffer packet) throws IOException {
-        if (!isOpen() || packet.remaining() < 16)
+        if (!isOpen() || packet.remaining() < 16) {
             return;
+        }
+
         int destination = packet.getInt(12);
-        if (destination != this.id && (this.rendezvous == null || destination != 0 || packet.getInt(0) != Integer.MIN_VALUE))
+        if (destination != this.id && (this.rendezvous == null || destination != 0 || packet.getInt(0) != Integer.MIN_VALUE)) {
             return;
+        }
+
         if (this.rendezvous != null && packet.getInt(0) == Integer.MIN_VALUE) {
             var incoming = UdtHandshake.decode(packet);
             if (incoming != null && (destination != 0 || incoming.type() == UdtHandshake.RENDEZVOUS)) {
@@ -249,24 +286,30 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         if (this.stream == null) {
             if (this.rendezvous != null) {
                 UdtHandshake known = this.rendezvous.peer();
-                if (known == null || !this.rendezvous.canCompleteWith(packet.getInt(0), packet.remaining() - 16))
+                if (known == null || !this.rendezvous.canCompleteWith(packet.getInt(0), packet.remaining() - 16)) {
                     return;
+                }
+
                 finishClientConnect(known, this.rendezvous.localSequence());
-                if (this.stream == null)
+                if (this.stream == null) {
                     return;
+                }
             } else {
                 receiveRegularHandshake(packet);
                 return;
             }
         }
+
         int word = packet.getInt();
         int additionalInfo = packet.getInt();
         packet.position(16);
         long now = System.nanoTime();
         if (word >= 0) {
             int headers = 44; // The reference subtracts 28 IP/UDP bytes for both address families.
-            if (packet.remaining() == 0 || packet.remaining() > this.packetSize - headers || !this.receiveWindow.recognizes(word))
+            if (packet.remaining() == 0 || packet.remaining() > this.packetSize - headers || !this.receiveWindow.recognizes(word)) {
                 return;
+            }
+
             peerActivity(now);
             this.sendWindow.received(word, packet.remaining());
             this.packetsSinceAck++;
@@ -281,35 +324,48 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             } else {
                 newGap = this.receiveWindow.accept(word, packet, now, this::canDeliver, this::deliver);
             }
-            if (!isOpen())
+
+            if (!isOpen()) {
                 return;
+            }
+
             this.readDeferred = hasPendingInput();
-            if (this.readDeferred && canDeliver())
+            if (this.readDeferred && canDeliver()) {
                 resumeReading();
-            if (newGap)
+            }
+
+            if (newGap) {
                 sendLossReport(now);
+            }
+
             int interval = this.sendWindow.ackPacketInterval();
-            if (interval > 0 && this.packetsSinceAck >= interval && this.receiveWindow.ackDue(now))
+            if (interval > 0 && this.packetsSinceAck >= interval && this.receiveWindow.ackDue(now)) {
                 sendAck(now);
+            }
             scheduleFeedback();
         } else if (word == 0x80020000 && (packet.remaining() == 4 || packet.remaining() == 16 || packet.remaining() == 24)) {
             int nextExpected = packet.getInt();
-            if (!this.sendWindow.acceptsAck(nextExpected))
+            if (!this.sendWindow.acceptsAck(nextExpected)) {
                 return;
+            }
+
             peerActivity(now);
             boolean full = packet.remaining() >= 12;
             boolean feedback = packet.remaining() == 20;
             this.sendWindow.acknowledge(nextExpected, full ? Math.max(0, packet.getInt(28)) : -1, additionalInfo, feedback ? packet.getInt(32) : 0, feedback ? packet.getInt(36) : 0, now);
             rearmEarlierExpiration(now);
+
             if (full) {
                 control(6, additionalInfo, 0);
             }
         } else if (word == 0x80030000) {
-            if (this.sendWindow.reportLoss(packet))
+            if (this.sendWindow.reportLoss(packet)) {
                 peerActivity(now);
+            }
         } else if (word == 0x80060000 && hasLifecycleLength(packet)) {
-            if (this.receiveWindow.acknowledgeAck(additionalInfo, now))
+            if (this.receiveWindow.acknowledgeAck(additionalInfo, now)) {
                 peerActivity(now);
+            }
         } else if (word == 0x80070000 && isMessageMode() && packet.remaining() == 8) {
             receiveMessageDrop(additionalInfo, packet);
         } else if (word == 0x80010000 && hasLifecycleLength(packet)) {
@@ -322,16 +378,19 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
 
     private void receiveRegularHandshake(ByteBuffer packet) throws IOException {
         UdtHandshake hs = UdtHandshake.decode(packet);
-        if (this.connecting == null || hs == null || hs.socketType() != this.socketType || hs.initialSequence() != this.handshake.initialSequence())
+        if (this.connecting == null || hs == null || hs.socketType() != this.socketType || hs.initialSequence() != this.handshake.initialSequence()) {
             return;
+        }
         if (hs.type() == UdtHandshake.REQUEST && hs.socketId() == this.id) {
             this.handshake = new UdtHandshake(this.socketType, 0, this.id, this.handshake.initialSequence(), this.handshake.packetSize(), this.handshake.window(), UdtHandshake.RESPONSE, hs.cookie());
             reply();
         } else if (this.handshake.type() == UdtHandshake.RESPONSE) {
-            if (hs.type() == UdtHandshake.REJECTED)
+            if (hs.type() == UdtHandshake.REJECTED) {
                 throw new SoConnectException("UDT peer rejected the connection");
-            if (hs.type() == UdtHandshake.RESPONSE)
+            }
+            if (hs.type() == UdtHandshake.RESPONSE) {
                 finishClientConnect(hs, hs.initialSequence());
+            }
         }
     }
 
@@ -341,6 +400,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             this.handshake = outgoing;
             reply();
         }
+
         if (this.stream == null && this.rendezvous.isComplete()) {
             finishClientConnect(this.rendezvous.peer(), this.rendezvous.localSequence());
         }
@@ -351,6 +411,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             close();
             return;
         }
+
         establish(remote, localSequence);
         this.stream = new UdtChannel(this, null, this.initializer, this.context);
         initStream();
@@ -360,8 +421,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     void resumeReading() {
-        if (!this.readDeferred || !this.resumingRead.compareAndSet(false, true))
+        if (!this.readDeferred || !this.resumingRead.compareAndSet(false, true)) {
             return;
+        }
+
         this.context.submitSoTask(new DefaultSoTask() {
             @Override
             protected void doWork(int retryCount) {
@@ -389,6 +452,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             } else {
                 this.receiveWindow.drain(this::canDeliver, this::deliver);
             }
+
             this.readDeferred = hasPendingInput();
             scheduleFeedback();
         } catch (IOException failure) {
@@ -397,12 +461,14 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     private boolean receiveMessage(int sequence, int flags, ByteBuffer packet, long now) throws IOException {
-        if (!this.receiveWindow.canAccept(sequence) || !this.messageReceiver.canReceive(flags))
+        if (!this.receiveWindow.canAccept(sequence) || !this.messageReceiver.canReceive(flags)) {
             return false;
+        }
 
         // The receive window holds only a marker in message mode. The assembler owns the bytes.
         boolean newGap = this.receiveWindow.accept(sequence, ByteBuffer.allocate(0), now, () -> true, ignored -> {
         });
+
         this.messageReceiver.receive(sequence, flags, packet);
         this.messageReceiver.drain(this.receiveWindow.expected(), this::canDeliver, this::deliverMessage);
         return newGap;
@@ -411,8 +477,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     private void receiveMessageDrop(int messageNumber, ByteBuffer packet) {
         int first = packet.getInt();
         int last = packet.getInt();
-        if (messageNumber < 0 || messageNumber > UdtMessage.MESSAGE_MASK || !this.receiveWindow.skipMessagePackets(first, last))
+        if (messageNumber < 0 || messageNumber > UdtMessage.MESSAGE_MASK || !this.receiveWindow.skipMessagePackets(first, last)) {
             return;
+        }
+
         this.messageReceiver.drop(messageNumber, last);
         peerActivity(System.nanoTime());
         resumeInput();
@@ -435,8 +503,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     private void deliver(ByteBuffer payload) {
-        if (!payload.hasRemaining())
+        if (!payload.hasRemaining()) {
             return;
+        }
+
         var buf = this.context.getByteBufAllocator().buffer(payload.remaining());
         buf.writeBuffer(payload);
         buf.markWriter();
@@ -446,26 +516,32 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
 
     private void sendLossReport(long now) throws IOException {
         int[] loss = this.receiveWindow.lossReport(now);
-        if (loss.length > 0)
+        if (loss.length > 0) {
             control(3, 0, loss);
+        }
     }
 
     private void scheduleFeedback() {
-        if (this.receiveFeedback != null || !isOpen() || !this.receiveWindow.needsFeedback())
+        if (this.receiveFeedback != null || !isOpen() || !this.receiveWindow.needsFeedback()) {
             return;
+        }
+
         this.receiveFeedback = this.context.submitSoTask(new SoDelayTask(this.sendWindow.ackDelayMillis()), this);
         this.receiveFeedback.onFinal(f -> {
             synchronized (this) {
                 this.receiveFeedback = null;
-                if (f.getCause() != null || f.isCancelled() || !isOpen())
+                if (f.getCause() != null || f.isCancelled() || !isOpen()) {
                     return;
+                }
+
                 try {
                     long now = System.nanoTime();
                     if (this.receiveWindow.ackDue(now)) {
                         sendAck(now);
                     }
-                    if (this.receiveWindow.nakDue(now))
+                    if (this.receiveWindow.nakDue(now)) {
                         sendLossReport(now);
+                    }
                     scheduleFeedback();
                 } catch (IOException failure) {
                     fail(failure);
@@ -490,8 +566,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     private void control(int type, int info, int... fields) throws IOException {
         ByteBuffer packet = ByteBuffer.allocate(16 + fields.length * 4);
         packet.putInt(0x80000000 | type << 16).putInt(info).putInt(timestamp()).putInt(this.peer);
-        for (int field : fields)
+        for (int field : fields) {
             packet.putInt(field);
+        }
         this.transport.send(packet.flip(), this.bound, this.remoteAddress);
     }
 
@@ -502,8 +579,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             if (f.getCause() != null || f.isCancelled()) {
                 var failure = new SoSndException("UDT write failed", f.getCause());
                 queue.purge(failure);
-                if (isOpen())
+                if (isOpen()) {
                     this.context.notifySndChannelException(this.channelId, true, failure);
+                }
             }
             this.writing.set(false);
             write(channel, queue);
@@ -511,8 +589,10 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     }
 
     synchronized int send(byte[] data, int messageFlags, boolean expires, long deadline) throws IOException {
-        if (!isOpen())
+        if (!isOpen()) {
             throw new SoCloseException("UDT channel closed during write");
+        }
+
         int headers = this.remoteAddress.getAddress() instanceof Inet6Address ? 64 : 44;
         int capacity = this.packetSize - headers;
         long now = System.nanoTime();
@@ -522,12 +602,15 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         if (expires && now - deadline >= 0) {
             return this.sendWindow.expireMessage(data.length, capacity, now, (first, last) -> control(7, messageFlags & UdtMessage.MESSAGE_MASK, first, last));
         }
+
         return this.sendWindow.send(data, capacity, now, (sequence, bytes, offset, length) -> {
             int flags = messageFlags;
-            if (offset == 0)
+            if (offset == 0) {
                 flags |= UdtMessage.FIRST;
-            if (offset + length == bytes.length)
+            }
+            if (offset + length == bytes.length) {
                 flags |= UdtMessage.LAST;
+            }
             return sendPacket(sequence, flags, bytes, offset, length);
         });
     }
@@ -542,8 +625,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
 
     int nextMessageNumber() {
         int number = this.nextMessage++;
-        if (this.nextMessage > UdtMessage.MESSAGE_MASK)
+        if (this.nextMessage > UdtMessage.MESSAGE_MASK) {
             this.nextMessage = 1;
+        }
         return number;
     }
 
@@ -560,18 +644,24 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     @Override
     public synchronized void close() throws IOException {
         try {
-            if (isOpen() && this.peer != 0 && !this.peerShutdown)
+            if (isOpen() && this.peer != 0 && !this.peerShutdown) {
                 sendLifecycleControl(5);
+            }
         } finally {
             super.close();
-            if (this.receiveWindow != null)
+            if (this.receiveWindow != null) {
                 this.receiveWindow.clear();
-            if (this.messageReceiver != null)
+            }
+            if (this.messageReceiver != null) {
                 this.messageReceiver.clear();
-            if (this.expirationTask != null)
+            }
+            if (this.expirationTask != null) {
                 this.expirationTask.cancel(false);
-            if (this.receiveFeedback != null)
+            }
+            if (this.receiveFeedback != null) {
                 this.receiveFeedback.cancel(false);
+            }
+
             try {
                 if (this.client) {
                     this.transport.close();
@@ -579,8 +669,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             } finally {
                 UdtSendWindow window = this.sendWindow;
                 this.sendWindow = null;
-                if (window != null)
+                if (window != null) {
                     window.closed();
+                }
             }
         }
     }

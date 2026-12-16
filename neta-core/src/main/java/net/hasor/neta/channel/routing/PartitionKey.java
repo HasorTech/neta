@@ -26,7 +26,6 @@ public class PartitionKey {
     private static final Map<String, PartitionKey> KEY_CACHE   = new ConcurrentHashMap<>();
     private static final PartitionKey              defaultPartitionKey;
     private final        String                    partitionKey;
-    private final        int                       hashCode;
 
     static {
         class DefaultPartitionKey {
@@ -36,7 +35,6 @@ public class PartitionKey {
 
     private PartitionKey(String partitionKey) {
         this.partitionKey = partitionKey;
-        this.hashCode = partitionKey.hashCode();
     }
 
     /**
@@ -54,7 +52,7 @@ public class PartitionKey {
 
     @Override
     public int hashCode() {
-        return this.hashCode;
+        return this.partitionKey.hashCode();
     }
 
     @Override

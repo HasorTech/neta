@@ -65,9 +65,7 @@ public class VrtSoConfig extends SoConfig {
      * @return the configuration object
      */
     public static VrtSoConfig asDefault() {
-        VrtSoConfig config = new VrtSoConfig();
-        config.vrtMode = VrtMode.Default;
-        return config;
+        return new VrtSoConfig();
     }
 
     /**

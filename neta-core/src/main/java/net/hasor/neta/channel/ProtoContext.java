@@ -6,7 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 
 /**
@@ -304,6 +306,17 @@ public interface ProtoContext {
      * @param event event payload
      */
     <T> void fireEventSnd(Class<T> eventType, T event) throws Throwable;
+
+    /**
+     * Schedule a one-shot task for this pipeline or branch. The task runs on a worker
+     * serialized with the channel's handlers, outside the original invocation. Capture
+     * the stack name before scheduling if a later flush must start at a specific node.
+     * Do not block on channel operations inside the task.
+     * <p>Closing this pipeline cancels pending timers and suppresses queued callbacks.
+     * @return the timer handle, cancellable until the timer expires
+     * @throws IllegalStateException if this pipeline has terminated
+     */
+    Timeout schedule(Runnable task, long delay, TimeUnit unit);
 
     /**
      * Flush the SND pipeline without sending new data, giving each SND handler a chance to drain

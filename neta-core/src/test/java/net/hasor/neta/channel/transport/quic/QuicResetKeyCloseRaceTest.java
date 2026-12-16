@@ -58,6 +58,7 @@ class QuicResetKeyCloseRaceTest {
             try (DatagramChannel socket = DatagramChannel.open()) {
                 socket.bind(new InetSocketAddress("127.0.0.1", 0));
                 QuicAsyncServerChannel listener = new QuicAsyncServerChannel(context.nextID(), socket, context, socket.getLocalAddress(), new QuicSoConfig());
+                byte[] key = QuicCleanupPeerSupport.resetTokenKey(listener);
                 byte[] cid = { 1, 2, 3, 4, 5, 6, 7, 8 };
                 byte[] expected = listener.computeStatelessResetToken(cid);
 
@@ -95,7 +96,7 @@ class QuicResetKeyCloseRaceTest {
                     throw new AssertionError("in-flight reset token changed during close");
                 }
                 close.get(3, TimeUnit.SECONDS);
-                if (!listener.isResetKeyErased()) {
+                if (!Arrays.equals(key, new byte[key.length])) {
                     throw new AssertionError("reset token key was not erased");
                 }
                 try {
