@@ -1,0 +1,84 @@
+/*
+ * Copyright 2008-2009 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0.
+ * See the LICENSE.txt file for the full license.
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+package net.neta.example.pipeline.route.fixed;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import net.hasor.cobble.StringUtils;
+import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.tcp.TcpProvider;
+import net.hasor.neta.codec.LineBasedFrameHandler;
+import net.hasor.neta.codec.string.StringDuplex;
+
+/**
+ * 选择器取走首行握手指令。即使指令和数字一起发送，计算分支也只收到数字。
+ *
+ * <pre>{@code
+ * TCP -> lines -> text -> route
+ *
+ * DOUBLE -> takeMessage -> select DOUBLE
+ * 3      -> DOUBLE      -> 6
+ * 4      -> DOUBLE      -> 8
+ * }</pre>
+ */
+public class HandshakeRouteExample {
+    public static void main(String[] args) throws Exception {
+        try (NetManager neta = new NetManager(); Socket peer = new Socket()) {
+            NetListen listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), initializer(), TcpProvider.newConfig());
+
+            peer.connect(listener.getLocalAddr(), 5000);
+            peer.setSoTimeout(5000);
+
+            var replies = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.UTF_8));
+            exchange(peer, replies, "DOUBLE\n3", "6");
+            exchange(peer, replies, "4", "8");
+        }
+    }
+
+    public static ProtoInitializer initializer() {
+        return pip -> ProtoHelper.standard()//
+                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
+                .nextRouteAsStatic("route", (context, incoming, outgoing) -> {
+                    if (!incoming.hasMore()) {
+                        return null;
+                    }
+
+                    // 消费握手行，剩余的数字留给选中的分支。
+                    return incoming.takeMessage();
+                }, routes -> {
+                    routes.branch("DOUBLE", b -> {
+                        b.nextDecoder("double", multiply(2));
+                    }).branch("TRIPLE", b -> {
+                        b.nextDecoder("triple", multiply(3));
+                    });
+                }).config(pip);
+    }
+
+    private static ProtoHandler<String, String> multiply(int factor) {
+        return (context, source, target) -> {
+            while (source.hasMore()) {
+                int value = Integer.parseInt(source.takeMessage());
+                context.sendData(value * factor + "\n");
+            }
+            return ProtoStatus.Next;
+        };
+    }
+
+    private static void exchange(Socket peer, BufferedReader replies, String message, String expected) throws IOException {
+        peer.getOutputStream().write((message + "\n").getBytes(StandardCharsets.UTF_8));
+        String reply = replies.readLine();
+        if (!StringUtils.equals(expected, reply)) {
+            throw new IOException("sent " + message + ", expected " + expected + ", received " + reply);
+        }
+        System.out.println(message.replace("\n", ", ") + " -> " + reply);
+    }
+}
