@@ -12,13 +12,14 @@ import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
-import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
+import net.hasor.neta.codec.http.HttpBoot;
 import net.hasor.neta.codec.http.HttpHeaderNames;
-import net.hasor.neta.codec.http.HttpObject;
-import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
-import net.hasor.neta.codec.http.websocket.*;
+import net.hasor.neta.codec.http.websocket.WebSocketCloseEvent;
+import net.hasor.neta.codec.http.websocket.WebSocketHandshakeCallback;
+import net.hasor.neta.codec.http.websocket.WebSocketHandshakeRequest;
+import net.hasor.neta.codec.http.websocket.WebSocketMessageByteBufDuplex;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
 import net.hasor.neta.codec.net.mqtt.message.*;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
@@ -34,26 +35,16 @@ public class Http3WssServer {
         soConfig.setSslConfig(createSslConfig());
 
         //
-        ProtoInitializer initializer = Http3ConnectionHandler.withDefaults(null, ctx -> {
-            if (!(ctx.getChannel() instanceof QuicStreamChannel stream) || !stream.isBidi()) {
-                return;
-            }
-
-            // 扩展 CONNECT 成功后，同一条请求流切换到 WebSocket 分支。
-            ctx.<HttpObject, HttpObject>nextRouteAsStatic("websocket-route", "http", routes -> {
-                routes.branch("http", http -> {
-                    var connect = new WebSocketServerUpgradeRouteDuplex(//
-                            routes.control(), WebSocketVersion.V13, "ws", Http3WssServer::acceptMqtt);
-                    http.nextDuplex("connect", connect);
-                }).branch("ws", ws -> {
-                    ws.nextDuplex("frame", new WebSocketFrameDuplex(WebSocketVersion.V13))//
-                            .nextDuplex("message", new WebSocketMessageDuplex())//
-                            .nextDuplex("binary", new WebSocketMessageByteBufDuplex())//
+        ProtoInitializer initializer = HttpBoot.server()//
+                .http3()//
+                .webSocket(ws -> {
+                    ws.messageMode(true)//
+                            .handshakeAuthorizer(Http3WssServer::acceptMqtt);
+                }).onWebSocket(ctx -> {
+                    ctx.nextDuplex("binary", new WebSocketMessageByteBufDuplex())//
                             .nextDuplex("mqtt", new MqttDuplex())//
                             .nextDecoder("reply", Http3WssServer::reply);
-                });
-            });
-        });
+                }).build();
 
         //
         try (NetManager neta = new NetManager()) {

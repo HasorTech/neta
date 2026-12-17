@@ -19,10 +19,15 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
+import net.hasor.neta.channel.transport.quic.QuicChannel;
+import net.hasor.neta.channel.transport.quic.QuicProvider;
+import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.h2.Http2Context;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
 import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
+import net.hasor.neta.codec.http.h3.Http3Context;
+import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.websocket.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -40,6 +45,8 @@ class HttpBootTest {
         assertThrows(IllegalStateException.class, () -> HttpBoot.server().webSocket().onHttp(HTTP).build());
         assertThrows(IllegalArgumentException.class, () -> new Http1Settings().h2cMaxContentLength(0));
         assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().onHttp(HTTP).onHttp(HTTP));
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().http3(s -> s.enableConnectProtocol(false)).onWebSocket(WS).build());
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().http3(new Http3Settings()).http3(new Http3Settings()));
         assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().http2(s -> s.enableConnectProtocol(false)).webSocket().onWebSocket(WS).build());
         assertThrows(IllegalArgumentException.class, () -> HttpBoot.client().onWebSocket(WS).webSocket(s -> s.handshakeAuthorizer((scope, req, reply) -> reply.accept())).build());
     }
@@ -85,6 +92,101 @@ class HttpBootTest {
             socket.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
             var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
             return Integer.parseInt(reader.readLine().split(" ")[1]);
+        }
+    }
+
+    @Test
+    void sameInitializerSelectsHttp2OnTcpAndHttp3OnQuic() throws Exception {
+        var server = HttpBoot.server().http2().http3().onHttp(HTTP).build();
+        var client = HttpBoot.client().http2().http3().onHttp(ctx -> ctx.addLastDecoder("response", new HttpResponseAggregator(4096))).build();
+        try (var manager = new NetManager()) {
+            var address = new InetSocketAddress("127.0.0.1", 0);
+            var config = QuicProvider.newConfig();
+            config.setTicketPolicy(QuicTicketPolicy.REJECT);
+            var tcp = manager.bind(address, server, TcpProvider.newConfig());
+            var quic = manager.bind(address, server, config);
+
+            var h2 = manager.connectSync(tcp.getLocalAddr(), client, TcpProvider.newConfig());
+            var h3 = manager.connectSync(quic.getLocalAddr(), client, QuicProvider.newConfig());
+            assertEquals(HttpVersion.HTTP_2_0, HttpBoot.whenProtocolReady(h2).get(5, TimeUnit.SECONDS));
+            assertEquals(HttpVersion.HTTP_3_0, HttpBoot.whenProtocolReady(h3).get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void http3WebSocketOnlySwitchesItsOwnRequestStream() throws Exception {
+        var settings = Http3Settings.defaultLocalSettings(true).maxFieldSectionSize(16384);
+        var server = HttpBoot.server().http3(settings).webSocket(ws -> ws.messageMode(true)).onHttp(HTTP).onWebSocket(ctx -> {
+        }).build();
+        settings.enableConnectProtocol(false);
+        var client = HttpBoot.client().http3(h3 -> h3.qpackBlockedStreams(0)).webSocket(ws -> ws.messageMode(true))//
+                .onHttp(ctx -> ctx.addLastDecoder("response", new HttpResponseAggregator(4096))).onWebSocket(ctx -> {
+                }).build();
+
+        try (var service = new NetManager(); var caller = new NetManager()) {
+            service.subscribe(PlayLoad::isInbound, payload -> {
+                var stream = (NetChannel) payload.getSource();
+                if (payload.getData() instanceof WebSocketMessage message) {
+                    stream.sendData(message);
+                } else if (payload.getData() instanceof FullHttpRequest request) {
+                    try {
+                        stream.sendData(new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK));
+                    } finally {
+                        request.release();
+                    }
+                }
+            });
+            var config = QuicProvider.newConfig();
+            config.setTicketPolicy(QuicTicketPolicy.REJECT);
+            var listener = service.bind(new InetSocketAddress("127.0.0.1", 0), server, config);
+            var connection = (QuicChannel) caller.connectSync(listener.getLocalAddr(), client, QuicProvider.newConfig());
+            assertEquals(HttpVersion.HTTP_3_0, HttpBoot.whenProtocolReady(connection).get(5, TimeUnit.SECONDS));
+            var context = connection.findProtoContext(Http3Context.class);
+            assertEquals(16384, context.maxFieldSectionSize());
+            assertTrue(context.enableConnectProtocol());
+
+            var socket = connection.newBidiStreamSync();
+            var opened = new CountDownLatch(1);
+            var closed = new CountDownLatch(1);
+            var replies = new ArrayBlockingQueue<String>(2);
+            socket.onClose(stream -> closed.countDown());
+            socket.subscribeEvent(payload -> {
+                if (payload.getEvent().getData() instanceof WebSocketHandshakeEvent) {
+                    opened.countDown();
+                }
+            });
+            socket.subscribe(PlayLoad::isInbound, payload -> {
+                if (payload.getData() instanceof WebSocketMessage message) {
+                    try {
+                        replies.add(new String(message.content().asByteArray(), StandardCharsets.UTF_8));
+                    } finally {
+                        message.release();
+                    }
+                }
+            });
+            socket.sendData(WebSocketUtils.createHttp3Handshake(WebSocketVersion.V13, "ws://localhost/echo"));
+            assertTrue(opened.await(5, TimeUnit.SECONDS));
+
+            var http = connection.newBidiStreamSync();
+            http.subscribe(PlayLoad::isInbound, payload -> {
+                if (payload.getData() instanceof FullHttpResponse response) {
+                    try {
+                        replies.add(response.protocolVersion() + " " + response.status().code());
+                    } finally {
+                        response.release();
+                    }
+                }
+            });
+            var request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/");
+            request.scheme("http").setHeader(HttpHeaderNames.HOST, "localhost");
+            http.sendData(request);
+            assertEquals("HTTP/3.0 200", replies.poll(5, TimeUnit.SECONDS));
+
+            socket.sendData(WebSocketUtils.textMessage(ByteBuf.wrap("ping".getBytes(StandardCharsets.UTF_8))));
+            assertEquals("ping", replies.poll(5, TimeUnit.SECONDS));
+            socket.sendData(WebSocketUtils.closeMessage(1000, null));
+            assertTrue(closed.await(5, TimeUnit.SECONDS));
+            assertFalse(connection.isClose());
         }
     }
 

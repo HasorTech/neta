@@ -16,7 +16,6 @@ import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
 import net.hasor.neta.codec.net.mqtt.MqttQoS;
 import net.hasor.neta.codec.net.mqtt.MqttVersion;
@@ -39,11 +38,11 @@ public class Http3Client {
         var soConfig = QuicProvider.newConfig();
 
         //
-        ProtoInitializer initializer = Http3ConnectionHandler.withDefaults(null, ctx -> {
+        ProtoInitializer initializer = HttpBoot.client().http3().onHttp(ctx -> {
             ctx.nextDuplex("aggregate", new HttpClientDuplexAggregator(65_536))//
                     .nextDuplex("body", Http3Client::readBody, Http3Client::writeBody)//
                     .nextDuplex("mqtt", new MqttDuplex(MqttVersion.MQTT_5));
-        });
+        }).build();
 
         //
         try (NetManager neta = new NetManager()) {

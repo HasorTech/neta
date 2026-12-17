@@ -23,12 +23,7 @@ import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicConnectionCloseException;
 import net.hasor.neta.channel.transport.quic.QuicErrorCode;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
-import net.hasor.neta.codec.QuicMessageByteBufDuplex;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
-import net.hasor.neta.codec.http.h3.Http3FrameDuplex;
-import net.hasor.neta.codec.http.h3.Http3ObjectDuplex;
-import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslUtils;
 import org.eclipse.jetty.http3.server.HTTP3ServerConnectionFactory;
@@ -47,15 +42,11 @@ public class TlsHttp3Client {
         var replies = new ArrayBlockingQueue<String>(1);
         var soConfig = QuicProvider.newConfig();
         soConfig.setSslConfig(createSslConfig());
-        var settings = Http3Settings.defaultLocalSettings(false);
 
         //
-        ProtoInitializer initializer = new Http3ConnectionHandler(settings, ctx -> {
-            ctx.addLast("quic-bytes", new QuicMessageByteBufDuplex());
-            ctx.addLast("h3-frame", new Http3FrameDuplex(false, settings));
-            ctx.addLast("h3-object", new Http3ObjectDuplex(false, settings));
+        ProtoInitializer initializer = HttpBoot.client().http3().onHttp(ctx -> {
             ctx.addLast("aggregator", new HttpClientDuplexAggregator(1_048_576));
-        });
+        }).build();
 
         //
         Path pemDir = Files.createTempDirectory("neta-jetty-h3-");

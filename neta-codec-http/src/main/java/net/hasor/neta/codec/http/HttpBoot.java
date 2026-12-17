@@ -18,7 +18,12 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.routing.ProtoRoutingMode;
+import net.hasor.neta.channel.transport.quic.QuicChannel;
+import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.codec.http.h2.*;
+import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
+import net.hasor.neta.codec.http.h3.Http3Context;
+import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.routing.*;
 import net.hasor.neta.codec.http.websocket.*;
 import net.hasor.neta.codec.ssl.SslContext;
@@ -26,8 +31,8 @@ import net.hasor.neta.codec.ssl.SslHandshakeEvent;
 import static net.hasor.neta.codec.http.routing.HttpRouteKey.*;
 
 /**
- * Assembles HTTP/1.1 connections and HTTP/2 stream pipelines. The application
- * receives HTTP objects or, after a successful handshake, WebSocket frames or messages. Install TLS before this initializer.
+ * Assembles HTTP/1.1 connections and HTTP/2 or HTTP/3 stream pipelines. The application
+ * receives HTTP objects or, after a successful handshake, WebSocket frames or messages. Configure HTTP/3 TLS on the QUIC transport.
  * A built initializer can be reused across connections.
  */
 public final class HttpBoot {
@@ -59,8 +64,16 @@ public final class HttpBoot {
         });
     }
 
-    /** For h2c send the upgrade request first. HTTP/2 waits for peer SETTINGS. */
+    /** For h2c send the upgrade request first. HTTP/2 and HTTP/3 wait for peer SETTINGS. */
     public static Future<HttpVersion> whenProtocolReady(NetChannel channel) {
+        if (channel instanceof QuicChannel) {
+            Http3Context h3 = channel.findProtoContext(Http3Context.class);
+            if (h3 != null && h3.isClient()) {
+                BasicFuture<HttpVersion> waiter = new BasicFuture<>();
+                h3.whenPeerSettingsReceived().onCompleted(f -> waiter.completed(HttpVersion.HTTP_3_0)).onFailed(f -> waiter.failed(f.getCause()));
+                return waiter;
+            }
+        }
         Ready ready = channel.findProtoContext(Ready.class);
         if (ready == null) {
             return Futures.buildFailed(new IllegalStateException("No HttpBoot client on this connection"));
@@ -92,6 +105,7 @@ public final class HttpBoot {
         private       boolean           h2;
         private       Http1Settings     http1;
         private       Http2Settings     http2;
+        private       Http3Settings     http3;
         private       WebSocketSettings ws;
         private       ProtoInitializer  http;
         private       ProtoInitializer  socket;
@@ -144,6 +158,31 @@ public final class HttpBoot {
             return http2(settings);
         }
 
+        /**
+         * Enable HTTP/3 on QUIC. When combined with HTTP/1 or HTTP/2, the same
+         * initializer can also be used on TCP listeners.
+         */
+        public T http3() {
+            if (this.http3 == null) {
+                this.http3 = Http3Settings.defaultLocalSettings(this.server);
+            }
+            return self();
+        }
+
+        public T http3(Http3Settings settings) {
+            if (this.http3 != null) {
+                throw new IllegalArgumentException("Duplicate http3 settings");
+            }
+            this.http3 = Objects.requireNonNull(settings);
+            return self();
+        }
+
+        public T http3(Consumer<Http3Settings> configure) {
+            Http3Settings settings = Http3Settings.defaultLocalSettings(this.server);
+            configure.accept(settings);
+            return http3(settings);
+        }
+
         public T webSocket() {
             if (this.ws == null) {
                 this.ws = WebSocketSettings.of(WebSocketVersion.V13);
@@ -171,7 +210,7 @@ public final class HttpBoot {
             return self();
         }
 
-        /** Configure the HTTP/1 connection or each HTTP/2 stream. */
+        /** Configure the HTTP/1 connection or each HTTP/2 or HTTP/3 request stream. */
         public T onHttp(ProtoInitializer application) {
             if (this.http != null) {
                 throw new IllegalArgumentException("Duplicate http application");
@@ -205,15 +244,16 @@ public final class HttpBoot {
     }
 
     private static final class Pipeline implements ProtoInitializer {
-        private final boolean           server;
-        private final boolean           h1;
-        private final boolean           h2;
-        private final Http1Settings     http1Settings;
-        private final Http2Settings     http2Settings;
-        private final ProtoConfig       queues;
-        private final ProtoInitializer  http;
-        private final ProtoInitializer  socket;
-        private final WebSocketSettings ws;
+        private final boolean                server;
+        private final boolean                h1;
+        private final boolean                h2;
+        private final Http1Settings          http1Settings;
+        private final Http2Settings          http2Settings;
+        private final Http3ConnectionHandler http3;
+        private final ProtoConfig            queues;
+        private final ProtoInitializer       http;
+        private final ProtoInitializer       socket;
+        private final WebSocketSettings      ws;
 
         private Pipeline(Builder<?> builder) {
             this.server = builder.server;
@@ -221,20 +261,36 @@ public final class HttpBoot {
             this.http = builder.http;
             this.socket = builder.socket;
             this.http1Settings = builder.http1 == null ? new Http1Settings() : new Http1Settings(builder.http1);
-            this.h1 = builder.h1 || !builder.h2;
+            this.h1 = builder.h1 || (!builder.h2 && builder.http3 == null);
             this.h2 = builder.h2 || this.http1Settings.h2c();
             this.http2Settings = builder.http2 == null ? Http2Settings.defaultLocalSettings(this.server) : new Http2Settings(builder.http2);
             this.ws = builder.ws == null ? WebSocketSettings.of(WebSocketVersion.V13) : new WebSocketSettings(builder.ws);
             if (this.ws.autoHandshakeConfig() != null || !this.server && this.ws.hasHandshakeAuthorizer()) {
                 throw new IllegalArgumentException("Client handshakes must be sent explicitly and authorized by the server");
             }
+            if (this.server && builder.http3 != null && this.socket != null && !builder.http3.enableConnectProtocol()) {
+                throw new IllegalArgumentException("HTTP/3 WebSocket requires extended CONNECT");
+            }
             if (this.server && this.h2 && this.socket != null && !this.http2Settings.enableConnectProtocol()) {
                 throw new IllegalArgumentException("HTTP/2 WebSocket requires extended CONNECT");
             }
+
+            this.http3 = builder.http3 == null ? null : Http3ConnectionHandler.withDefaults(builder.http3, this::http3Stream);
         }
 
         @Override
         public void config(ProtoBuildContext ctx) {
+            if (this.http3 != null && ctx.getChannel() instanceof QuicChannel quic) {
+                if (quic.isServer() != this.server) {
+                    throw new IllegalArgumentException("HTTP/3 role must match the QUIC connection");
+                }
+                ctx.addLast("h3", this.queues, this.http3);
+                return;
+            }
+            if (!this.h1 && !this.h2) {
+                throw new IllegalArgumentException("HTTP/3 requires a QUIC connection");
+            }
+
             if (!this.server) {
                 Ready ready = new Ready();
                 ctx.rootContext(Ready.class, ready);
@@ -342,6 +398,15 @@ public final class HttpBoot {
 
             ProtoConfig stream = this.http2Settings.streamQueues();
             http2Streams(ctx, stream, b -> application(b, stream));
+        }
+
+        private void http3Stream(ProtoBuildContext ctx) {
+            // Extended CONNECT is only valid on a request stream. Push streams carry HTTP only.
+            if (((QuicStreamChannel) ctx.getChannel()).isBidi()) {
+                application(ctx, ProtoConfig.DEFAULT);
+            } else if (this.http != null) {
+                this.http.config(ctx);
+            }
         }
 
         private void application(ProtoBuildContext ctx, ProtoConfig queues) {

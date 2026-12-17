@@ -14,7 +14,6 @@ import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.channel.transport.quic.QuicTicketPolicy;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
 import net.hasor.neta.codec.net.mqtt.MqttVersion;
 import net.hasor.neta.codec.net.mqtt.message.MqttPubAckMessage;
@@ -32,11 +31,11 @@ public class Https3Server {
         soConfig.setSslConfig(createSslConfig());
 
         //
-        ProtoInitializer initializer = Http3ConnectionHandler.withDefaults(null, ctx -> {
+        ProtoInitializer initializer = HttpBoot.server().http3().onHttp(ctx -> {
             ctx.nextDuplex("aggregate", new HttpServerDuplexAggregator(65_536))//
                     .nextDuplex("body", Https3Server::readBody, Https3Server::writeBody)//
                     .nextDuplex("mqtt", new MqttDuplex(MqttVersion.MQTT_5));
-        });
+        }).build();
 
         //
         try (NetManager neta = new NetManager()) {

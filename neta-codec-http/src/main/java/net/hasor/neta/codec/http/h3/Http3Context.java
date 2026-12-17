@@ -41,6 +41,9 @@ public interface Http3Context {
      */
     boolean isReady();
 
+    /** 等待对端 SETTINGS 生效。取消等待不会影响连接或其他调用方。 */
+    Future<Void> whenPeerSettingsReceived();
+
     /**
      * 如果当前端点是服务端则返回 {@code true}。
      */

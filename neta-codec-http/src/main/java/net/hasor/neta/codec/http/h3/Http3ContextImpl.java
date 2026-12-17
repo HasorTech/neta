@@ -18,6 +18,7 @@ import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.logging.Logger;
@@ -67,6 +68,7 @@ final class Http3ContextImpl implements Http3Context {
     private final        boolean                             serverMode;
     private final        Http3Settings                       localSettings;
     /** 对端的 settings；SETTINGS 到达之前是协议默认值。 */
+    private static final Http3Settings                       DEFAULT_REMOTE    = new Http3Settings();
     private              Http3Settings                       remoteSettings;
     private final        QpackEncoder                        qpackEncoder;
     private final        QpackDecoder                        qpackDecoder;
@@ -82,7 +84,7 @@ final class Http3ContextImpl implements Http3Context {
     private              long                                peerControlStream = NO_ID;
     private              long                                peerEncoderStream = NO_ID;
     private              long                                peerDecoderStream = NO_ID;
-    private              boolean                             settingsReceived;
+    private final        BasicFuture<Void>                   peerSettings      = new BasicFuture<>();
     /** 目前见到的最大的请求 stream ID；还没有请求时为 -1。 */
     private              long                                lastRequestStream = NO_ID;
     /** 对端 GOAWAY 中的标识；没有收到过时为 -1。 */
@@ -118,7 +120,6 @@ final class Http3ContextImpl implements Http3Context {
         this.qpackDecoder.setBlockedStreamsLimit((int) Math.min(Integer.MAX_VALUE, this.localSettings.qpackBlockedStreams()));
         // Until the peer's SETTINGS arrive the peer allows no dynamic table, so only static references are used.
         this.qpackEncoder = new QpackEncoder(0, true);
-        this.remoteSettings = new Http3Settings();
     }
 
     /**
@@ -189,6 +190,9 @@ final class Http3ContextImpl implements Http3Context {
             this.blocked.clear();
             this.releaseQpack();
         }
+        if (!this.isReady()) {
+            this.peerSettings.failed(error);
+        }
         logger.warn("HTTP/3 connection failed, " + Http3ErrorCode.name(error.errorCode()) + ": " + error.getMessage());
         // Streams waiting for QPACK state observe the failure on their next pass.
         for (Wake wakeup : wakeups) {
@@ -210,6 +214,9 @@ final class Http3ContextImpl implements Http3Context {
             this.blocked.clear();
             this.releaseQpack();
         }
+        if (!this.isReady()) {
+            this.peerSettings.failed(new HttpProtocolStateException("HTTP/3 connection closed before SETTINGS"));
+        }
     }
 
     private void releaseQpack() {
@@ -219,10 +226,27 @@ final class Http3ContextImpl implements Http3Context {
 
     // ========================= Http3Context =========================
 
+    private Http3Settings remoteSettings() {
+        return this.remoteSettings != null ? this.remoteSettings : DEFAULT_REMOTE;
+    }
+
+    @Override
+    public Future<Void> whenPeerSettingsReceived() {
+        BasicFuture<Void> waiter = new BasicFuture<>();
+        this.peerSettings.onFinal(f -> {
+            if (f.getCause() == null) {
+                waiter.completed(null);
+            } else {
+                waiter.failed(f.getCause());
+            }
+        });
+        return waiter;
+    }
+
     @Override
     public boolean isReady() {
         synchronized (this) {
-            return this.settingsReceived;
+            return this.remoteSettings != null;
         }
     }
 
@@ -246,21 +270,21 @@ final class Http3ContextImpl implements Http3Context {
     @Override
     public long maxFieldSectionSize() {
         synchronized (this) {
-            return this.remoteSettings.maxFieldSectionSize();
+            return this.remoteSettings().maxFieldSectionSize();
         }
     }
 
     @Override
     public long qpackMaxTableCapacity() {
         synchronized (this) {
-            return this.remoteSettings.qpackMaxTableCapacity();
+            return this.remoteSettings().qpackMaxTableCapacity();
         }
     }
 
     @Override
     public long qpackBlockedStreams() {
         synchronized (this) {
-            return this.remoteSettings.qpackBlockedStreams();
+            return this.remoteSettings().qpackBlockedStreams();
         }
     }
 
@@ -271,7 +295,7 @@ final class Http3ContextImpl implements Http3Context {
     @Override
     public boolean enableConnectProtocol() {
         synchronized (this) {
-            return this.remoteSettings.enableConnectProtocol();
+            return this.remoteSettings().enableConnectProtocol();
         }
     }
 
@@ -449,16 +473,22 @@ final class Http3ContextImpl implements Http3Context {
      * @throws Throwable 事件投递失败
      */
     void controlFrame(ProtoContext context, Http3Frame frame) throws Throwable {
+        long type = frame.type();
+        if (type == Http3FrameType.SETTINGS) {
+            synchronized (this) {
+                this.ensureAlive();
+                this.receiveSettings(frame);
+            }
+            // Application callbacks may open streams. Run them outside the connection lock.
+            this.peerSettings.completed(null);
+            return;
+        }
+
         Http3GoawayEvent goAway = null;
         Http3CancelPushEvent cancelPush = null;
         synchronized (this) {
             this.ensureAlive();
-            long type = frame.type();
-            if (type == Http3FrameType.SETTINGS) {
-                this.receiveSettings(frame);
-                return;
-            }
-            if (!this.settingsReceived) {
+            if (this.remoteSettings == null) {
                 throw new HttpProtocolConnectionException(Http3ErrorCode.H3_MISSING_SETTINGS, "HTTP/3: the first frame of the control stream must be SETTINGS, not " + Http3FrameType.name(type));
             }
 
@@ -525,7 +555,7 @@ final class Http3ContextImpl implements Http3Context {
     }
 
     private void receiveSettings(Http3Frame frame) {
-        if (this.settingsReceived) {
+        if (this.remoteSettings != null) {
             throw frameUnexpected("a second SETTINGS frame on the control stream");
         }
 
@@ -560,7 +590,6 @@ final class Http3ContextImpl implements Http3Context {
         }
 
         this.remoteSettings = settings;
-        this.settingsReceived = true;
         // SETTINGS_QPACK_BLOCKED_STREAMS of the peer limits how many streams our ENCODER may leave blocked;
         // the limit of our own decoder is the local setting and does not change.
         this.qpackEncoder.configure((int) Math.min(Integer.MAX_VALUE, settings.qpackMaxTableCapacity()), (int) Math.min(Integer.MAX_VALUE, settings.qpackBlockedStreams()));

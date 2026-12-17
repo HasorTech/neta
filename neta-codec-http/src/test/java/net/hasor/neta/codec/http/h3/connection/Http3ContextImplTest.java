@@ -15,6 +15,7 @@
  */
 package net.hasor.neta.codec.http.h3.connection;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.transport.quic.QuicVarInt;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h3.*;
@@ -53,6 +54,20 @@ public class Http3ContextImplTest extends Http3CodecTestSupport {
     // ========================= SETTINGS =========================
 
     @Test
+    public void cancelledWaitDoesNotCancelSettingsNegotiation() throws Exception {
+        Http3Loopback loop = this.freshLoop();
+        var cancelled = loop.client.connection.whenPeerSettingsReceived();
+        var waiting = loop.client.connection.whenPeerSettingsReceived();
+        assertTrue(cancelled.cancel());
+        assertFalse(waiting.isDone());
+
+        loop.start();
+        waiting.get(5, TimeUnit.SECONDS);
+        assertTrue(loop.client.connection.whenPeerSettingsReceived().isDone());
+        assertTrue(cancelled.isCancelled());
+    }
+
+    @Test
     public void testSettingsHandshake() throws Exception {
         Http3Loopback loop = this.freshLoop();
         assertFalse(loop.client.connection.isReady(), "before start no SETTINGS");
@@ -76,11 +91,13 @@ public class Http3ContextImplTest extends Http3CodecTestSupport {
     @Test
     public void testFirstControlFrameMustBeSettings() throws Exception {
         Http3Loopback loop = this.freshLoop();
+        var waiting = loop.server.connection.whenPeerSettingsReceived();
         // A GOAWAY before any SETTINGS is a connection error of type H3_MISSING_SETTINGS.
         byte[] head = Http3CodecTestSupport.join(new byte[] { 0x00 }, Http3CodecTestSupport.frame(Http3FrameType.GOAWAY, QuicVarInt.encode(0)));
         loop.client.send(Http3Loopback.CONTROL, head);
         assertEquals(Http3ErrorCode.H3_MISSING_SETTINGS, loop.server.closedWith);
         assertNotNull(loop.server.connection.failure());
+        assertSame(loop.server.connection.failure(), waiting.getCause());
     }
 
     @Test

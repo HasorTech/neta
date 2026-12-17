@@ -16,9 +16,8 @@ import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
+import net.hasor.neta.codec.http.HttpBoot;
 import net.hasor.neta.codec.http.HttpHeaderNames;
-import net.hasor.neta.codec.http.HttpObject;
-import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Context;
 import net.hasor.neta.codec.http.websocket.*;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
@@ -44,25 +43,14 @@ public class Http3WsClient {
         var soConfig = QuicProvider.newConfig();
 
         //
-        ProtoInitializer initializer = Http3ConnectionHandler.withDefaults(null, ctx -> {
-            if (!(ctx.getChannel() instanceof QuicStreamChannel stream) || !stream.isBidi()) {
-                return;
-            }
-
-            // 扩展 CONNECT 成功后，同一条请求流切换到 WebSocket 分支。
-            ctx.<HttpObject, HttpObject>nextRouteAsStatic("websocket-route", "http", routes -> {
-                routes.branch("http", http -> {
-                    var connect = new WebSocketClientUpgradeRouteDuplex(//
-                            routes.control(), WebSocketVersion.V13, "ws");
-                    http.nextDuplex("connect", connect);
-                }).branch("ws", ws -> {
-                    ws.nextDuplex("frame", new WebSocketFrameDuplex(WebSocketVersion.V13))//
-                            .nextDuplex("message", new WebSocketMessageDuplex())//
-                            .nextDuplex("binary", new WebSocketMessageByteBufDuplex())//
+        ProtoInitializer initializer = HttpBoot.client()//
+                .http3()//
+                .webSocket(ws -> {
+                    ws.messageMode(true);
+                }).onWebSocket(ctx -> {
+                    ctx.nextDuplex("binary", new WebSocketMessageByteBufDuplex())//
                             .nextDuplex("mqtt", new MqttDuplex());
-                });
-            });
-        });
+                }).build();
 
         //
         try (NetManager neta = new NetManager()) {
@@ -87,7 +75,10 @@ public class Http3WsClient {
 
             //
             var connection = (QuicChannel) neta.connectSync(address, initializer, soConfig);
-            awaitSettings(connection.findProtoContext(Http3Context.class));
+            HttpBoot.whenProtocolReady(connection).get(5, TimeUnit.SECONDS);
+            if (!connection.findProtoContext(Http3Context.class).enableConnectProtocol()) {
+                throw new IOException("对端未启用 HTTP/3 扩展 CONNECT");
+            }
             var channel = connection.newBidiStreamSync();
             openWebSocket(channel, address.getPort());
 
@@ -143,16 +134,6 @@ public class Http3WsClient {
             throw new IOException("未协商到 WebSocket 子协议 mqtt");
         }
         System.out.println("[客户端] " + version + " WebSocket " + result.requestPath() + " 子协议 " + result.subProtocol());
-    }
-
-    private static void awaitSettings(Http3Context http) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!http.isReady() && !http.isFailed() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        if (!http.enableConnectProtocol()) {
-            throw new IOException("未收到允许扩展 CONNECT 的 HTTP/3 SETTINGS", http.failure());
-        }
     }
 
     private static void expect(ArrayBlockingQueue<String> replies, String expected) throws Exception {
