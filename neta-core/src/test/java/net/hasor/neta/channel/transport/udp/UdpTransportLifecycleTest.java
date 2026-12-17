@@ -19,7 +19,7 @@ import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.WriteRetryTestHelper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -107,7 +107,7 @@ class UdpTransportLifecycleTest {
 
     @Test
     @Timeout(15)
-    @EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @EnabledIf("net.hasor.neta.internal.natives.udp.UdpPacketInfoTest#nativeAvailable")
     void nativeCloseDefersBufferReleaseUntilReceiveCallbackReturns() throws Exception {
         verifyCloseDuringReceive(true);
     }

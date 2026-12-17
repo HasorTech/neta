@@ -6,8 +6,6 @@ plugins {
 
 def pomMetadata = new JsonSlurper().parse(file('pom.json'))
 
-apply from: 'neta-native/docker.gradle'
-
 allprojects {
     group = 'net.hasor'
 }
@@ -33,13 +31,6 @@ subprojects {
             testImplementation platform("org.junit:junit-bom:${property('lib.junit')}")
             testImplementation 'org.junit.jupiter:junit-jupiter'
             testImplementation 'org.junit.platform:junit-platform-launcher'
-        }
-
-        // 模块化编译需要 JAR，测试和编译只取含 Java 适配类的版本。
-        configurations.configureEach {
-            if (name in ['compileClasspath', 'testCompileClasspath', 'testRuntimeClasspath', 'runtimeClasspath', 'shaded']) {
-                attributes.attribute(Attribute.of('net.hasor.javaOnly', Boolean), name != 'runtimeClasspath' && name != 'shaded')
-            }
         }
 
         apply plugin: 'jacoco'

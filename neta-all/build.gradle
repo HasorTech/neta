@@ -4,15 +4,14 @@ ext.pomName = 'Neta All-in-One'
 description = 'All Neta modules in one artifact.'
 
 configurations {
-    shaded
-    compileOnly.extendsFrom shaded
+    shaded { transitive = false }
 }
 
 dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
-    shaded(project(':neta-core')) { exclude group: 'net.hasor' }
-    shaded(project(':neta-codec-http')) { exclude group: 'net.hasor' }
-    shaded(project(':neta-codec-net')) { exclude group: 'net.hasor' }
+    shaded project(':neta-core')
+    shaded project(':neta-codec-http')
+    shaded project(':neta-codec-net')
 }
 
 tasks.named('jar') {

@@ -26,13 +26,13 @@ import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslUtils;
 import net.hasor.neta.codec.string.StringDuplex;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+@EnabledIf("net.hasor.neta.internal.natives.udp.UdpPacketInfoTest#nativeAvailable")
 class QuicWildcardAddressTest {
     @ParameterizedTest
     @CsvSource({ "0.0.0.0,127.0.0.1,V1", "0.0.0.0,127.0.0.1,V2", "::,::1,V1", "::,::1,V2" })

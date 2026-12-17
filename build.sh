@@ -15,6 +15,7 @@ plugin_build=
 usage() {
     cat <<'EOF'
 Usage:
+  ./build.sh native [options...]
   ./build.sh package [test] [gradle options...]
   ./build.sh install [test] [gradle options...]
   ./build.sh deploy  [test] [gradle options...]
@@ -23,11 +24,12 @@ Usage:
   ./build.sh performance [gradle options...] [--args 'JMH options']
 
 Commands:
+  native     Rebuild JNI resources only, without Gradle or JARs.
   package    Clean and build packages; tests are skipped unless test is present.
   install    Build packages and publish to the local repository.
   deploy     Build and publish locally, then upload signed packages to Maven Central.
   release    Prepare a release commit and tag, then the next development version.
-  test       Run local tests. Combine with package/install/deploy/release to include Docker tests.
+  test       Run tests including MQTT brokers in Docker. Combine with package/install/deploy/release for JNI tests.
   performance  Build and run JMH benchmarks. Use --args '-l' to list them.
                Choose test or performance; run them as separate commands.
 
@@ -55,7 +57,7 @@ Deploy properties (Gradle user-home gradle.properties or -Pkey=value):
 
 Windows (CMD or PowerShell, JDK 17):
   .\gradlew.bat clean
-  .\gradlew.bat build -x test -x brokerTest -x nativeTest
+  .\gradlew.bat build -x test
   .\gradlew.bat build
 EOF
     printf '  .\\gradlew.bat %s\n' "$local_publish_task"
@@ -180,6 +182,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 mode=package
+native_only=false
 mode_explicit=false
 run_tests=false
 run_nxn=false
@@ -204,6 +207,7 @@ while [[ $# -gt 0 ]]; do
             mode=release
             mode_explicit=true
             ;;
+        native) native_only=true ;;
         test) run_tests=true ;;
         web) web_only=true ;;
         nxn) run_nxn=true ;;
@@ -228,6 +232,13 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+
+if [[ "$native_only" == true ]]; then
+    if [[ "$mode_explicit" == true || "$run_tests" == true || "$performance_only" == true || "$web_only" == true || "$run_nxn" == true ]]; then
+        echo 'Use native as a standalone command.' >&2
+        exit 2
+    fi
+fi
 
 if [[ "$performance_only" == true ]]; then
     if [[ "$mode_explicit" == true || "$run_tests" == true || "$web_only" == true || "$run_nxn" == true ]]; then
@@ -326,7 +337,15 @@ gradle_defaults=()
 if [[ "$has_parallel_option" == false ]]; then gradle_defaults+=(--parallel); fi
 if [[ "$has_max_workers_option" == false ]]; then gradle_defaults+=(--max-workers 8); fi
 build_gradle_args=("${gradle_args[@]}")
-if [[ "$run_tests" == false ]]; then build_gradle_args+=(-x test -x brokerTest -x nativeTest); fi
+if [[ "$run_tests" == false ]]; then build_gradle_args+=(-x test); fi
+
+if [[ "$mode_explicit" == true || "$run_tests" == false ]]; then
+    if [[ "$dry_run" == false ]]; then
+        source neta-native/build.sh
+        build_native
+    fi
+    if [[ "$native_only" == true ]]; then exit 0; fi
+fi
 
 # Finish cleaning before parallel build tasks can consume their outputs.
 ./gradlew "${task_prefix}clean" "${gradle_defaults[@]}" "${build_gradle_args[@]}"

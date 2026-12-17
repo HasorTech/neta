@@ -23,14 +23,19 @@ import net.hasor.neta.codec.ssl.SslDuplex;
 import net.hasor.neta.codec.ssl.SslProtocol;
 import net.hasor.neta.codec.string.StringDuplex;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.DisabledIf;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
-class UdpPacketInfoTest {
+public class UdpPacketInfoTest {
     private static final String SECOND = System.getProperty("neta.test.udp.secondAddress", "127.0.0.2");
+
+    public static boolean nativeAvailable() {
+        String path = NativeLibraryResolver.platform("neta.udp.native") + "/" + System.mapLibraryName("neta_udp");
+        return System.getProperty("neta.udp.native.library") != null || NativeUdpPacketInfo.class.getResource(path) != null;
+    }
 
     @Test
     void defaultAndSpecificBindsWorkWithoutNativeSupport() throws Exception {
@@ -49,7 +54,7 @@ class UdpPacketInfoTest {
     }
 
     @Test
-    @DisabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @DisabledIf("nativeAvailable")
     void explicitRequestDoesNotSilentlyLoseTheDestination() throws Exception {
         try (var server = new NetManager()) {
             var config = UdpProvider.newConfig();
@@ -62,7 +67,7 @@ class UdpPacketInfoTest {
     }
 
     @Test
-    @EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @EnabledIf("nativeAvailable")
     void oneClientUsesTwoLocalAddressesAndReusesEachLogicalChannel() throws Exception {
         var config = UdpProvider.newConfig();
         config.setRcvPacketSize(4096);
@@ -100,7 +105,7 @@ class UdpPacketInfoTest {
     }
 
     @Test
-    @EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @EnabledIf("nativeAvailable")
     void sendsOnlyTheSelectedBufferRange() throws Exception {
         try (var transport = UdpTransport.open(null, 4096, this); var client = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
             transport.bind(new InetSocketAddress("0.0.0.0", 0));
@@ -132,7 +137,7 @@ class UdpPacketInfoTest {
 
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
-    @EnabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @EnabledIf("nativeAvailable")
     void wildcardListenerRepliesFromTheSelectedIpForDtlsAndUdt(boolean dtls) throws Exception {
         var config = dtls ? UdpProvider.newConfig() : UdtProvider.newConfig();
         config.setRcvPacketSize(4096);

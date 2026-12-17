@@ -6,7 +6,11 @@ plugins {
 ext.pomName = 'Neta Core'
 description = 'High performance asynchronous network application framework.'
 
-configurations { shaded }
+configurations {
+    shaded { transitive = false }
+    compileOnly.extendsFrom shaded
+    testImplementation.extendsFrom shaded
+}
 
 dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
@@ -22,4 +26,19 @@ dependencies {
     testRuntimeOnly 'org.slf4j:slf4j-jdk14:1.7.36' // Route the UDT peer and core test logs to JUL.
     testImplementation "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     testRuntimeOnly "com.ibm.icu:icu4j:${property('lib.icu4j')}"
+}
+
+tasks.named('compileJava') {
+    options.compilerArgs += ['--add-reads', 'net.hasor.neta=ALL-UNNAMED']
+}
+tasks.named('javadoc') {
+    options.addStringOption('-add-reads', 'net.hasor.neta=ALL-UNNAMED')
+}
+tasks.named('sourcesJar') {
+    from(configurations.shaded.dependencies.collect { project(it.path).file('src/main/java') })
+}
+
+tasks.named('jar') {
+    dependsOn configurations.shaded
+    from({ configurations.shaded.collect { zipTree(it) } }) { exclude 'META-INF/MANIFEST.MF' }
 }

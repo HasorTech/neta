@@ -15,7 +15,7 @@ import net.hasor.neta.channel.transport.quic.QuicTlsTestSupport;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,7 +47,7 @@ public class QuicListenAddressTest {
     }
 
     @ParameterizedTest
-    @DisabledIfSystemProperty(named = "neta.test.udp.native", matches = "true")
+    @DisabledIf("net.hasor.neta.internal.natives.udp.UdpPacketInfoTest#nativeAvailable")
     @CsvSource({ "V1,0.0.0.0", "V2,0.0.0.0", "V1,::", "V2,::" })
     void encryptedListenerRejectsWildcardWithoutNativePacketInfo(String version, String host) throws Exception {
         var settings = new QuicSoConfig().setTicketPolicy(QuicTicketPolicy.REJECT).setQuicVersion("V1".equals(version) ? QuicVersion.V1 : QuicVersion.V2);

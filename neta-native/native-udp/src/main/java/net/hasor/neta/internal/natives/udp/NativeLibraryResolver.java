@@ -20,6 +20,23 @@ final class NativeLibraryResolver {
             return Path.of(explicit).toAbsolutePath();
         }
 
+        String target = platform(propertyPrefix);
+        String file = System.mapLibraryName(library);
+        try (var input = owner.getResourceAsStream(target + "/" + file)) {
+            if (input == null) {
+                throw new IOException("No " + library + " library packaged for " + target);
+            }
+
+            Path directory = Files.createTempDirectory(library + "-");
+            Path extracted = directory.resolve(file);
+            directory.toFile().deleteOnExit();
+            extracted.toFile().deleteOnExit();
+            Files.copy(input, extracted);
+            return extracted;
+        }
+    }
+
+    static String platform(String propertyPrefix) {
         String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         String cpu = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
         String platform = os;
@@ -42,20 +59,7 @@ final class NativeLibraryResolver {
             abi = StringUtils.equals("linux", platform) ? linuxAbi() : "";
         }
 
-        String target = platform + "-" + architecture + (abi.isEmpty() ? "" : "-" + abi);
-        String file = System.mapLibraryName(library);
-        try (var input = owner.getResourceAsStream(target + "/" + file)) {
-            if (input == null) {
-                throw new IOException("No " + library + " library packaged for " + target);
-            }
-
-            Path directory = Files.createTempDirectory(library + "-");
-            Path extracted = directory.resolve(file);
-            directory.toFile().deleteOnExit();
-            extracted.toFile().deleteOnExit();
-            Files.copy(input, extracted);
-            return extracted;
-        }
+        return platform + "-" + architecture + (abi.isEmpty() ? "" : "-" + abi);
     }
 
     private static String linuxAbi() {
