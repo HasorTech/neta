@@ -30,7 +30,3 @@ dependencies {
     testImplementation "org.eclipse.jetty:jetty-alpn-java-server:${property('lib.jetty')}"
     testImplementation "org.eclipse.jetty:jetty-alpn-java-client:${property('lib.jetty')}"
 }
-
-tasks.named('compileTestJava') {
-    source rootProject.file('neta-core/src/test/java/net/hasor/neta/channel/transport/quic/real/KwikHttp3Peer.java')
-}

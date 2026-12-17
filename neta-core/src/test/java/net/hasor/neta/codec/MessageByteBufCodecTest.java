@@ -11,12 +11,21 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoDuplex;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoQueue;
+import net.hasor.neta.channel.transport.quic.QuicMessage;
 import net.hasor.neta.channel.transport.sctp.SctpMessage;
 import net.hasor.neta.channel.transport.udt.UdtMessage;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessageByteBufCodecTest {
+    @Test
+    void quicRoundTripPreservesOwnershipWithBoundedQueues() throws Throwable {
+        verifyRoundTrip(new QuicMessageByteBufDuplex(), (QuicMessage message) -> {
+            assertEquals(-1, message.streamId());
+            assertFalse(message.isFin());
+        });
+    }
+
     @Test
     void sctpRoundTripPreservesOwnershipWithBoundedQueues() throws Throwable {
         verifyRoundTrip(new SctpMessageByteBufDuplex(), (SctpMessage message) -> {
@@ -54,6 +63,8 @@ class MessageByteBufCodecTest {
             assertSame(first, decoded.peekMessage());
             assertEquals(1, first.refCnt());
 
+            assertEquals(ProtoStatus.Next, codec.onMessage(null, false, wire, decoded, outbound, wire));
+            // No new input: the next encoder must be allowed to drain the occupied slot.
             assertEquals(ProtoStatus.Next, codec.onMessage(null, false, wire, decoded, outbound, wire));
             assertEquals(ProtoStatus.Stop, codec.onMessage(null, true, wire, decoded, outbound, wire));
             assertEquals(1, wire.queueSize());

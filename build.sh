@@ -27,9 +27,11 @@ Commands:
   install    Build packages and publish to the local repository.
   deploy     Build and publish locally, then upload signed packages to Maven Central.
   release    Prepare a release commit and tag, then the next development version.
-  test       Build and run the test suite, or enable it for package/install/deploy/release.
+  test       Run local tests. Combine with package/install/deploy/release to include Docker tests.
   performance  Build and run JMH benchmarks. Use --args '-l' to list them.
                Choose test or performance; run them as separate commands.
+
+Packaging, install, and release builds include the native libraries automatically.
 EOF
     if [[ -n "$web_project" || ${#web_command[@]} -gt 0 ]]; then
         echo '  web        Build the project frontend.'
@@ -53,7 +55,7 @@ Deploy properties (Gradle user-home gradle.properties or -Pkey=value):
 
 Windows (CMD or PowerShell, JDK 17):
   .\gradlew.bat clean
-  .\gradlew.bat build -x test
+  .\gradlew.bat build -x test -x brokerTest -x nativeTest
   .\gradlew.bat build
 EOF
     printf '  .\\gradlew.bat %s\n' "$local_publish_task"
@@ -270,6 +272,9 @@ task_prefix=
 if [[ "$web_only" == true ]]; then task_prefix=":${web_project}:"; fi
 tasks=("${task_prefix}build")
 if [[ "$web_only" == true && "$run_tests" == false ]]; then tasks=("${task_prefix}assemble"); fi
+if [[ "$mode_explicit" == false && "$run_tests" == true ]]; then
+    tasks=(test)
+fi
 plugin_tasks=()
 if [[ "$mode" == install || "$mode" == deploy ]]; then
     tasks+=("${task_prefix}${local_publish_task}")
@@ -321,7 +326,7 @@ gradle_defaults=()
 if [[ "$has_parallel_option" == false ]]; then gradle_defaults+=(--parallel); fi
 if [[ "$has_max_workers_option" == false ]]; then gradle_defaults+=(--max-workers 8); fi
 build_gradle_args=("${gradle_args[@]}")
-if [[ "$run_tests" == false ]]; then build_gradle_args+=(-x test); fi
+if [[ "$run_tests" == false ]]; then build_gradle_args+=(-x test -x brokerTest -x nativeTest); fi
 
 # Finish cleaning before parallel build tasks can consume their outputs.
 ./gradlew "${task_prefix}clean" "${gradle_defaults[@]}" "${build_gradle_args[@]}"

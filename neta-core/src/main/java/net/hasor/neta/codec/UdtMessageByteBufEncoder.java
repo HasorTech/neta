@@ -29,6 +29,8 @@ public final class UdtMessageByteBufEncoder implements ProtoHandler<ByteBuf, Udt
             outbound.takeMessage();
             progressed = true;
         }
-        return progressed ? ProtoStatus.Next : ProtoStatus.Stop;
+
+        // An empty flush must reach the next node even when its queue is full.
+        return progressed || !outbound.hasMore() ? ProtoStatus.Next : ProtoStatus.Stop;
     }
 }

@@ -62,7 +62,8 @@ public class StringEncoder implements ProtoHandler<String, ByteBuf> {
             hasAny = true;
         }
 
-        return hasAny ? ProtoStatus.Next : ProtoStatus.Stop;
+        // An empty flush must reach downstream encoders, e.g. TLS close_notify.
+        return ProtoStatus.Next;
     }
 
     @Override

@@ -17,8 +17,6 @@ package net.hasor.neta.codec.http.h3.interop;
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -33,8 +31,8 @@ import net.hasor.neta.channel.transport.quic.QuicVersion;
 import net.hasor.neta.codec.QuicMessageByteBufDuplex;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h3.*;
+import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslCertConfig;
-import net.hasor.neta.codec.ssl.SslUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import tech.kwik.core.QuicClientConnection;
@@ -52,11 +50,7 @@ public class Http3HuffmanInteropTest {
     @Test
     public void huffmanRoundTripOnARealQuicConnection() throws Exception {
         var tls = new SslCertConfig();
-        Path ca = Path.of("../neta-core/src/test/resources/ssl/ca");
-        try (var cert = Files.newInputStream(ca.resolve("server.crt")); var key = Files.newInputStream(ca.resolve("server.pem"))) {
-            tls.setCertChainDirect(SslUtils.toX509Certificates(cert));
-            tls.setPrivateKeyDirect(SslUtils.toPrivateKey(key, null));
-        }
+        InteropTls.loadServerIdentity(tls);
         tls.setAppProtocol(new String[] { "h3" });
         var settings = Http3Settings.defaultLocalSettings(true);
         var quic = new QuicSoConfig().setQuicVersion(QuicVersion.V1);

@@ -8,8 +8,6 @@
 package net.hasor.neta.codec.http.h3.interop;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetManager;
@@ -18,14 +16,13 @@ import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
-import net.hasor.neta.channel.transport.quic.real.KwikHttp3Peer;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpRequest;
 import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.h3.Http3TicketPolicy;
+import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslCertConfig;
-import net.hasor.neta.codec.ssl.SslUtils;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,15 +36,11 @@ class Http3EarlyRequestInteropTest {
     @ParameterizedTest
     @ValueSource(strings = { "VERSION_1", "VERSION_2" })
     void ordinaryBindDeliversEarlyBodyOnceAndFallsBackOnTicketReuse(String version) throws Exception {
-        Path resources = Path.of("../neta-core/src/test/resources/ssl/ca").toAbsolutePath().normalize();
         var config = new QuicSoConfig().setQuicVersion(version.equals("VERSION_1") ? QuicVersion.V1 : QuicVersion.V2);
         var ssl = new SslCertConfig();
         ssl.setSniHostName("localhost");
         ssl.setAppProtocol(new String[] { "h3" });
-        try (var cert = Files.newInputStream(resources.resolve("server.crt")); var key = Files.newInputStream(resources.resolve("server.pem"))) {
-            ssl.setCertChainDirect(SslUtils.toX509Certificates(cert));
-            ssl.setPrivateKeyDirect(SslUtils.toPrivateKey(key, null));
-        }
+        InteropTls.loadServerIdentity(ssl);
         config.setSslConfig(ssl);
         var paths = new LinkedBlockingQueue<String>();
         var bodies = new LinkedBlockingQueue<String>();
@@ -69,7 +62,7 @@ class Http3EarlyRequestInteropTest {
             });
             var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), initializer, config);
             var wireVersion = version.equals("VERSION_1") ? QuicConnection.QuicVersion.V1 : QuicConnection.QuicVersion.V2;
-            KwikHttp3Peer.exchange(listener.getListenPort(), wireVersion, ssl.getCertChainDirect()[0], true, false, path -> {
+            KwikHttp3Peer.exchange(listener.getListenPort(), wireVersion, ssl.getCertChainDirect()[0], path -> {
                 assertEquals("/", paths.poll(5, TimeUnit.SECONDS));
                 assertEquals("payload:" + path, bodies.poll(5, TimeUnit.SECONDS));
             });

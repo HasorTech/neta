@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/time.h>
+#endif
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -30,11 +33,133 @@ typedef struct {
 JNIEXPORT jstring JNICALL Java_net_hasor_neta_internal_natives_openssl_OpenSslNative_runtimeVersion(
         JNIEnv *env, jclass type, jint expected_abi) {
     (void)type;
-    if (expected_abi != 5 || OPENSSL_version_major() != 3 || OPENSSL_version_minor() < 2
+    if (expected_abi != 5 || OPENSSL_version_major() != 3
             || OPENSSL_init_ssl(0, NULL) != 1) {
         return NULL;
     }
     return (*env)->NewStringUTF(env, OpenSSL_version(OPENSSL_VERSION));
+}
+
+// Each BIO owns its own FIFO. SSL and the JNI bridge access it under the engine lock.
+typedef struct datagram {
+    struct datagram *next;
+    int length;
+    unsigned char bytes[];
+} datagram;
+
+typedef struct {
+    datagram *head;
+    datagram *tail;
+} datagram_queue;
+
+static int datagram_create(BIO *bio) {
+    datagram_queue *queue = OPENSSL_zalloc(sizeof(*queue));
+    if (queue == NULL) {
+        return 0;
+    }
+    BIO_set_data(bio, queue);
+    BIO_set_init(bio, 1);
+    return 1;
+}
+
+static int datagram_destroy(BIO *bio) {
+    datagram_queue *queue = BIO_get_data(bio);
+    while (queue->head != NULL) {
+        datagram *packet = queue->head;
+        queue->head = packet->next;
+        OPENSSL_free(packet);
+    }
+    OPENSSL_free(queue);
+    return 1;
+}
+
+static int datagram_write(BIO *bio, const char *data, int length) {
+    BIO_clear_retry_flags(bio);
+    if (length <= 0) {
+        return 0;
+    }
+    datagram *packet = OPENSSL_malloc(sizeof(*packet) + (size_t)length);
+    if (packet == NULL) {
+        return -1;
+    }
+    packet->next = NULL;
+    packet->length = length;
+    memcpy(packet->bytes, data, length);
+
+    datagram_queue *queue = BIO_get_data(bio);
+    if (queue->tail == NULL) {
+        queue->head = packet;
+    } else {
+        queue->tail->next = packet;
+    }
+    queue->tail = packet;
+    return length;
+}
+
+static int datagram_read(BIO *bio, char *data, int capacity) {
+    BIO_clear_retry_flags(bio);
+    datagram_queue *queue = BIO_get_data(bio);
+    datagram *packet = queue->head;
+    if (packet == NULL) {
+        BIO_set_retry_read(bio);
+        return -1;
+    }
+    if (capacity <= 0) {
+        return 0;
+    }
+
+    // Match UDP truncation: a short read never turns the tail into another packet.
+    int length = packet->length < capacity ? packet->length : capacity;
+    memcpy(data, packet->bytes, length);
+    queue->head = packet->next;
+    if (queue->head == NULL) {
+        queue->tail = NULL;
+    }
+    OPENSSL_free(packet);
+    return length;
+}
+
+static long datagram_ctrl(BIO *bio, int command, long number, void *pointer) {
+    (void)number;
+    (void)pointer;
+    datagram_queue *queue = BIO_get_data(bio);
+    switch (command) {
+        case BIO_CTRL_PENDING:
+            // wrap() checks capacity for exactly one packet before draining it.
+            return queue->head == NULL ? 0 : queue->head->length;
+        case BIO_CTRL_FLUSH:
+            return 1;
+        default:
+            // The engine sets a fixed MTU and Neta schedules the DTLS timers.
+            return 0;
+    }
+}
+
+// Only the immutable callback table is shared across engines.
+static CRYPTO_ONCE datagram_once = CRYPTO_ONCE_STATIC_INIT;
+static BIO_METHOD *datagram_method;
+
+static void init_datagram_method(void) {
+    int index = BIO_get_new_index();
+    if (index < 0) {
+        return;
+    }
+    BIO_METHOD *method = BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, "Neta DTLS datagram queue");
+    if (method == NULL || !BIO_meth_set_create(method, datagram_create)
+            || !BIO_meth_set_destroy(method, datagram_destroy)
+            || !BIO_meth_set_write(method, datagram_write)
+            || !BIO_meth_set_read(method, datagram_read)
+            || !BIO_meth_set_ctrl(method, datagram_ctrl)) {
+        BIO_meth_free(method);
+        return;
+    }
+    datagram_method = method;
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
+    (void)vm;
+    (void)reserved;
+    BIO_meth_free(datagram_method);
 }
 
 static engine *from_handle(jlong handle) {
@@ -324,7 +449,10 @@ JNIEXPORT jlong JNICALL Java_net_hasor_neta_internal_natives_openssl_OpenSslNati
         SSL_set_options(ssl, SSL_OP_ALLOW_CLIENT_RENEGOTIATION | SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION);
     }
 
-    const BIO_METHOD *method = datagram ? BIO_s_dgram_mem() : BIO_s_mem();
+    if (datagram && (!CRYPTO_THREAD_run_once(&datagram_once, init_datagram_method) || datagram_method == NULL)) {
+        goto error;
+    }
+    const BIO_METHOD *method = datagram ? datagram_method : BIO_s_mem();
     receive = BIO_new(method);
     send = BIO_new(method);
     if (receive == NULL || send == NULL) {

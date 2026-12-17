@@ -1,39 +1,28 @@
+dependencies {
+    implementation "net.hasor:cobble-all:${property('lib.cobble')}"
+}
+
 def library = nativeLibrary
 def prebuilt = providers.gradleProperty("${library}NativeLibraries")
-def sdk = providers.gradleProperty("${library}NativeToolchains")
-        .orElse(providers.gradleProperty('udpNativeToolchains'))
-
-tasks.register('buildNative', Exec) {
+def output = rootProject.file("build/${project.name}/libraries")
+def compileNative = tasks.register('buildNative', Exec) { task ->
     group = 'build'
     description = "Cross-compile the ${library} JNI library in Docker."
-    dependsOn rootProject.tasks.named('buildNativeImage')
-
-    def args = ['docker', 'run', '--rm', '--platform', 'linux/amd64',
-                '--mount', "type=bind,source=${rootProject.projectDir.absolutePath},target=/workspace"]
-    if (System.getProperty('os.name') == 'Linux') {
-        def user = new com.sun.security.auth.module.UnixSystem()
-        args += ['--user', "${user.uid}:${user.gid}", '--env', 'ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache']
-    }
-    def targets = providers.gradleProperty("${library}NativeTargets").getOrElse('')
-    if (sdk.isPresent() && (!targets || 'ohos-arm64' in targets.split(','))) {
-        def ndk = rootProject.file(sdk.get()).toPath().resolve('ohos/native')
-        args += ['--mount', "type=bind,source=${ndk},target=/opt/toolchains/ohos/native,readonly"]
-    }
-    commandLine args + ['--entrypoint', '/bin/sh', rootProject.nativeDockerImage,
-                        "/workspace/.devcontainer/native/build-${library}.sh", targets]
+    inputs.dir('src/main/c')
+    inputs.files(fileTree('.') { include 'CMakeLists.txt' })
+    outputs.dir(output)
+    rootProject.configureNativeDocker(task, library)
 }
 
 def nativeJar = tasks.register('nativeJar', Jar) {
-    group = 'build'
-    description = "Package the ${library} Java adapter and JNI libraries for neta-core."
     archiveClassifier = 'native'
-    destinationDirectory = layout.buildDirectory.dir('libs')
     from(sourceSets.main.output)
+    group = 'build'
+    description = "Package the ${library} Java adapter and JNI libraries."
     if (!prebuilt.isPresent()) {
-        dependsOn tasks.named('buildNative')
+        dependsOn compileNative
     }
-
-    def libraries = rootProject.file(prebuilt.getOrElse("build/${project.name}/libraries"))
+    def libraries = prebuilt.isPresent() ? rootProject.file(prebuilt.get()) : output
     def binaries = fileTree(libraries) {
         include "**/libneta_${library}.so", "**/neta_${library}.dll", "**/libneta_${library}.dylib"
     }
@@ -53,7 +42,6 @@ def nativeJar = tasks.register('nativeJar', Jar) {
     }
 }
 
-if (rootProject.includeNativeLibraries(project, library)) {
-    configurations.runtimeElements.outgoing.artifacts.clear()
-    artifacts.add('runtimeElements', nativeJar)
+configurations.consumable('nativeElements') {
+    outgoing.artifact(nativeJar)
 }

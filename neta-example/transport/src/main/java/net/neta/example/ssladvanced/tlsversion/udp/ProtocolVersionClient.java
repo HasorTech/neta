@@ -21,9 +21,11 @@ import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.ssl.*;
 
-/** UDP DTLS 1.2 和 1.3 客户端，运行前需要注册 wolfJSSE。 */
+/** UDP DTLS 1.2 和 1.3 客户端，DTLS 1.3 使用 wolfJSSE。 */
 public class ProtocolVersionClient {
     public static void main(String[] args) throws Exception {
+        WolfJsse.register();
+
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getData() instanceof SslHandshakeEvent handshake && handshake.isComplete();

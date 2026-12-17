@@ -7,10 +7,8 @@
  */
 package net.hasor.neta.codec.http.h2.tls;
 import java.io.Closeable;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Objects;
@@ -33,14 +31,13 @@ import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.routing.Http2OverTlsRoute;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
+import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2OverTlsRouteTest extends AbstractHttp2Test {
     private static final int    MAX_CONTENT_LENGTH = 1048576;
-    private static final String CERT_PATH          = "../neta-core/src/test/resources/ssl/ca/server.crt";
-    private static final String KEY_PATH           = "../neta-core/src/test/resources/ssl/ca/server.pem";
     private static final String ENCODED_SETTINGS   = "AAMAAABk";
 
     @Test
@@ -243,18 +240,8 @@ public class Http2OverTlsRouteTest extends AbstractHttp2Test {
     }
 
     private static SslConfig serverSslConfig(String... appProtocols) throws Exception {
-        X509Certificate[] certChain;
-        PrivateKey privateKey;
-        try (FileInputStream certInput = new FileInputStream(CERT_PATH)) {
-            certChain = SslUtils.toX509Certificates(certInput);
-        }
-        try (FileInputStream keyInput = new FileInputStream(KEY_PATH)) {
-            privateKey = SslUtils.toPrivateKey(keyInput, null);
-        }
-
         SslConfig sslConfig = new SslConfig();
-        sslConfig.setCertChainDirect(certChain);
-        sslConfig.setPrivateKeyDirect(privateKey);
+        InteropTls.loadServerIdentity(sslConfig);
         sslConfig.setProtocols(new String[] { SslProtocol.TLS_v1_2 });
         sslConfig.setAppProtocol(appProtocols);
         return sslConfig;

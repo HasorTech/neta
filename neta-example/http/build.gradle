@@ -14,7 +14,7 @@ dependencies {
     implementation "org.eclipse.jetty.http3:jetty-http3-server:${jettyVersion}"
     implementation "org.eclipse.jetty.quic:jetty-quic-quiche-client:${jettyVersion}"
     implementation "org.eclipse.jetty.quic:jetty-quic-quiche-server:${jettyVersion}"
-    runtimeOnly "org.eclipse.jetty.quic:jetty-quic-quiche-jna:${jettyVersion}"
+    implementation "org.eclipse.jetty.quic:jetty-quic-quiche-jna:${jettyVersion}"
     implementation "ch.qos.logback:logback-classic:${property('lib.logback')}"
-    runtimeOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
+    implementation "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
 }

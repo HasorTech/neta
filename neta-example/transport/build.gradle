@@ -5,31 +5,8 @@ description = 'Getting-started echo examples for TCP/UDP/SCTP/UDT/QUIC with plai
 dependencies {
     implementation project(':neta-core')
     implementation "ch.qos.logback:logback-classic:${property('lib.logback')}"
-}
 
-def wolfJsseDir = providers.gradleProperty('wolfJsseDir')
-        .map { rootProject.file(it) }
-        .getOrElse(rootProject.layout.buildDirectory.dir('wolfjsse').get().asFile)
-def wolfJsseJar = new File(wolfJsseDir, 'wolfjsse.jar')
-def wolfJsseLib = new File(wolfJsseDir, 'lib')
-
-[runUdpDtlsServer: 'ProtocolVersionServer', runUdpDtlsClient: 'ProtocolVersionClient'].each { taskName, exampleClass ->
-    tasks.register(taskName, JavaExec) {
-        group = 'application'
-        description = "Runs the UDP DTLS version example (${exampleClass})."
-        mainClass = "net.neta.example.ssladvanced.tlsversion.udp.${exampleClass}"
-        classpath = sourceSets.main.runtimeClasspath + files(wolfJsseJar)
-        standardInput = System.in
-        systemProperty 'java.security.properties', file('wolfjsse.security').absolutePath
-        systemProperty 'java.library.path', wolfJsseLib.absolutePath
-
-        def nativeSearchPath = providers.environmentVariable('LD_LIBRARY_PATH').getOrElse('')
-        environment 'LD_LIBRARY_PATH', [wolfJsseLib.absolutePath, nativeSearchPath].findAll().join(File.pathSeparator)
-
-        doFirst {
-            if (!wolfJsseJar.isFile() || !wolfJsseLib.isDirectory()) {
-                throw new GradleException("Install wolfjsse.jar and the native libraries (lib/) under ${wolfJsseDir}. See neta-example/transport/README.md.")
-            }
-        }
-    }
+    // 仅 UDP 的 DTLS 1.3 示例需要 wolfJSSE。
+    def wolfJsse = rootProject.file(findProperty('wolfJsseDir') ?: 'build/wolfjsse')
+    implementation files(new File(wolfJsse, 'wolfjsse.jar'), new File(wolfJsse, 'lib'))
 }

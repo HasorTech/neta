@@ -121,8 +121,8 @@ class QuicWildcardAddressTest {
     private static SslConfig serverSsl() {
         var ssl = new SslConfig();
         ssl.setAuthType(SslAuthKeyType.PEM);
-        ssl.setPemCertChain("ssl/server.crt");
-        ssl.setPemPrivate("ssl/server.pem");
+        ssl.setPemCertChain("ssl/ca/server.crt");
+        ssl.setPemPrivate("ssl/ca/server.pem");
         ssl.setAppProtocol(new String[] { "udp-native-test" });
         return ssl;
     }
@@ -131,7 +131,7 @@ class QuicWildcardAddressTest {
         var ssl = new SslConfig();
         var trust = KeyStore.getInstance(KeyStore.getDefaultType());
         trust.load(null, null);
-        try (InputStream ca = QuicWildcardAddressTest.class.getResourceAsStream("/ssl/ca.crt")) {
+        try (InputStream ca = QuicWildcardAddressTest.class.getResourceAsStream("/ssl/ca/ca.crt")) {
             trust.setCertificateEntry("test-ca", SslUtils.toX509Certificates(ca)[0]);
         }
         ssl.setKeyStore(trust);

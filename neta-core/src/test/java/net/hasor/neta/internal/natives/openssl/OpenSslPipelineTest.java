@@ -7,6 +7,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -19,6 +20,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
@@ -88,9 +93,10 @@ class OpenSslPipelineTest {
                 udp.setRcvPacketSize(2048);
             }
             var listener = neta.bind(listenAddress(datagram), initializer(server), transport);
-            neta.connectSync(listener.getLocalAddr(), initializer(client), transport);
+            var channel = neta.connectSync(listener.getLocalAddr(), initializer(client), transport);
             assertInstanceOf(OpenSslContext.class, expectHandshake(serverEvents, true));
             assertInstanceOf(expected, expectHandshake(clientEvents, true));
+            channel.close().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -99,6 +105,7 @@ class OpenSslPipelineTest {
     void negotiatesTransfersDataAndRenegotiatesWhenSupported(String protocol, boolean clientInitiates) throws Exception {
         var clientEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         var serverEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
+        var closeNotifications = new LinkedBlockingQueue<SslContext>();
         var messages = new LinkedBlockingQueue<String>();
         var transport = SslProtocol.DTLS_v1_2.equals(protocol) ? UdpProvider.newConfig() : TcpProvider.newConfig();
 
@@ -110,6 +117,9 @@ class OpenSslPipelineTest {
             neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
+            });
+            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslCloseNotifyEvent, SubscribeMode.SYNC, payload -> {
+                closeNotifications.add(((SslCloseNotifyEvent) payload.getEvent().getData()).context());
             });
             neta.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof String text) {
@@ -153,6 +163,8 @@ class OpenSslPipelineTest {
             assertEquals("after", messages.poll(5, TimeUnit.SECONDS));
 
             client.close().get(5, TimeUnit.SECONDS);
+            assertSame(serverContext, closeNotifications.poll(5, TimeUnit.SECONDS));
+            assertFalse(serverContext.isReady());
             assertFalse(clientContext.isReady());
             assertEquals(protocol, clientContext.getProtocol());
             assertEquals("neta-openssl", clientContext.getApplicationProtocol());
@@ -170,11 +182,11 @@ class OpenSslPipelineTest {
         }
         var serverConfig = serverConfig(protocol);
         serverConfig.setClientAuth(SslClientAuth.REQUIRE);
-        serverConfig.setKeyStore(trustStore("/ssl/ca.crt"));
+        serverConfig.setKeyStore(trustStore("/ssl/ca/ca.crt"));
         var clientConfig = clientConfig(protocol);
         clientConfig.setAuthType(SslAuthKeyType.PEM);
         clientConfig.setPemCertChain("ssl/client.crt");
-        clientConfig.setPemPrivate("ssl/client.pem");
+        clientConfig.setPemPrivate("ssl/ca/client.pem");
 
         var serverEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         var clientEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
@@ -184,11 +196,12 @@ class OpenSslPipelineTest {
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
             var listener = neta.bind(listenAddress(datagram), initializer(serverConfig), transport);
-            neta.connectSync(listener.getLocalAddr(), initializer(clientConfig), transport);
+            var channel = neta.connectSync(listener.getLocalAddr(), initializer(clientConfig), transport);
             expectHandshake(clientEvents, true);
             SslContext server = expectHandshake(serverEvents, true);
             var leaf = (X509Certificate) server.getPeerCertificates()[0];
             assertEquals("CN=demo-client.hasor.net", leaf.getSubjectX500Principal().getName());
+            channel.close().get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -280,6 +293,33 @@ class OpenSslPipelineTest {
     }
 
     @Test
+    void keepsWholeDtlsClientHelloUntilTheOutputBufferFits() throws Exception {
+        var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(trustStore("/ssl/ca/ca.crt"));
+        var parameters = new SSLParameters();
+        parameters.setProtocols(new String[] { SslProtocol.DTLS_v1_2 });
+        var settings = new OpenSslSettings(true, "localhost", 443, parameters, new String[0], null, (X509TrustManager) trust.getTrustManagers()[0]);
+        var provider = NativeLibraryResources.openSsl();
+        try (var engine = (OpenSslEngine) provider.createEngine(settings, null, () -> null, () -> null)) {
+            var empty = ByteBuffer.allocate(0);
+            var small = ByteBuffer.allocate(12);
+            var overflow = engine.wrap(empty, small);
+            assertEquals(SSLEngineResult.Status.BUFFER_OVERFLOW, overflow.getStatus());
+            assertEquals(0, small.position());
+
+            // A complete ClientHello has a 13-byte DTLS record header and handshake type 1.
+            var packet = ByteBuffer.allocate(1200);
+            var result = engine.wrap(empty, packet);
+            assertEquals(SSLEngineResult.Status.OK, result.getStatus());
+            assertEquals(SSLEngineResult.HandshakeStatus.NEED_UNWRAP, result.getHandshakeStatus());
+            packet.flip();
+            assertEquals(22, packet.get(0));
+            assertEquals(packet.remaining() - 13, Short.toUnsignedInt(packet.getShort(11)));
+            assertEquals(1, packet.get(13));
+        }
+    }
+
+    @Test
     void retransmitsDtlsClientHelloAndReadsTwoRecordsFromOneDatagram() throws Exception {
         String protocol = SslProtocol.DTLS_v1_2;
         var transport = UdpProvider.newConfig();
@@ -362,6 +402,8 @@ class OpenSslPipelineTest {
                 client.sendData("second\n").get(5, TimeUnit.SECONDS);
                 assertEquals("first", messages.poll(5, TimeUnit.SECONDS), () -> "DTLS application datagrams relayed: " + applicationDatagrams + ", relay error: " + relayFailure.get());
                 assertEquals("second", messages.poll(5, TimeUnit.SECONDS));
+                assertEquals(2, applicationDatagrams.get());
+                client.close().get(5, TimeUnit.SECONDS);
             } finally {
                 receiving.set(false);
                 forward.join(5000);
@@ -395,7 +437,7 @@ class OpenSslPipelineTest {
             });
             var listener = neta.bind(listenAddress(datagram), initializer(serverConfig(protocol)), transport);
             String peer = System.getProperty("neta.test.openssl.peer");
-            String ca = Path.of(OpenSslPipelineTest.class.getResource("/ssl/ca.crt").toURI()).toString();
+            String ca = Path.of(OpenSslPipelineTest.class.getResource("/ssl/ca/ca.crt").toURI()).toString();
             var process = new ProcessBuilder(peer, "s_client", switchName, "-connect", "127.0.0.1:" + listener.getListenPort(), "-servername", "localhost", "-verify_hostname", "localhost", "-verify_return_error", "-CAfile", ca, "-alpn", "neta-openssl", "-quiet").redirectError(ProcessBuilder.Redirect.INHERIT).start();
             var reader = new Thread(() -> {
                 try (var lines = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -418,6 +460,9 @@ class OpenSslPipelineTest {
                 assertEquals("independent peer", messages.poll(5, TimeUnit.SECONDS));
                 ((NetChannel) context.getChannel()).sendData("neta\n").get(5, TimeUnit.SECONDS);
                 assertEquals("neta", peerOutput.poll(5, TimeUnit.SECONDS));
+                context.getChannel().close().get(5, TimeUnit.SECONDS);
+                assertTrue(process.waitFor(5, TimeUnit.SECONDS), "s_client did not receive close_notify");
+                assertEquals(0, process.exitValue());
             } finally {
                 process.destroyForcibly();
                 process.waitFor(5, TimeUnit.SECONDS);
@@ -441,9 +486,9 @@ class OpenSslPipelineTest {
             }
         }
         String peer = System.getProperty("neta.test.openssl.peer");
-        String cert = Path.of(OpenSslPipelineTest.class.getResource("/ssl/server.crt").toURI()).toString();
-        String key = Path.of(OpenSslPipelineTest.class.getResource("/ssl/server.pem").toURI()).toString();
-        var process = new ProcessBuilder(peer, "s_server", switchName, "-accept", "127.0.0.1:" + address.getPort(), "-cert", cert, "-key", key, "-alpn", "neta-openssl", "-client_renegotiation").redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        String cert = Path.of(OpenSslPipelineTest.class.getResource("/ssl/ca/server.crt").toURI()).toString();
+        String key = Path.of(OpenSslPipelineTest.class.getResource("/ssl/ca/server.pem").toURI()).toString();
+        var process = new ProcessBuilder(peer, "s_server", switchName, "-naccept", "1", "-accept", "127.0.0.1:" + address.getPort(), "-cert", cert, "-key", key, "-alpn", "neta-openssl", "-client_renegotiation").redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var output = new LinkedBlockingQueue<String>();
         var reader = new Thread(() -> {
             try (var lines = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -481,6 +526,9 @@ class OpenSslPipelineTest {
             process.getOutputStream().write("independent-server\n".getBytes(StandardCharsets.UTF_8));
             process.getOutputStream().flush();
             assertEquals("independent-server", messages.poll(5, TimeUnit.SECONDS));
+            client.close().get(5, TimeUnit.SECONDS);
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS), "s_server did not finish the connection");
+            assertEquals(0, process.exitValue());
         } finally {
             process.destroyForcibly();
             process.waitFor(5, TimeUnit.SECONDS);
@@ -537,14 +585,14 @@ class OpenSslPipelineTest {
     private static SslConfig serverConfig(String protocol) {
         var config = sslConfig(protocol);
         config.setAuthType(SslAuthKeyType.PEM);
-        config.setPemCertChain("ssl/server.crt");
-        config.setPemPrivate("ssl/server.pem");
+        config.setPemCertChain("ssl/ca/server.crt");
+        config.setPemPrivate("ssl/ca/server.pem");
         return config;
     }
 
     private static SslConfig clientConfig(String protocol) throws Exception {
         var config = sslConfig(protocol);
-        config.setKeyStore(trustStore("/ssl/ca.crt"));
+        config.setKeyStore(trustStore("/ssl/ca/ca.crt"));
         config.setEndpointAlgorithm("HTTPS");
         config.setPeerHost("localhost");
         return config;

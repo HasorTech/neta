@@ -1,4 +1,0 @@
-{
-    global: Java_net_hasor_neta_internal_natives_openssl_OpenSslNative_*;
-    local: *;
-};

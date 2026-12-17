@@ -20,11 +20,14 @@ include 'neta-all'
 include 'neta-core'
 include 'neta-codec-http'
 include 'neta-codec-net'
+include 'native-openssl'; project(':native-openssl').projectDir = file('neta-native/native-openssl')
+include 'native-udp'; project(':native-udp').projectDir = file('neta-native/native-udp')
 // for lab
 include 'tconsole'; project(':tconsole').projectDir = file('neta-lab/tconsole')
 include 'raft'; project(':raft').projectDir = file('neta-lab/raft')
-include 'nhttp'; project(':nhttp').projectDir = file('neta-lab/nhttp')
-include 'nhttp-server'; project(':nhttp-server').projectDir = file('neta-lab/nhttp-server')
 // for test
 include 'performance'
-include 'neta-example-http-server'; project(':neta-example-http-server').projectDir = file('neta-example/httpServer')
+include 'neta-example-bytebuf'; project(':neta-example-bytebuf').projectDir = file('neta-example/bytebuf')
+include 'neta-example-transport'; project(':neta-example-transport').projectDir = file('neta-example/transport')
+include 'neta-example-http'; project(':neta-example-http').projectDir = file('neta-example/http')
+include 'neta-example-mqtt'; project(':neta-example-mqtt').projectDir = file('neta-example/mqtt')

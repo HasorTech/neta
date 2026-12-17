@@ -14,6 +14,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslUtils;
 
@@ -23,13 +24,18 @@ public final class InteropTls {
     public final SSLContext       clientContext;
     public final X509TrustManager trustManager;
 
-    public InteropTls() throws Exception {
-        X509Certificate[] chain;
-        PrivateKey key;
-        try (InputStream cert = getClass().getResourceAsStream("/ssl/interop-localhost.crt"); InputStream pem = getClass().getResourceAsStream("/ssl/interop-localhost.key")) {
-            chain = SslUtils.toX509Certificates(cert);
-            key = SslUtils.toPrivateKey(pem, null);
+    public static void loadServerIdentity(SslCertConfig config) throws Exception {
+        try (InputStream cert = InteropTls.class.getResourceAsStream("/ssl/interop-localhost.crt"); InputStream pem = InteropTls.class.getResourceAsStream("/ssl/interop-localhost.key")) {
+            config.setCertChainDirect(SslUtils.toX509Certificates(cert));
+            config.setPrivateKeyDirect(SslUtils.toPrivateKey(pem, null));
         }
+    }
+
+    public InteropTls() throws Exception {
+        var identity = new SslCertConfig();
+        loadServerIdentity(identity);
+        X509Certificate[] chain = identity.getCertChainDirect();
+        PrivateKey key = identity.getPrivateKeyDirect();
         char[] password = "test-only".toCharArray();
 
         KeyStore keys = KeyStore.getInstance("PKCS12");

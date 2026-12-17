@@ -1,29 +1,46 @@
-ext.nativeDockerImage = 'neta-native-build:bookworm'
+// 两个模块共用镜像。仅构建鸿蒙且没有本地 NDK 时，才需要下载 SDK。
+def dockerfile = file('.devcontainer/native/Dockerfile')
+def baseImage = providers.gradleProperty('udpNativeBaseImage').getOrElse('mcr.microsoft.com/devcontainers/java:17-bookworm')
+def platform = 'linux/amd64'
 
-ext.includeNativeLibraries = { Project consumer, String library ->
-    def properties = consumer.providers
-    properties.gradleProperty('buildNative').isPresent() ||
-            properties.gradleProperty('centralRelease').orNull == 'true' ||
-            properties.gradleProperty("${library}NativeLibraries").isPresent()
-}
-
-project(':neta-core').tasks.register('buildNative') {
-    group = 'build'
-    description = 'Cross-compile the OpenSSL and UDP libraries for neta-core.'
-    dependsOn ':openssl-native:buildNative', ':udp-native:buildNative'
-}
-
-tasks.register('buildNativeImage', Exec) {
-    group = 'build'
-    description = 'Build the Docker image for the Neta native libraries.'
-    def baseImage = providers.gradleProperty('udpNativeBaseImage')
-            .getOrElse('mcr.microsoft.com/devcontainers/java:17-bookworm')
-    def installOhos = !providers.gradleProperty('udpNativeToolchains').isPresent() && ['udp', 'openssl'].any { lib ->
-        def targets = providers.gradleProperty("${lib}NativeTargets").getOrElse('')
-        !targets || 'ohos-arm64' in targets.split(',')
+def image = { String taskName, String tag, boolean installOhos ->
+    def build = tasks.register(taskName, Exec) {
+        group = 'build'
+        description = "Build the ${tag} cross-compilation image."
+        commandLine 'docker', 'build', '--platform', platform, '-t', tag,
+                '-f', dockerfile, '--build-arg', "BASE_IMAGE=${baseImage}",
+                '--build-arg', "INSTALL_OHOS=${installOhos}", dockerfile.parent
     }
-    def dockerfile = file('.devcontainer/native/Dockerfile')
-    commandLine 'docker', 'build', '--platform', 'linux/amd64', '-t', nativeDockerImage,
-            '-f', dockerfile.absolutePath, '--build-arg', "BASE_IMAGE=${baseImage}",
-            '--build-arg', "INSTALL_OHOS=${installOhos}", dockerfile.parent
+    [build: build, tag: tag]
+}
+
+def standard = image('buildNativeBaseImage', 'neta-native-build:bookworm-base', false)
+def withOhos = image('buildNativeImage', 'neta-native-build:bookworm', true)
+
+ext.configureNativeDocker = { Exec task, String library ->
+    def module = task.project
+    def targets = module.providers.gradleProperty("${library}NativeTargets").getOrElse('')
+    def ohos = !targets || 'ohos-arm64' in targets.split(',')
+    def sdk = module.providers.gradleProperty("${library}NativeToolchains")
+            .orElse(module.providers.gradleProperty('udpNativeToolchains')).orNull
+    def selected = ohos && !sdk ? withOhos : standard
+    def script = ".devcontainer/native/build-${library}.sh"
+    task.dependsOn selected.build
+    task.inputs.property('targets', targets)
+    task.inputs.files(dockerfile, file(script))
+    task.inputs.property('baseImage', baseImage)
+
+    task.commandLine 'docker', 'run', '--rm', '--platform', platform,
+            '--mount', "type=bind,source=${projectDir},target=/workspace"
+    if (System.getProperty('os.name') == 'Linux') {
+        def user = new com.sun.security.auth.module.UnixSystem()
+        task.args '--user', "${user.uid}:${user.gid}", '--env', 'ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache'
+    }
+    if (ohos && sdk) {
+        def ndk = file(sdk).toPath().resolve('ohos/native')
+        task.inputs.dir(ndk)
+        task.args '--mount', "type=bind,source=${ndk},target=/opt/toolchains/ohos/native,readonly"
+    }
+    task.args '--entrypoint', '/bin/sh', selected.tag,
+            "/workspace/${script}", targets
 }

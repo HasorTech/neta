@@ -11,11 +11,5 @@ dependencies {
     implementation "com.hivemq:hivemq-mqtt-client:${property('lib.hivemq')}"
     implementation 'org.apache.activemq:artemis-mqtt-protocol:2.44.0'
     implementation "io.netty:netty-codec-mqtt:${property('lib.netty')}"
-    runtimeOnly "ch.qos.logback:logback-classic:${property('lib.logback')}"
-}
-
-tasks.named('processResources') {
-    from(rootProject.file('neta-example/transport/src/main/resources')) {
-        include 'ssl/ca.crt', 'ssl/server.crt', 'ssl/server.pem'
-    }
+    implementation "ch.qos.logback:logback-classic:${property('lib.logback')}"
 }

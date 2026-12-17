@@ -6,8 +6,6 @@ package net.hasor.neta.codec.http.h3.interop;
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.List;
 import java.util.Map;
@@ -23,15 +21,14 @@ import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.channel.transport.quic.*;
-import net.hasor.neta.channel.transport.quic.real.KwikHttp3Peer;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Context;
 import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.h3.Http3TicketPolicy;
+import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.ssl.SslContext;
-import net.hasor.neta.codec.ssl.SslUtils;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -48,11 +45,7 @@ class Http3AlpnInteropTest {
     @EnumSource(value = QuicConnection.QuicVersion.class, names = { "V1", "V2" })
     void routesOrdinaryAndEarlyRequestsOnOnePort(QuicConnection.QuicVersion version) throws Exception {
         var tls = new SslCertConfig();
-        Path ca = Path.of("../neta-core/src/test/resources/ssl/ca");
-        try (var cert = Files.newInputStream(ca.resolve("server.crt")); var key = Files.newInputStream(ca.resolve("server.pem"))) {
-            tls.setCertChainDirect(SslUtils.toX509Certificates(cert));
-            tls.setPrivateKeyDirect(SslUtils.toPrivateKey(key, null));
-        }
+        InteropTls.loadServerIdentity(tls);
         tls.setAppProtocol(new String[] { "h3", "my-rpc" });
         var quic = new QuicSoConfig().setQuicVersion(version == QuicConnection.QuicVersion.V1 ? QuicVersion.V1 : QuicVersion.V2);
         quic.setSslConfig(tls);
