@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [基础请求和响应](#基础请求和响应) | 从 HTTP/1.1 回显开始，再比较 HTTP/2 直连、h2c 升级和 HTTP/3 | 13 |
 | [WebSocket](#websocket) | 比较连接升级与单条流上的扩展 CONNECT | 7 |
+| [WebSocket 高级用法](#websocket-高级用法) | 子协议协商、分支选路与握手授权 | 3 |
 | [高阶消息处理](#高阶消息处理) | 对照流式读取与聚合，处理表单、Cookie 和文件 | 7 |
 
 ## 基础请求和响应
@@ -41,6 +42,16 @@
 | `websocket.h2c` | [H2cWebSocketClient](src/main/java/net/neta/example/http/websocket/h2c/H2cWebSocketClient.java) | [H2cWebSocketServer](src/main/java/net/neta/example/http/websocket/h2c/H2cWebSocketServer.java) | 从 HTTP/1.1 升级到 HTTP/2，再在新流上执行 Extended CONNECT |
 | `websocket.http3.plain` | [PlainHttp3WebSocketClient](src/main/java/net/neta/example/http/websocket/http3/plain/PlainHttp3WebSocketClient.java) | [PlainHttp3WebSocketServer](src/main/java/net/neta/example/http/websocket/http3/plain/PlainHttp3WebSocketServer.java) | Neta 私有明文 QUIC 上的 HTTP/3 Extended CONNECT |
 | `websocket.http3.tls` | [TlsHttp3WebSocketClient](src/main/java/net/neta/example/http/websocket/http3/tls/TlsHttp3WebSocketClient.java) | [TlsHttp3WebSocketServer](src/main/java/net/neta/example/http/websocket/http3/tls/TlsHttp3WebSocketServer.java) | 协商 `h3`，在 QUIC 请求流上建立 WebSocket |
+
+## WebSocket 高级用法
+
+在 `websocket.advanced.subprotocol` 包中，用 JDK WebSocket 客户端连接 Neta 服务端，观察握手结果如何决定消息的处理方式。
+
+| 场景 | 运行类 | 观察重点 |
+| --- | --- | --- |
+| 自动协商 | [SubProtocolExample](src/main/java/net/neta/example/http/websocket/advanced/subprotocol/SubProtocolExample.java) | 客户端先列出 `chat.v1`，服务端按自己的优先级选中 `chat.v2` |
+| 分支选路 | [SubProtocolRouteExample](src/main/java/net/neta/example/http/websocket/advanced/subprotocol/SubProtocolRouteExample.java) | 同一地址收到 `ping`，`chat` 回复 `Alice: ping`，`echo` 原样返回 |
+| 握手授权 | [SubProtocolAuthorizeExample](src/main/java/net/neta/example/http/websocket/advanced/subprotocol/SubProtocolAuthorizeExample.java) | 为 `/chat` 指定子协议 `chat`，对 `/admin` 返回 HTTP 403 |
 
 ## 高阶消息处理
 

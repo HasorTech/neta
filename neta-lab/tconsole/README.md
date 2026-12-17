@@ -1,151 +1,147 @@
-# Telnet Console 框架
+# Neta tConsole
 
-&emsp;&emsp;提供一个 Telnet 环境支持，给予没有界面类的应用一个可以通过命令行进行交互的工具。
+为 Java 应用添加交互命令。同一个命令既可以在进程的标准输入输出上执行，也可以通过 Telnet 连接执行。
 
-----------
+```text
+TelClient ---- TCP ----> SocketTelService ---+
+                                            +--> HelloCommand
+System.in -------------> HostTelService ----+
+```
 
-## 特性
+同一构建内使用 JDK 17，加入依赖。
 
-01. 支持监听本地端口提供 Telnet 交互的界面。
-02. 支持基于标准输入输出构建交互控制台的能力。
-03. 利用 tConsole 可以轻松构建命令工具包。
+```groovy
+implementation project(':tconsole')
+```
 
-## 样例
+## 定义命令
 
-实现一个控制台命令。
+把下面的类保存为 `HelloCommand.java`。后面的示例都放在同一个包里。
 
 ```java
-public class HelloWordExecutor implements TelExecutor {
-    /** 命令的帮助信息，在 help <command> 时候输出这个信息 */
+import net.hasor.tconsole.TelCommand;
+import net.hasor.tconsole.TelExecutor;
+
+public class HelloCommand implements TelExecutor {
     public String helpInfo() {
-        return "hello help.";
+        return "hello <name>";
     }
 
-    /** 执行命令体 */
-    public String doCommand(TelCommand telCommand) throws Throwable {
-        return "you say ->" + telCommand.getCommandName();
+    public String doCommand(TelCommand command) {
+        String[] args = command.getCommandArgs();
+        return args.length == 0 ? helpInfo() : "Hello, " + args[0] + "!";
     }
 }
 ```
 
+`addCommand("hello", new HelloCommand())` 注册命令。`help hello` 查看用法，`hello Neta` 执行命令。
+
 ## Server 模式
 
-利用 tConsole 构建 telnet 服务端，并通过系统命令行来交互。
+运行 `ConsoleServer`，保持服务端窗口打开。在该窗口按回车停止服务。
 
 ```java
-static void main(String[] args) {
-    SocketTelService server = new SocketTelService();
-    server.addCommand("hello", new HelloWordExecutor());
-    server.start(2180);
-  
+import net.hasor.tconsole.launcher.telnet.SocketTelService;
+
+public class ConsoleServer {
+    public static void main(String[] args) throws Exception {
+        try (var server = new SocketTelService()) {
+            server.addCommand("hello", new HelloCommand());
+            server.start("127.0.0.1", 2180);
+            System.out.println("Listening on 127.0.0.1:2180");
+            System.in.read();
+        }
+    }
+}
 ```
 
-输入 `telnet 127.0.0.1 2180` 之后
+示例只监听本机。`start(2180)` 会监听所有 IPv4 地址。默认未开启认证。
+
+## Client 模式
+
+保持 `ConsoleServer` 运行，在另一个进程启动 `ConsoleClient`。
+
+```java
+import java.net.InetSocketAddress;
+import net.hasor.tconsole.client.TelClient;
+
+public class ConsoleClient {
+    public static void main(String[] args) {
+        try (var client = new TelClient()) {
+            client.connectTo(new InetSocketAddress("127.0.0.1", 2180));
+            System.out.println(client.sendCommand("hello Neta"));
+        }
+    }
+}
+```
+
+客户端输出 `Hello, Neta!`。也可以用 Telnet 客户端连接 `127.0.0.1` 的 `2180` 端口，输入 `exit` 结束当前会话。
+
+## Host 模式
+
+只需要本地交互时，运行 `LocalConsole` 即可，不占用网络端口。
+
+```java
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import net.hasor.tconsole.launcher.hosts.HostTelService;
+
+public class LocalConsole {
+    public static void main(String[] args) throws Exception {
+        try (var console = new HostTelService()) {
+            console.addCommand("hello", new HelloCommand());
+            var input = new InputStreamReader(System.in);
+            var output = new PrintWriter(System.out, true);
+            console.startAt(false, input, output).get();
+        }
+    }
+}
+```
+
+`false` 表示在当前线程读取输入。输入 `exit` 或 `quit` 退出。
 
 ```text
->telnet 127.0.0.1 2180
-Trying 127.0.0.1...
-Connected to 127.0.0.1.
-Escape character is '^]'.
---------------------------------------------
-
-Welcome to tConsole!
-
-     login : Tue Jan 07 14:26:29 CST 2020 now. form /127.0.0.1:60023
-    workAt : /127.0.0.1:2180
-Tips: You can enter a 'help' or 'help -a' for more information.
-use the 'exit' or 'quit' out of the console.
---------------------------------------------
-tConsole>
+tConsole>hello Neta
+Hello, Neta!
+tConsole>exit
+bye.
 ```
 
 ## 连接认证
 
-配置 `TelAuthenticator` 后，连接先进入口令验证，通过后才解析命令。验证器可以读取会话信息并接入自己的认证系统；未配置时直接进入命令模式。
+下面的示例在同一进程内启动服务端和客户端，使用本机临时端口。运行前设置非空环境变量 `CONSOLE_PASSWORD`。
 
 ```java
-byte[] expected = System.getenv("CONSOLE_PASSWORD").getBytes(StandardCharsets.UTF_8);
-TelConfig config = new TelConfig();
-config.
+import java.security.MessageDigest;
+import net.hasor.neta.channel.NetConfig;
+import net.hasor.tconsole.TelConfig;
+import net.hasor.tconsole.client.TelClient;
+import net.hasor.tconsole.launcher.telnet.SocketTelService;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
-setAuthenticator((session, password) ->
-        MessageDigest.
+public class PasswordExample {
+    public static void main(String[] args) throws Exception {
+        String password = System.getenv("CONSOLE_PASSWORD");
+        if (password == null || password.isBlank()) {
+            throw new IllegalArgumentException("CONSOLE_PASSWORD");
+        }
 
-isEqual(expected, password.getBytes(StandardCharsets.UTF_8)));
-        config.
+        byte[] expected = password.getBytes(UTF_8);
+        var config = new TelConfig();
+        config.setAuthenticator((session, input) ->
+                MessageDigest.isEqual(expected, input.getBytes(UTF_8)));
 
-setMaxAuthenticationFailures(3); // 默认 3 次；-1 表示不限次数
+        try (var server = new SocketTelService(new NetConfig(), config);
+             var client = new TelClient()) {
+            server.addCommand("hello", new HelloCommand());
+            server.start("127.0.0.1", 0);
 
-SocketTelService server = new SocketTelService(new NetConfig(), config);
-server.
-
-start("127.0.0.1",2180);
-```
-
-```text
-Password:
-错误口令
-Invalid password.
-Password:
-正确口令
-Authentication successful.
-tConsole>
-```
-
-达到错误次数上限后直接关闭连接。验证器抛出的异常按验证失败处理；验证前的输入不作为命令执行，也不会写入命令日志。
-
-Java 客户端在连接前设置口令：
-
-```java
-try(TelClient client = new TelClient()){
-        client.
-
-setPassword(System.getenv("CONSOLE_PASSWORD"));
-        client.
-
-connectTo(new InetSocketAddress("127.0.0.1", 2180));
-String result = client.sendCommand("help");
+            client.setPassword(password);
+            client.connectTo(server.getListenAddress());
+            System.out.println(client.sendCommand("hello Neta"));
+        }
+    }
 }
 ```
 
-## Client 模式
-
-使用 tConsole 的 Client 工具来连接 Telnet 服务端。
-
-```java
-static void main(String[] args) {
-    try (TelClient client = new TelClient()) {
-        client.connectTo(new InetSocketAddress("127.0.0.1", 8082));
-
-        String result = client.sendCommand("get abc");
-        ...
-
-```
-
-## Host 模式
-
-充当命令工具包。
-
-```java
-static void main(String[] args) {
-    HostTelService service = new HostTelService();
-    service.addCommand("hello", new HelloWordExecutor());
-
-    Reader input = new InputStreamReader(System.in);
-    Writer output = new PrintWriter(System.out);
-    telService.startAt(false, input, out
-```
-
-执行 main 方法后在控制台会看到如下输出，可以在控制台上注入命令。
-
-```text
---------------------------------------------
-
-Welcome to tConsole!
-
-     login : Sun Oct 12 22:27:42 CST 2025 now. form Session
-Tips: You can enter a 'help' or 'help -a' for more information.
-use the 'exit' or 'quit' out of the console.
---------------------------------------------
-tConsole>
-```
+认证通过后输出 `Hello, Neta!`。认证前的输入只用于校验口令。默认连续失败 3 次关闭连接，可用 `setMaxAuthenticationFailures` 调整，`-1` 表示不限次数。
