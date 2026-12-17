@@ -34,8 +34,6 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
@@ -425,52 +423,52 @@ public class Http2WebSocketErrorInteropTest {
                         stack.addLast("tls", new SslDuplex(ssl));
                     }
 
-                    stack.addLast("frames", new Http2FrameDuplex(true));
-                    stack.addLast("objects", new Http2ObjectDuplex(true));
-                    ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", new Http2ObjectPartitionSelector(), parts -> {
-                        this.partitions = parts.control();
-                        Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
-                        parts.policy(policy).byDefault(ctx -> ctx.addLast("lifecycle", new Http2ObjectStreamManager(parts.control(), policy))).byInitializer(ctx -> {
-                            ProtoRoutingControl[] control = new ProtoRoutingControl[1];
-                            ProtoRoutingBuilder<Object, Object> route = ProtoHelper.typedRoutingAsDefault("http", leaf -> {
-                                leaf.addLast("upgrade", new WebSocketServerUpgradeRouteDuplex(control[0], WebSocketVersion.V13, "ws", authorizer));
-                                leaf.addLastDecoder("aggregate", new HttpRequestAggregator(1024));
-                                leaf.addLastDecoder("http", new ProtoHandler<FullHttpRequest, Object>() {
-                                    @Override
-                                    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<FullHttpRequest> src, ProtoSndQueue<Object> dst) {
-                                        while (src.hasMore()) {
-                                            FullHttpRequest request = src.takeMessage();
-                                            try {
-                                                context.sendData(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, ByteBuf.EMPTY).streamId(request.streamId()));
-                                            } finally {
-                                                request.release();
-                                            }
-                                        }
-                                        return ProtoStatus.Next;
-                                    }
-                                });
-                            }).branchByInitializer("ws", leaf -> {
-                                leaf.addLast("ws-frames", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                                leaf.addLast("ws-messages", new WebSocketMessageDuplex(true, 1024));
-                                leaf.addLastDecoder("echo", new ProtoHandler<WebSocketMessage, Object>() {
-                                    @Override
-                                    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketMessage> src, ProtoSndQueue<Object> dst) {
-                                        while (src.hasMore()) {
-                                            WebSocketMessage message = src.takeMessage();
-                                            try {
-                                                context.sendData(WebSocketUtils.textMessage(message.content().copy()).streamId(message.streamId()));
-                                            } finally {
-                                                message.release();
-                                            }
-                                        }
-                                        return ProtoStatus.Next;
-                                    }
+                    stack.nextDuplex("frames", new Http2FrameDuplex(true))//
+                            .nextDuplex("objects", new Http2ObjectDuplex(true))//
+                            .nextPartition("streams", new Http2ObjectPartitionSelector(), parts -> {
+                                this.partitions = parts.control();
+                                Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
+                                parts.policy(policy).byDefault(ctx -> ctx.addLast("lifecycle", new Http2ObjectStreamManager(parts.control(), policy))).byInitializer(ctx -> {
+                                    ctx.nextRouteAsStatic("route", "http", routes -> {
+                                        var control = routes.control();
+                                        routes.branchByInitializer("http", leaf -> {
+                                            leaf.addLast("upgrade", new WebSocketServerUpgradeRouteDuplex(control, WebSocketVersion.V13, "ws", authorizer));
+                                            leaf.addLastDecoder("aggregate", new HttpRequestAggregator(1024));
+                                            leaf.addLastDecoder("http", new ProtoHandler<FullHttpRequest, Object>() {
+                                                @Override
+                                                public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<FullHttpRequest> src, ProtoSndQueue<Object> dst) {
+                                                    while (src.hasMore()) {
+                                                        FullHttpRequest request = src.takeMessage();
+                                                        try {
+                                                            context.sendData(new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, ByteBuf.EMPTY).streamId(request.streamId()));
+                                                        } finally {
+                                                            request.release();
+                                                        }
+                                                    }
+                                                    return ProtoStatus.Next;
+                                                }
+                                            });
+                                        }).branchByInitializer("ws", leaf -> {
+                                            leaf.addLast("ws-frames", new WebSocketFrameDuplex(WebSocketVersion.V13));
+                                            leaf.addLast("ws-messages", new WebSocketMessageDuplex(true, 1024));
+                                            leaf.addLastDecoder("echo", new ProtoHandler<WebSocketMessage, Object>() {
+                                                @Override
+                                                public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketMessage> src, ProtoSndQueue<Object> dst) {
+                                                    while (src.hasMore()) {
+                                                        WebSocketMessage message = src.takeMessage();
+                                                        try {
+                                                            context.sendData(WebSocketUtils.textMessage(message.content().copy()).streamId(message.streamId()));
+                                                        } finally {
+                                                            message.release();
+                                                        }
+                                                    }
+                                                    return ProtoStatus.Next;
+                                                }
+                                            });
+                                        });
+                                    });
                                 });
                             });
-                            control[0] = route.control();
-                            ctx.addLast("route", route.build());
-                        });
-                    }).build().config(stack);
                 }, TcpProvider.newConfig());
                 this.remote = new Bootstrap().group(this.eventLoop).channel(NioSocketChannel.class).handler(new ChannelInitializer<SocketChannel>() {
                     @Override

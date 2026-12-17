@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -150,7 +151,7 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
     }
 
     private static ProtoInitializer serverProto(SslConfig sslConfig) {
-        return ctx -> ProtoHelper.standard().nextDuplex("ssl", new SslDuplex(sslConfig))//
+        return ctx -> ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
                 .nextRouteAsStatic("alpn", new HttpAggregatorOverTlsRoute(), routing -> {
                     ProtoRoutingControl routingControl = routing.control();
 
@@ -175,24 +176,20 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
                                     .nextDuplex("http-codec", new HttpServerDuplex())//
                                     .nextDecoder("http-aggregator", new HttpRequestAggregator(MAX_CONTENT_LENGTH))//
                                     .nextDecoder("h2c-handler", new InlineTlsHandler("h2c")));
-                }).config(ctx);
+                });
     }
 
     private static ProtoInitializer clientH1Proto(SslConfig sslConfig) {
-        return ctx -> ProtoHelper.standard()//
-                .nextDuplex("ssl", new SslDuplex(sslConfig))//
+        return ctx -> ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
                 .nextDuplex("http-codec", new HttpClientDuplex())//
-                .nextDecoder("http-aggregator", new HttpResponseAggregator(MAX_CONTENT_LENGTH))//
-                .config(ctx);
+                .nextDecoder("http-aggregator", new HttpResponseAggregator(MAX_CONTENT_LENGTH));
     }
 
     private static ProtoInitializer clientH2Proto(SslConfig sslConfig) {
-        return ctx -> ProtoHelper.standard()//
-                .nextDuplex("ssl", new SslDuplex(sslConfig))//
+        return ctx -> ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
                 .nextDuplex("h2-frame", new Http2FrameDuplex(false))//
                 .nextDuplex("h2-message", new Http2ObjectDuplex(false))//
-                .nextDuplex("h2-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH))//
-                .config(ctx);
+                .nextDuplex("h2-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH));
     }
 
     private RoutePair openPair(SslConfig serverConf, ProtoInitializer clientProto) throws Throwable {
@@ -267,18 +264,7 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
         return sslConfig;
     }
 
-    private static final class RoutePair implements Closeable {
-        private final NetManager neta;
-        private final HttpClient client;
-        private final SslContext clientSsl;
-        private final SslContext serverSsl;
-
-        private RoutePair(NetManager neta, HttpClient client, SslContext clientSsl, SslContext serverSsl) {
-            this.neta = neta;
-            this.client = client;
-            this.clientSsl = clientSsl;
-            this.serverSsl = serverSsl;
-        }
+    private record RoutePair(NetManager neta, HttpClient client, SslContext clientSsl, SslContext serverSsl) implements Closeable {
 
         private RoutePair(NetManager neta, NetChannel clientChannel, SslContext clientSsl, SslContext serverSsl) {
             this(neta, new HttpClient(clientChannel), clientSsl, serverSsl);
@@ -290,38 +276,9 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
             this.neta.shutdown();
         }
 
-        public NetManager getNeta() {
-            return this.neta;
-        }
-
-        public HttpClient getClient() {
-            return this.client;
-        }
-
-        public SslContext getClientSsl() {
-            return this.clientSsl;
-        }
-
-        public SslContext getServerSsl() {
-            return this.serverSsl;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof RoutePair other
-                && java.util.Objects.equals(this.neta, other.neta)
-                && java.util.Objects.equals(this.client, other.client)
-                && java.util.Objects.equals(this.clientSsl, other.clientSsl)
-                && java.util.Objects.equals(this.serverSsl, other.serverSsl);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.neta);
-            hash = 31 * hash + java.util.Objects.hashCode(this.client);
-            hash = 31 * hash + java.util.Objects.hashCode(this.clientSsl);
-            hash = 31 * hash + java.util.Objects.hashCode(this.serverSsl);
-            return hash;
+            return obj instanceof RoutePair other && Objects.equals(this.neta, other.neta) && Objects.equals(this.client, other.client) && Objects.equals(this.clientSsl, other.clientSsl) && Objects.equals(this.serverSsl, other.serverSsl);
         }
 
         @Override
@@ -365,12 +322,7 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
         }
     }
 
-    private static final class InlineTlsHandler implements ProtoHandler<HttpObject, Object> {
-        private final String prefix;
-
-        private InlineTlsHandler(String prefix) {
-            this.prefix = prefix;
-        }
+    private record InlineTlsHandler(String prefix) implements ProtoHandler<HttpObject, Object> {
 
         @Override
         public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
@@ -396,19 +348,9 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
             return ProtoStatus.Next;
         }
 
-        public String getPrefix() {
-            return this.prefix;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InlineTlsHandler other
-                && java.util.Objects.equals(this.prefix, other.prefix);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.prefix);
+            return obj instanceof InlineTlsHandler other && Objects.equals(this.prefix, other.prefix);
         }
 
         @Override

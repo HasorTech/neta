@@ -56,19 +56,7 @@ public class Http1HalfCloseInteropTest extends AbstractHttpTest {
         for (String framework : new String[] { "Neta", "Jetty" }) {
             for (HttpVersion version : new HttpVersion[] { HttpVersion.HTTP_1_0, HttpVersion.HTTP_1_1 }) {
                 try (Endpoint server = StringUtils.equals(framework, "Neta") ? new NetaEndpoint() : new JettyEndpoint(); Socket raw = new Socket()) {
-                    raw.connect(new InetSocketAddress("127.0.0.1", server.port()), 5000);
-                    raw.setSoTimeout(5000);
-                    Socket socket = raw;
-                    if (this.secure) {
-                        SSLSocket ssl = (SSLSocket) this.tls.clientContext.getSocketFactory().createSocket(raw, "localhost", server.port(), false);
-                        ssl.setEnabledProtocols(new String[] { "TLSv1.3" });
-                        javax.net.ssl.SSLParameters parameters = ssl.getSSLParameters();
-                        parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                        ssl.setSSLParameters(parameters);
-                        ssl.startHandshake();
-                        socket = ssl;
-                    }
-                    try (Socket client = socket) {
+                    try (Socket client = connect(raw, server.port())) {
                         client.getOutputStream().write(("GET /async " + version.text() + "\r\nHost: localhost\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                         client.getOutputStream().flush();
                         Exchange exchange = server.request().get(5, TimeUnit.SECONDS);
@@ -82,6 +70,47 @@ public class Http1HalfCloseInteropTest extends AbstractHttpTest {
                 }
             }
         }
+    }
+
+    @Test
+    public void pendingResponseDoesNotPreventCloseAfterBothDirectionsEnd() throws Exception {
+        for (boolean outputFirst : new boolean[] { false, true }) {
+            try (NetaEndpoint server = new NetaEndpoint(); Socket raw = new Socket()) {
+                try (Socket client = connect(raw, server.port())) {
+                    client.getOutputStream().write("GET /pending HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    client.getOutputStream().flush();
+                    // Leave the request unanswered. Neither side can produce a response after both FINs.
+                    server.request().get(5, TimeUnit.SECONDS);
+                    CompletableFuture<Void> closed = new CompletableFuture<>();
+                    server.channel.onClose(ch -> closed.complete(null));
+                    if (outputFirst) {
+                        server.channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+                        client.shutdownOutput();
+                    } else {
+                        client.shutdownOutput();
+                        server.awaitInputEnd();
+                        server.channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+                    }
+                    closed.get(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
+    private Socket connect(Socket raw, int port) throws Exception {
+        raw.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+        raw.setSoTimeout(5000);
+        if (!this.secure) {
+            return raw;
+        }
+
+        SSLSocket ssl = (SSLSocket) this.tls.clientContext.getSocketFactory().createSocket(raw, "localhost", port, false);
+        ssl.setEnabledProtocols(new String[] { "TLSv1.3" });
+        javax.net.ssl.SSLParameters parameters = ssl.getSSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        ssl.setSSLParameters(parameters);
+        ssl.startHandshake();
+        return ssl;
     }
 
     private interface Exchange {
@@ -105,6 +134,7 @@ public class Http1HalfCloseInteropTest extends AbstractHttpTest {
         private final CompletableFuture<Exchange> request  = new CompletableFuture<>();
         private final CompletableFuture<Void>     inputEnd = new CompletableFuture<>();
         private final NetListen                   listener;
+        private       NetChannel                  channel;
 
         private NetaEndpoint() throws Exception {
             this.listener = this.manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
@@ -138,7 +168,7 @@ public class Http1HalfCloseInteropTest extends AbstractHttpTest {
                             FullHttpRequest message = src.takeMessage();
                             HttpVersion version = message.protocolVersion();
                             message.release();
-                            NetChannel channel = (NetChannel) context.getChannel();
+                            channel = (NetChannel) context.getChannel();
                             request.complete(() -> {
                                 assertFalse(channel.isClose(), "half-close canceled the request");
                                 FullHttpResponse response = new DefaultFullHttpResponse(version, HttpStatus.OK, ascii("after-eof"));

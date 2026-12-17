@@ -68,7 +68,7 @@ public class WebSocketOutboundBackpressureTest extends AbstractWebSocketTest {
                 new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), new WebSocketContextImpl(!client, null, 13, "/queue", "localhost", null, List.of()));
             }, VrtSoConfig.asServer());
 
-            WebSocketOutboundHandler handler = new WebSocketOutboundHandler(automatic ? 2 : 0);
+            WebSocketMessageEncoder handler = new WebSocketMessageEncoder(automatic ? 2 : 0);
             ProtoQueue<WebSocketMessage> src = new ProtoQueue<>(3);
             ReservingOutput dst = new ReservingOutput();
 
@@ -138,7 +138,7 @@ public class WebSocketOutboundBackpressureTest extends AbstractWebSocketTest {
                 new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), new WebSocketContextImpl(!client, null, 13, "/queue", "localhost", null, List.of()));
             }, VrtSoConfig.asServer());
 
-            WebSocketOutboundHandler handler = new WebSocketOutboundHandler(fragmented ? 2 : 0);
+            WebSocketMessageEncoder handler = new WebSocketMessageEncoder(fragmented ? 2 : 0);
             ProtoQueue<WebSocketMessage> src = new ProtoQueue<>(2);
             ProtoQueue<WebSocketFrame> dst = new ProtoQueue<>(1);
             ByteBuf first = ByteBuf.wrap("xxABCDE".getBytes(StandardCharsets.US_ASCII));

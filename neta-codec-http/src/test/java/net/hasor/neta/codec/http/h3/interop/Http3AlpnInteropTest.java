@@ -17,7 +17,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoHandler;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.real.KwikHttp3Peer;
@@ -117,10 +120,10 @@ class Http3AlpnInteropTest {
         ProtoRoutingDataSelector<ByteBuf, ByteBuf> byAlpn = (ctx, src, dst) -> ctx.context(SslContext.class).getApplicationProtocol();
         var manager = new NetManager();
         try {
-            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> ProtoHelper.typed(ByteBuf.class, ByteBuf.class).nextRouteAsStatic("alpn", byAlpn, routes -> {
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> ctx.nextRouteAsStatic("alpn", byAlpn, routes -> {
                 routes.branchByInitializer("h3", h3);
                 routes.branchByInitializer("my-rpc", rpc);
-            }).config(ctx), quic);
+            }), quic);
             int port = listener.getListenPort();
             var client = QuicClientConnection.newBuilder().host("localhost").preferIPv4().port(port).customTrustStore(trust).version(version).applicationProtocol("h3").maxOpenPeerInitiatedUnidirectionalStreams(5).build();
             var controls = new LinkedBlockingQueue<QuicStream>();

@@ -171,8 +171,7 @@ public class Http1EncoderOutputOwnershipInteropTest extends Http1EncoderInteropT
 
                 assertEquals(1, server.releasedOutputs.get(), "server errors=" + server.errors);
                 assertTrue(waitUntil(() -> pin.refCnt() == 1, 5000), "output still owns the application-pinned body");
-                assertTrue(server.errors.stream().allMatch(error -> closeFromRelease && (error.getClass() == SoCloseException.class
-                        || error.getClass() == SoUnfinishedSndException.class)), server.errors.toString());
+                assertTrue(server.errors.stream().allMatch(error -> closeFromRelease && (error.getClass() == SoCloseException.class || error.getClass() == SoUnfinishedSndException.class)), server.errors.toString());
             } finally {
                 client.stop();
             }

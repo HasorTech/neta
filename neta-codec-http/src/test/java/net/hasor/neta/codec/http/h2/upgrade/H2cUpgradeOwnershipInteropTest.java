@@ -18,7 +18,6 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
@@ -71,10 +70,10 @@ public class H2cUpgradeOwnershipInteropTest extends AbstractHttpTest {
                     errors.add(payload.getError());
                     channel.closeNow();
                 });
-                ProtoHelper.standard().nextDecoder("probe", new HttpRouteDecoder()).nextRouteAsStatic("route", new HttpAggregatorRoute(), routing -> {
+                ctx.nextDecoder("probe", new HttpRouteDecoder()).nextRouteAsStatic("route", new HttpAggregatorRoute(), routing -> {
                     ProtoRoutingControl control = routing.control();
                     routing.branch(HttpRouteKey.BRANCH_H2C, branch -> branch.nextDuplex("http", new HttpServerDuplex()).nextDuplex("upgrade", new H2CUpgradeServerDuplex(control))).branch(HttpRouteKey.BRANCH_H2, branch -> branch.nextDuplex("frames", new Http2FrameDuplex(true)).nextDuplex("messages", new Http2ObjectDuplex(true, control)));
-                }).config(ctx);
+                });
             }, TcpProvider.newConfig()).getListenPort();
             peer.start();
 

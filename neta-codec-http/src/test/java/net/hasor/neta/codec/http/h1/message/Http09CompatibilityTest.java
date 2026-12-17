@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoConfig;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.routing.HttpAggregatorRoute;
@@ -132,7 +131,7 @@ public class Http09CompatibilityTest extends AbstractHttpTest {
                         limits.setRcvSlotSize(1);
                         limits.setSndSlotSize(1);
                     }
-                    ProtoHelper.standard(limits).nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("route", new HttpAggregatorRoute(), routing -> {
+                    stack.nextDecoder("http-probe", limits, new HttpRouteDecoder()).nextRouteAsStatic("route", limits, new HttpAggregatorRoute(), routing -> {
                         routing.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -> {
                             if (separate) {
                                 branch.addLastDecoder("in", limits, new HttpRequestDecoder());
@@ -142,7 +141,7 @@ public class Http09CompatibilityTest extends AbstractHttpTest {
                             }
                             branch.addLastDecoder("aggregate", limits, new HttpRequestAggregator());
                         });
-                    }).config(stack);
+                    });
                 }, VrtSoConfig.asServer());
 
                 List<HttpObject> result = new ArrayList<>();

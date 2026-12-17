@@ -58,11 +58,9 @@ public class Http1ServerConsumerInteropTest extends AbstractHttpTest {
     }
 
     private ProtoInitializer buildServerProto() {
-        return ProtoHelper.standard()//
-                .nextDuplex("http-codec", new HttpServerDuplex())//
+        return ctx -> ctx.nextDuplex("http-codec", new HttpServerDuplex())//
                 .nextDecoder("http-aggregator", new HttpRequestAggregator(1024 * 1024))//
-                .nextDecoder("http-handler", new InlineHttpServerHandler())//
-                .build();
+                .nextDecoder("http-handler", new InlineHttpServerHandler());
     }
 
     private class InlineHttpServerHandler implements ProtoHandler<HttpObject, Object> {

@@ -334,7 +334,7 @@ public class WebSocketClientUpgradeRouteDuplex implements ProtoDuplex<HttpObject
 
     private RouteState bindHandshakeState(ProtoContext context, RouteState state) {
         long streamId = state.requestParts.streamId();
-        if (streamId <= 0) {
+        if (streamId <= 0 || HttpVersion.HTTP_3_0.equals(state.requestParts.protocolVersion())) {
             return state;
         }
 

@@ -22,7 +22,7 @@ public enum HttpBodyCoding {
 
     /** Resolves a coding token or returns null for an unsupported coding. */
     public static HttpBodyCoding fromToken(String token) {
-        if (StringUtils.equalsIgnoreCase(HttpHeaderValues.GZIP, token) || StringUtils.equalsIgnoreCase(HttpHeaderValues.X_GZIP, token)) {
+        if (StringUtils.equalsAnyIgnoreCase(token, HttpHeaderValues.GZIP, HttpHeaderValues.X_GZIP)) {
             return GZIP;
         }
 

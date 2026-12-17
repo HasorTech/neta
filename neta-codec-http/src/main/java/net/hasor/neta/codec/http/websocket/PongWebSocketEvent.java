@@ -22,7 +22,7 @@ import net.hasor.neta.codec.http.AbstractHttpEvent;
  * Sequence diagram:
  * <pre>
  * Branch A: receiving a network-side PONG frame
- *   Remote peer         WebSocketInboundHandler            ProtoContext             Application listener
+ *   Remote peer         WebSocketMessageDecoder            ProtoContext             Application listener
  *        |                        |                              |                            |
  *        | PONG Frame             |                              |                            |
  *        |----------------------->|                              |                            |

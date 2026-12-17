@@ -9,7 +9,9 @@ package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.codec.http.AbstractHttpEvent;
 
 /**
- * Network event published after a close control frame is received.
+ * Inbound notification of a received CLOSE frame, or an outbound request to send CLOSE.
+ * Use {@code context.fireEventSnd(WebSocketCloseEvent.class, new WebSocketCloseEvent(1000, null))}
+ * from an application codec to initiate closing through {@link WebSocketMessageEncoder}.
  * <p>
  * This event is produced by the WebSocket inbound handler after the inbound
  * CLOSE frame has been parsed into its status code and reason, and before the
@@ -20,7 +22,7 @@ import net.hasor.neta.codec.http.AbstractHttpEvent;
  * Sequence diagram:
  * <pre>
  * Peer sends a CLOSE frame
- *   Remote peer          WebSocketInboundHandler              ProtoContext              Application listener
+ *   Remote peer          WebSocketMessageDecoder              ProtoContext              Application listener
  *        |                          |                                |                            |
  *        | CLOSE Frame              |                                |                            |
  *        |------------------------->|                                |                            |

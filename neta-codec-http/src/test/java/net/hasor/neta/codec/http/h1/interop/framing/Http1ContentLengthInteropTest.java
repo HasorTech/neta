@@ -215,22 +215,22 @@ public class Http1ContentLengthInteropTest extends AbstractHttpTest {
     private record WireResponse(int status, String body) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof WireResponse other && this.status == other.status && Objects.equals(this.body, other.body);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.status);
-                hash = 31 * hash + Objects.hashCode(this.body);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "WireResponse[status=" + this.status + ", body=" + this.body + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof WireResponse other && this.status == other.status && Objects.equals(this.body, other.body);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.status);
+            hash = 31 * hash + Objects.hashCode(this.body);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "WireResponse[status=" + this.status + ", body=" + this.body + "]";
+        }
+    }
 
     private static final class Servers implements AutoCloseable {
         private final NetManager      neta          = new NetManager();

@@ -661,17 +661,17 @@ abstract class Http2DuplexFlowTestSupport extends AbstractHttpTest {
                     });
                 }
             };
-            ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
+            context.nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
                 this.partitions = parts.control();
                 Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                 parts.policy(policy).byDefault(ctx -> ctx.addLast("lifecycle", new Http2ObjectStreamManager(this.partitions, policy))).byInitializer(ctx -> {
                     if (this.topology == Topology.NESTED) {
-                        ctx.addLast("nested", config, ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault("leaf", leaf).build());
+                        ctx.nextRouteAsStatic("nested", config, "leaf", routes -> routes.branchByInitializer("leaf", leaf));
                     } else {
                         leaf.config(ctx);
                     }
                 });
-            }).build().config(context);
+            });
         }
 
         private ServerSessionListener sessionListener() {

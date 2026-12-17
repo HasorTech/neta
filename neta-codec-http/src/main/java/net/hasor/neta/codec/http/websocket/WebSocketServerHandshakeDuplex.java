@@ -52,7 +52,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         private       HttpMethod                method;
         private       String                    scheme;
         private       long                      streamId;
-        private       boolean                   standardHttp2;
+        private       boolean                   extendedConnect;
         private       WebSocketVersion          version;
         private       String                    path;
         private       String                    host;
@@ -283,7 +283,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
             state.requestParts.appendOwnedRequest(msg);
             complete = state.requestParts.isComplete();
-            if (!complete && this.isHttp2HeaderOnlyHandshakeBoundary(msg, state.requestParts)) {
+            if (!complete && this.isStreamHeaderOnlyHandshakeBoundary(msg, state.requestParts)) {
                 complete = true;
             }
             if (!complete) {
@@ -294,9 +294,9 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             HttpMessageParts request = state.requestParts;
             state.httpVersion = request.protocolVersion();
             state.streamId = request.streamId();
-            state.standardHttp2 = InternalUtils.isStandardHttp2WebSocketRequest(request);
-            WebSocketVersion version = detectVersion(request, state.standardHttp2);
-            if (version == null && (state.standardHttp2 || isWebSocketUpgrade(request))) {
+            state.extendedConnect = InternalUtils.isWebSocketConnect(request);
+            WebSocketVersion version = detectVersion(request, state.extendedConnect);
+            if (version == null && (state.extendedConnect || isWebSocketUpgrade(request))) {
                 if (StringUtils.isNotBlank(request.header(HttpHeaderNames.SEC_WEBSOCKET_VERSION))) {
                     throw this.unsupportedVersion(context, state.httpVersion);
                 }
@@ -320,7 +320,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
             }
 
             if (this.skipHandshakeRequestSnapshot) {
-                HttpStatus successStatus = state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
+                HttpStatus successStatus = state.extendedConnect ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
                 this.safeFinishAuthorization(context, state, true, successStatus.code(), successStatus.reasonPhrase(), DefaultLastHttpHeaders.EMPTY, null);
             } else {
                 // A late callback cannot finish a later attempt on the same stream.
@@ -375,7 +375,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         if (version.majorVersion() == 1) {
             headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
             headers.setHeader(HttpHeaderNames.UPGRADE, HttpHeaderValues.WEBSOCKET);
-        } else if (version.majorVersion() == 2) {
+        } else if (InternalUtils.supportsExtendedConnect(version)) {
             status = HttpStatus.BAD_REQUEST;
         }
 
@@ -384,17 +384,14 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         return this.handshakeFailure(status, error, headers, null, false);
     }
 
-    private boolean isHttp2HeaderOnlyHandshakeBoundary(HttpObject msg, HttpMessageParts requestParts) {
-        if (!(msg instanceof LastHttpHeaders) || requestParts == null || requestParts.protocolVersion() == null) {
-            return false;
-        }
-        if (requestParts.protocolVersion().majorVersion() != 2) {
+    private boolean isStreamHeaderOnlyHandshakeBoundary(HttpObject msg, HttpMessageParts requestParts) {
+        if (!(msg instanceof LastHttpHeaders) || requestParts == null || !InternalUtils.supportsExtendedConnect(requestParts.protocolVersion())) {
             return false;
         }
         if (requestParts.body() != null && requestParts.body().readableBytes() > 0) {
             return false;
         }
-        return InternalUtils.isStandardHttp2WebSocketRequest(requestParts) || isWebSocketUpgrade(requestParts);
+        return InternalUtils.isWebSocketConnect(requestParts) || isWebSocketUpgrade(requestParts);
     }
 
     private boolean isWebSocketUpgrade(HttpMessageParts requestParts) {
@@ -434,7 +431,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         String requestKey2 = null;
         byte[] requestKey3 = null;
         if (version.isRfc6455Framing()) {
-            if (!state.standardHttp2) {
+            if (!state.extendedConnect) {
                 requestKey = normalizeHeaderValue(request.header(HttpHeaderNames.SEC_WEBSOCKET_KEY));
                 if (requestKey == null) {
                     return false;
@@ -501,7 +498,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
 
         @Override
         public void accept(HttpHeaders headers) {
-            HttpStatus successStatus = this.state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
+            HttpStatus successStatus = this.state.extendedConnect ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
             this.resolve(true, successStatus.code(), successStatus.reasonPhrase(), headers, null);
         }
 
@@ -634,7 +631,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     }
 
     private void finishHandshake(ProtoContext context, ServerHandshakeState state, HttpHeaders acceptHeaders) {
-        HttpStatus successStatus = state.standardHttp2 ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
+        HttpStatus successStatus = state.extendedConnect ? HttpStatus.OK : HttpStatus.SWITCHING_PROTOCOLS;
         DefaultHttpResponse responseLine = HttpObjectUtils.newResponse(responseVersion(state), successStatus);
         responseLine.streamId(state.streamId);
 
@@ -642,13 +639,13 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         headers.streamId(state.streamId);
 
         HttpObject lastContent = null;
-        if (state.standardHttp2) {
-        } else if (state.version.isRfc6455Framing()) {
+        // Extended CONNECT stays open for WebSocket data after the response headers.
+        if (!state.extendedConnect && state.version.isRfc6455Framing()) {
             headers.setHeader(HttpHeaderNames.UPGRADE, HttpHeaderValues.WEBSOCKET);
             headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
             headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_ACCEPT, computeAcceptKey(state.key));
             lastContent = HttpObjectUtils.newLastContent().streamId(state.streamId);
-        } else {
+        } else if (!state.extendedConnect) {
             headers.setHeader(HttpHeaderNames.UPGRADE, "WebSocket");
             headers.setHeader(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
             if (StringUtils.isNotBlank(state.origin)) {
@@ -827,7 +824,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         state.method = null;
         state.scheme = null;
         state.streamId = 0;
-        state.standardHttp2 = false;
+        state.extendedConnect = false;
         state.version = null;
         state.path = null;
         state.host = null;

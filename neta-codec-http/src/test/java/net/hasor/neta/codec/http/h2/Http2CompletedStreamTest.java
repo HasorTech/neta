@@ -78,7 +78,7 @@ public class Http2CompletedStreamTest extends AbstractHttp2Test {
     }
 
     private static final class ReleasedStartLine {
-        private final HttpObject message;
+        private final HttpObject                    message;
         private final Map<String, WeakReference<?>> owners;
 
         private ReleasedStartLine(HttpObject message, Map<String, WeakReference<?>> owners) {
@@ -100,15 +100,13 @@ public class Http2CompletedStreamTest extends AbstractHttp2Test {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ReleasedStartLine other
-                && java.util.Objects.equals(this.message, other.message)
-                && java.util.Objects.equals(this.owners, other.owners);
+            return obj instanceof ReleasedStartLine other && Objects.equals(this.message, other.message) && Objects.equals(this.owners, other.owners);
         }
 
         @Override
         public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.message);
-            hash = 31 * hash + java.util.Objects.hashCode(this.owners);
+            int hash = Objects.hashCode(this.message);
+            hash = 31 * hash + Objects.hashCode(this.owners);
             return hash;
         }
 

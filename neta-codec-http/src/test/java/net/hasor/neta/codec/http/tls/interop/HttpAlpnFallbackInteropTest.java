@@ -366,7 +366,7 @@ public class HttpAlpnFallbackInteropTest extends AbstractHttpTest {
                         ssl.set(context.context(SslContext.class));
                     }
                 });
-                ProtoHelper.standard(limits).nextRouteAsStatic("alpn", aggregate ? new HttpAggregatorOverTlsRoute() : new Http2OverTlsRoute(), routing -> {
+                stack.nextRouteAsStatic("alpn", limits, aggregate ? new HttpAggregatorOverTlsRoute() : new Http2OverTlsRoute(), routing -> {
                     routing.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -> {
                         if (server) {
                             branch.addLast("http", limits, new HttpServerDuplex());
@@ -454,7 +454,7 @@ public class HttpAlpnFallbackInteropTest extends AbstractHttpTest {
                             }
                         });
                     });
-                }).config(stack);
+                });
             };
             try {
                 if (server) {

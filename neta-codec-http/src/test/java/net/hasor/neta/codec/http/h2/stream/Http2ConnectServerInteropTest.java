@@ -536,7 +536,7 @@ public class Http2ConnectServerInteropTest {
                         }
                     });
                     if (routed) {
-                        ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", limits, new Http2ObjectPartitionSelector(), parts -> {
+                        stack.nextPartition("streams", limits, new Http2ObjectPartitionSelector(), parts -> {
                             partitions = parts.control();
                             Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                             parts.policy(policy).byDefault(ctx -> ctx.addLast("lifecycle", new Http2ObjectStreamManager(partitions, policy))).byInitializer(ctx -> {
@@ -562,7 +562,7 @@ public class Http2ConnectServerInteropTest {
                                         closed.get(this.stream).incrementAndGet();
                                     }
                                 });
-                                ctx.addLast("request-kind", limits, ProtoHelper.<HttpObject, HttpObject>typedRoutingAsStatic((context, src, dst) -> {
+                                ctx.<HttpObject, HttpObject>nextRouteAsStatic("request-kind", limits, (context, src, dst) -> {
                                     if (!src.hasMore()) {
                                         return null;
                                     }
@@ -570,12 +570,15 @@ public class Http2ConnectServerInteropTest {
                                     HttpObject first = src.peekMessage();
                                     assertInstanceOf(HttpRequest.class, first);
                                     return HttpMethod.CONNECT.equals(((HttpRequest) first).method()) ? "tunnel" : "message";
-                                }).branchByInitializer("tunnel", capture).branchByInitializer("message", leaf -> {
-                                    leaf.addLastDecoder("aggregate", limits, new HttpRequestAggregator(262144));
-                                    capture.config(leaf);
-                                }).build());
+                                }, routes -> {
+                                    routes.branchByInitializer("tunnel", capture);
+                                    routes.branchByInitializer("message", leaf -> {
+                                        leaf.addLastDecoder("aggregate", limits, new HttpRequestAggregator(262144));
+                                        capture.config(leaf);
+                                    });
+                                });
                             });
-                        }).build().config(stack);
+                        });
                     } else {
                         capture.config(stack);
                     }

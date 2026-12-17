@@ -453,22 +453,22 @@ public class Http1ConnectRejectionInteropTest {
     private record Reply(int status, String body, boolean keepAlive, List<String> challenges) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Reply other && this.status == other.status && Objects.equals(this.body, other.body) && this.keepAlive == other.keepAlive && Objects.equals(this.challenges, other.challenges);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.status);
-                hash = 31 * hash + Objects.hashCode(this.body);
-                hash = 31 * hash + Boolean.hashCode(this.keepAlive);
-                hash = 31 * hash + Objects.hashCode(this.challenges);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Reply[status=" + this.status + ", body=" + this.body + ", keepAlive=" + this.keepAlive + ", challenges=" + this.challenges + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Reply other && this.status == other.status && Objects.equals(this.body, other.body) && this.keepAlive == other.keepAlive && Objects.equals(this.challenges, other.challenges);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.status);
+            hash = 31 * hash + Objects.hashCode(this.body);
+            hash = 31 * hash + Boolean.hashCode(this.keepAlive);
+            hash = 31 * hash + Objects.hashCode(this.challenges);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Reply[status=" + this.status + ", body=" + this.body + ", keepAlive=" + this.keepAlive + ", challenges=" + this.challenges + "]";
+        }
+    }
 }

@@ -384,42 +384,42 @@ public class Http2InboundStreamInteropTest {
     private record Frame(int type, int flags, int stream, byte[] payload) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.type);
-                hash = 31 * hash + Integer.hashCode(this.flags);
-                hash = 31 * hash + Integer.hashCode(this.stream);
-                hash = 31 * hash + Objects.hashCode(this.payload);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.type);
+            hash = 31 * hash + Integer.hashCode(this.flags);
+            hash = 31 * hash + Integer.hashCode(this.stream);
+            hash = 31 * hash + Objects.hashCode(this.payload);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
+        }
+    }
 
     private record Request(int id, String value) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Request other && this.id == other.id && Objects.equals(this.value, other.value);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.id);
-                hash = 31 * hash + Objects.hashCode(this.value);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Request[id=" + this.id + ", value=" + this.value + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Request other && this.id == other.id && Objects.equals(this.value, other.value);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.id);
+            hash = 31 * hash + Objects.hashCode(this.value);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Request[id=" + this.id + ", value=" + this.value + "]";
+        }
+    }
 }

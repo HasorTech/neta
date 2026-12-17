@@ -243,7 +243,7 @@ public class LegacyTlsInteropCases {
                     return;
                 }
 
-                ProtoHelper.standard(limits).nextRouteAsStatic("alpn", aggregate ? new HttpAggregatorOverTlsRoute() : new Http2OverTlsRoute(), routing -> {
+                stack.nextRouteAsStatic("alpn", limits, aggregate ? new HttpAggregatorOverTlsRoute() : new Http2OverTlsRoute(), routing -> {
                     routing.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -> {
                         branch.addLast("http", limits, new HttpServerDuplex());
                         branch.addLast("aggregate", limits, new HttpServerDuplexAggregator());
@@ -281,7 +281,7 @@ public class LegacyTlsInteropCases {
                             }
                         });
                     });
-                }).config(stack);
+                });
             };
             try {
                 if (server) {

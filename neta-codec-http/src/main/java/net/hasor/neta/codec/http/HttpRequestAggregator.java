@@ -89,7 +89,7 @@ public class HttpRequestAggregator extends AbstractHttpAggregator<HttpRequest> {
         if (this.pendingContext != null && this.responseReady(publishedSequence)) {
             ProtoContext context = this.pendingContext;
             this.pendingContext = null;
-            context.fireEventRcv(HttpContextImpl.ResponsePublished.class, HttpContextImpl.ResponsePublished.INSTANCE);
+            context.fireEventRcv(HttpContextImpl.ResumeInput.class, HttpContextImpl.ResumeInput.INSTANCE);
         }
     }
 

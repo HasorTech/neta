@@ -27,10 +27,10 @@ import net.hasor.neta.codec.http.h2.Http2StreamCloseEvent;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-22
  */
-public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, WebSocketMessage> {
+public class WebSocketMessageDecoder implements ProtoHandler<WebSocketFrame, WebSocketMessage> {
     private boolean inputClosing;
 
-    private static final Logger              logger            = Logger.getLogger(WebSocketInboundHandler.class);
+    private static final Logger              logger            = Logger.getLogger(WebSocketMessageDecoder.class);
     private static final byte[]              EMPTY_BYTES       = new byte[0];
     private static final int                 UTF8_SCRATCH_SIZE = 4096;
     private static final ThreadLocal<byte[]> UTF8_SCRATCH      = ThreadLocal.withInitial(() -> new byte[UTF8_SCRATCH_SIZE]);
@@ -48,26 +48,26 @@ public class WebSocketInboundHandler implements ProtoHandler<WebSocketFrame, Web
     private              WebSocketMessage    pendingMessage;
 
     /**
-     * Create an inbound handler with fragment passthrough and an {@link Integer#MAX_VALUE} message limit.
+     * Create a message decoder with fragment passthrough and an {@link Integer#MAX_VALUE} message limit.
      */
-    public WebSocketInboundHandler() {
+    public WebSocketMessageDecoder() {
         this(false, Integer.MAX_VALUE);
     }
 
     /**
-     * Create an inbound handler and control whether fragmented messages are aggregated.
+     * Create a message decoder and control whether fragmented messages are aggregated.
      * @param aggregateFragments whether fragmented messages should be aggregated
      */
-    public WebSocketInboundHandler(boolean aggregateFragments) {
+    public WebSocketMessageDecoder(boolean aggregateFragments) {
         this(aggregateFragments, Integer.MAX_VALUE);
     }
 
     /**
-     * Create an inbound handler with fragment aggregation and message size limits.
+     * Create a message decoder with fragment aggregation and message size limits.
      * @param aggregateFragments whether fragmented messages should be aggregated
      * @param maxMessagePayloadLength maximum allowed payload length per logical message
      */
-    public WebSocketInboundHandler(boolean aggregateFragments, int maxMessagePayloadLength) {
+    public WebSocketMessageDecoder(boolean aggregateFragments, int maxMessagePayloadLength) {
         if (maxMessagePayloadLength <= 0) {
             throw new IllegalArgumentException("maxMessagePayloadLength must be greater than 0.");
         }

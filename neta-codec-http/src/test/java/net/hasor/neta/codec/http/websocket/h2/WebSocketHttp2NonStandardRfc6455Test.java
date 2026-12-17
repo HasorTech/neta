@@ -16,7 +16,6 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
@@ -48,35 +47,11 @@ public class WebSocketHttp2NonStandardRfc6455Test extends AbstractHttp2Test {
         assertEquals(this.activeAllocations, ByteBufAllocator.DEFAULT.metric().totalActiveAllocations(), "test-owned protocol outputs must be released");
     }
 
-    private static final class H2cPipePair {
-        private final VirtualPipe serverTransport;
-        private final VirtualPipe clientProtocol;
-
-        private H2cPipePair(VirtualPipe serverTransport, VirtualPipe clientProtocol) {
-            this.serverTransport = serverTransport;
-            this.clientProtocol = clientProtocol;
-        }
-
-        public VirtualPipe getServerTransport() {
-            return this.serverTransport;
-        }
-
-        public VirtualPipe getClientProtocol() {
-            return this.clientProtocol;
-        }
+    private record H2cPipePair(VirtualPipe serverTransport, VirtualPipe clientProtocol) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof H2cPipePair other
-                && java.util.Objects.equals(this.serverTransport, other.serverTransport)
-                && java.util.Objects.equals(this.clientProtocol, other.clientProtocol);
-        }
-
-        @Override
-        public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.serverTransport);
-            hash = 31 * hash + java.util.Objects.hashCode(this.clientProtocol);
-            return hash;
+            return obj instanceof H2cPipePair other && Objects.equals(this.serverTransport, other.serverTransport) && Objects.equals(this.clientProtocol, other.clientProtocol);
         }
 
         @Override
@@ -150,7 +125,7 @@ public class WebSocketHttp2NonStandardRfc6455Test extends AbstractHttp2Test {
 
     private H2cPipePair openNonStandardRfc6455OverH2cPipe(NetManager neta) throws Throwable {
         VirtualPipe serverTransport = openVirtualPipe(neta, serverCtx -> {
-            ProtoHelper.standard().nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+            serverCtx.nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                 ProtoRoutingControl routingControl = routing.control();
 
                 routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
@@ -168,40 +143,40 @@ public class WebSocketHttp2NonStandardRfc6455Test extends AbstractHttp2Test {
                                     pb.policy(policy).byDefault(partitionCtx -> {
                                         partitionCtx.addLast("h2-control-events", new Http2ObjectStreamManager(pb.control(), policy));
                                     }).byInitializer(partitionCtx -> {
-                                        final ProtoRoutingControl[] streamRoutingControl = new ProtoRoutingControl[1];
-                                        ProtoRoutingBuilder<Object, Object> streamRouting = ProtoHelper.typedRoutingAsDefault(HttpRouteKey.BRANCH_H1, branchCtx -> {
-                                            branchCtx.addLast("ws-upgrade", new WebSocketServerUpgradeRouteDuplex(streamRoutingControl[0], WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
-                                            branchCtx.addLastDecoder("http-request", new HttpRequestAggregator(MAX_CONTENT_LENGTH));
-                                            branchCtx.addLastDecoder("http-handler", httpEchoHandler());
-                                        }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
-                                            branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                                            branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
-                                            branchCtx.addLastDecoder("ws-handler", webSocketEchoHandler());
+                                        partitionCtx.nextRouteAsStatic("server-route", HttpRouteKey.BRANCH_H1, routes -> {
+                                            var control = routes.control();
+                                            routes.branchByInitializer(HttpRouteKey.BRANCH_H1, branchCtx -> {
+                                                branchCtx.addLast("ws-upgrade", new WebSocketServerUpgradeRouteDuplex(control, WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
+                                                branchCtx.addLastDecoder("http-request", new HttpRequestAggregator(MAX_CONTENT_LENGTH));
+                                                branchCtx.addLastDecoder("http-handler", httpEchoHandler());
+                                            }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
+                                                branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
+                                                branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
+                                                branchCtx.addLastDecoder("ws-handler", webSocketEchoHandler());
+                                            });
                                         });
-                                        streamRoutingControl[0] = streamRouting.control();
-                                        partitionCtx.addLast("server-route", streamRouting.build());
                                     });
                                 }));
-            }).config(serverCtx);
+            });
         }, VrtSoConfig.asServer());
 
         VirtualPipe clientProtocol = openVirtualPipe(neta, clientCtx -> {
-            ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextPartition("h2-stream", new Http2ObjectPartitionSelector(), pb -> {
+            clientCtx.nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextPartition("h2-stream", new Http2ObjectPartitionSelector(), pb -> {
                 Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                 pb.policy(policy).byDefault(partitionCtx -> {
                     partitionCtx.addLast("h2-control-events", new Http2ObjectStreamManager(pb.control(), policy));
                 }).byInitializer(partitionCtx -> {
-                    final ProtoRoutingControl[] routingControl = new ProtoRoutingControl[1];
-                    ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault(HttpRouteKey.BRANCH_H1, branchCtx -> {
-                        branchCtx.addLast("ws-over-http", new WebSocketClientUpgradeRouteDuplex(routingControl[0], WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
-                    }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
-                        branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
+                    partitionCtx.nextRouteAsStatic("client-route", HttpRouteKey.BRANCH_H1, routes -> {
+                        var control = routes.control();
+                        routes.branchByInitializer(HttpRouteKey.BRANCH_H1, branchCtx -> {
+                            branchCtx.addLast("ws-over-http", new WebSocketClientUpgradeRouteDuplex(control, WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
+                        }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
+                            branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
+                            branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
+                        });
                     });
-                    routingControl[0] = routing.control();
-                    partitionCtx.addLast("client-route", routing.build());
                 });
-            }).config(clientCtx);
+            });
         }, VrtSoConfig.asClient());
 
         return new H2cPipePair(serverTransport, clientProtocol);

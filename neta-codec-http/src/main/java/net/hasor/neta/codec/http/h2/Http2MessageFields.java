@@ -304,7 +304,7 @@ final class Http2MessageFields {
         if (this.error == null && !this.trailers) {
             if (this.request) {
                 boolean classicConnect = StringUtils.equals("CONNECT", this.method) && this.protocol == null;
-                boolean httpScheme = StringUtils.equalsIgnoreCase("http", this.scheme) || StringUtils.equalsIgnoreCase("https", this.scheme);
+                boolean httpScheme = StringUtils.equalsAnyIgnoreCase(this.scheme, "http", "https");
                 if (!validToken(this.method)) {
                     invalid("missing or invalid :method");
                 } else if (classicConnect) {

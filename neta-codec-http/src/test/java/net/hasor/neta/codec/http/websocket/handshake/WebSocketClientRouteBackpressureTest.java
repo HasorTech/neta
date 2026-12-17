@@ -7,10 +7,10 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.ProtoConfig;
 import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHelper;
+import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoQueue;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
+import net.hasor.neta.channel.routing.ProtoRoutingMode;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.websocket.WebSocketClientUpgradeRouteDuplex;
@@ -20,9 +20,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class WebSocketClientRouteBackpressureTest extends AbstractHttpTest {
     private static WebSocketClientUpgradeRouteDuplex newBridge() {
-        ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault("http", ctx -> {
-        });
-        return new WebSocketClientUpgradeRouteDuplex(routing.control(), WebSocketVersion.V13, "ws");
+        var routing = new ProtoRoutingDuplex<HttpObject, HttpObject>(ProtoRoutingMode.STATIC, (ctx, input, output) -> "http");
+        return new WebSocketClientUpgradeRouteDuplex(routing.getControl(), WebSocketVersion.V13, "ws");
     }
 
     @Test

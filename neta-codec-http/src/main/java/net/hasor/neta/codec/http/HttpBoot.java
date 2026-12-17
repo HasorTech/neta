@@ -17,6 +17,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.routing.ProtoRoutingMode;
 import net.hasor.neta.codec.http.h2.*;
 import net.hasor.neta.codec.http.routing.*;
 import net.hasor.neta.codec.http.websocket.*;
@@ -43,18 +44,19 @@ public final class HttpBoot {
 
     /** For custom HTTP/2 frame and object pipelines that need the standard stream lifecycle. */
     public static ProtoInitializer http2Streams(ProtoInitializer application) {
-        return http2Streams(ProtoConfig.DEFAULT, application);
+        Objects.requireNonNull(application);
+        // A stream ID is unique only within its connection. Create the partition when that connection is configured.
+        return ctx -> http2Streams(ctx, ProtoConfig.DEFAULT, application);
     }
 
-    private static ProtoInitializer http2Streams(ProtoConfig queues, ProtoInitializer application) {
-        Objects.requireNonNull(application);
-        return ProtoHelper.standard(queues).nextPartition("h2-stream", new Http2ObjectPartitionSelector(), p -> {
+    private static void http2Streams(ProtoBuildContext ctx, ProtoConfig queues, ProtoInitializer application) {
+        ctx.nextPartition("h2-stream", queues, new Http2ObjectPartitionSelector(), p -> {
             var policy = new Http2ObjectPartitionPolicy();
             var lifecycle = p.control();
             p.policy(policy).byDefault(root -> {
                 root.addLast("h2-control-lifecycle", queues, new Http2ObjectStreamManager(lifecycle, policy));
             }).byInitializer(application);
-        }).build();
+        });
     }
 
     /** For h2c send the upgrade request first. HTTP/2 waits for peer SETTINGS. */
@@ -272,26 +274,25 @@ public final class HttpBoot {
 
             var probe = new HttpAggregatorRoute();
             var alpn = new Http2OverTlsRoute();
-            var routes = ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsStatic((context, input, output) -> {
+            ctx.<ByteBuf, ByteBuf>nextRouteAsStatic("protocol-detect", this.queues, (context, input, output) -> {
                 if (context.context(SslContext.class) != null) {
                     return alpn.route(context, input, output);
                 }
 
                 String key = probe.route(context, input, output);
                 return !this.http1Settings.h2c() && StringUtils.equals(BRANCH_H2C, key) ? BRANCH_H1 : key;
+            }, routes -> {
+                var control = routes.control();
+                routes.branchByInitializer(BRANCH_H1, b -> http1(b, control));
+                routes.branchByInitializer(BRANCH_H2, b -> http2(b, control));
+                if (this.http1Settings.h2c()) {
+                    // The upgrade branch hands stream 1 to H2 without waiting for the next socket read.
+                    routes.branchByInitializer(BRANCH_H2C, b -> {
+                        b.addLast("http-codec", this.queues, new HttpServerDuplex(this.http1Settings.maxInitialLineLength(), this.http1Settings.maxHeaderSize(), this.http1Settings.maxChunkSize()));
+                        b.addLast("h2c-upgrade", this.queues, new H2CUpgradeServerDuplex(control, this.http1Settings.h2cMaxContentLength(), this::admit, this.http2Settings));
+                    });
+                }
             });
-
-            var control = routes.control();
-            routes.branchByInitializer(BRANCH_H1, b -> http1(b, control));
-            routes.branchByInitializer(BRANCH_H2, b -> http2(b, control));
-            if (this.http1Settings.h2c()) {
-                // The upgrade branch hands stream 1 to H2 without waiting for the next socket read.
-                routes.branchByInitializer(BRANCH_H2C, b -> {
-                    b.addLast("http-codec", this.queues, new HttpServerDuplex(this.http1Settings.maxInitialLineLength(), this.http1Settings.maxHeaderSize(), this.http1Settings.maxChunkSize()));
-                    b.addLast("h2c-upgrade", this.queues, new H2CUpgradeServerDuplex(control, this.http1Settings.h2cMaxContentLength(), this::admit, this.http2Settings));
-                });
-            }
-            ctx.addLast("protocol-detect", this.queues, routes.build());
         }
 
         private HttpStatus admit(ProtoContext context, HttpRequest request, HttpHeaders headers) {
@@ -319,26 +320,28 @@ public final class HttpBoot {
         }
 
         private void clientUpgrade(ProtoBuildContext ctx) {
-            ctx.addLast("http-codec", this.queues, new HttpClientDuplex(this.http1Settings, true));
-            var routes = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault(BRANCH_H1, b -> application(b, this.queues));
-            routes.branchByInitializer(BRANCH_H2, b -> {
+            // The upgrade handler needs the downstream router's control before the router is installed.
+            var routes = new ProtoRoutingDuplex<HttpObject, HttpObject>(ProtoRoutingMode.STATIC, (context, input, output) -> BRANCH_H1);
+            routes.addBranch(BRANCH_H1, b -> application(b, this.queues));
+            routes.addBranch(BRANCH_H2, b -> {
                 b.addLast("h2c-bytes", this.queues, H2CUpgradeClientDuplex.tunnel());
                 http2(b, null);
             });
 
-            ctx.addLast("h2c-upgrade", this.queues, new H2CUpgradeClientDuplex(routes.control(), this.http2Settings, ctx.rootContext(Ready.class)));
-            ctx.addLast("protocol-detect", this.queues, routes.build());
+            ctx.nextDuplex("http-codec", this.queues, new HttpClientDuplex(this.http1Settings, true))//
+                    .nextDuplex("h2c-upgrade", this.queues, new H2CUpgradeClientDuplex(routes.getControl(), this.http2Settings, ctx.rootContext(Ready.class)))//
+                    .nextDuplex("protocol-detect", this.queues, routes);
         }
 
         private void http2(ProtoBuildContext ctx, ProtoRoutingControl control) {
-            ctx.addLast("h2-frame", this.queues, new Http2FrameDuplex(this.server, this.http2Settings));
-            ctx.addLast("h2-object", this.queues, new Http2ObjectDuplex(this.server, this.http2Settings, control));
+            ctx.nextDuplex("h2-frame", this.queues, new Http2FrameDuplex(this.server, this.http2Settings))//
+                    .nextDuplex("h2-object", this.queues, new Http2ObjectDuplex(this.server, this.http2Settings, control));
             if (!this.server) {
                 ctx.addLastDecoder("http-ready", this.queues, new ClientReady(true));
             }
 
             ProtoConfig stream = this.http2Settings.streamQueues();
-            http2Streams(stream, b -> application(b, stream)).config(ctx);
+            http2Streams(ctx, stream, b -> application(b, stream));
         }
 
         private void application(ProtoBuildContext ctx, ProtoConfig queues) {
@@ -346,31 +349,32 @@ public final class HttpBoot {
                 this.http.config(ctx);
                 return;
             }
-            var routes = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsStatic((context, input, output) -> BRANCH_H1);
-            var control = routes.control();
-            routes.branchByInitializer(BRANCH_H1, b -> {
-                if (this.server) {
-                    b.addLast("ws-upgrade", queues, new WebSocketServerUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET, ctx));
-                } else {
-                    b.addLast("ws-upgrade", queues, new WebSocketClientUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET));
-                }
-                if (this.http != null) {
-                    this.http.config(b);
-                } else {
-                    b.addLastDecoder("ws-only", queues, new WebSocketOnly(this.server));
-                }
+
+            ctx.<HttpObject, HttpObject>nextRouteAsStatic("websocket-route", queues, BRANCH_H1, routes -> {
+                var control = routes.control();
+                routes.branchByInitializer(BRANCH_H1, b -> {
+                    if (this.server) {
+                        b.addLast("ws-upgrade", queues, new WebSocketServerUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET, ctx));
+                    } else {
+                        b.addLast("ws-upgrade", queues, new WebSocketClientUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET));
+                    }
+                    if (this.http != null) {
+                        this.http.config(b);
+                    } else {
+                        b.addLastDecoder("ws-only", queues, new WebSocketOnly(this.server));
+                    }
+                });
+                routes.branchByInitializer(BRANCH_SOCKET, b -> {
+                    b.addLast("ws-frame", queues, new WebSocketFrameDuplex(this.ws.version(), this.ws.maxPayloadChunkLength()));
+                    if (!this.ws.extensionSupports().isEmpty()) {
+                        b.addLast("ws-extensions", queues, new WebSocketExtensionDuplex());
+                    }
+                    if (this.ws.messageMode()) {
+                        b.addLast("ws-message", queues, new WebSocketMessageDuplex(this.ws.aggregateFragments(), this.ws.maxMessagePayloadLength(), this.ws.maxFramePayloadLength()));
+                    }
+                    this.socket.config(b);
+                });
             });
-            routes.branchByInitializer(BRANCH_SOCKET, b -> {
-                b.addLast("ws-frame", queues, new WebSocketFrameDuplex(this.ws.version(), this.ws.maxPayloadChunkLength()));
-                if (!this.ws.extensionSupports().isEmpty()) {
-                    b.addLast("ws-extensions", queues, new WebSocketExtensionDuplex());
-                }
-                if (this.ws.messageMode()) {
-                    b.addLast("ws-message", queues, new WebSocketMessageDuplex(this.ws.aggregateFragments(), this.ws.maxMessagePayloadLength(), this.ws.maxFramePayloadLength()));
-                }
-                this.socket.config(b);
-            });
-            ctx.addLast("websocket-route", queues, routes.build());
         }
     }
 

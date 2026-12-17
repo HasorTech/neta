@@ -24,7 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
+public class WebSocketMessageDecoderTest extends AbstractWebSocketTest {
     private static final String WS_URI = "ws://example.com/chat";
     private              long   activeAllocations;
 
@@ -72,8 +72,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                     }, VrtTransfer.direct());
 
             completeHandshake(pipe);
@@ -97,7 +97,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
 
     @Test
     public void testSingleTextFrameTransfersPayloadOwnershipIntoMessage() throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler();
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder();
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(-1);
         ProtoQueue<WebSocketMessage> dst = new ProtoQueue<>(-1);
 
@@ -132,8 +132,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                     }, VrtTransfer.direct());
 
             completeHandshake(pipe);
@@ -168,8 +168,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler(true));
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder(true));
                     }, VrtTransfer.direct());
 
             completeHandshake(pipe);
@@ -195,7 +195,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
 
     @Test
     public void testAggregatedFramesTransferPayloadOwnershipIntoCompositeMessage() throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler(true);
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder(true);
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(-1);
         ProtoQueue<WebSocketMessage> dst = new ProtoQueue<>(-1);
 
@@ -235,7 +235,7 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
 
     @Test
     public void testAggregatedFramesReleaseEmptyTransferredStagePayload() throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler(true);
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder(true);
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(-1);
         ProtoQueue<WebSocketMessage> dst = new ProtoQueue<>(-1);
 
@@ -277,8 +277,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler(true, 5));
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder(true, 5));
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -317,8 +317,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -355,8 +355,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -393,8 +393,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -434,8 +434,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -484,8 +484,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -526,8 +526,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -561,8 +561,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<Object> serverEvents = new ArrayList<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.server(WebSocketVersion.V13, "/chat"));
-                ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                 ctx.addLastDecoder("events", recordEvents(serverEvents));
             }, VrtSoConfig.asServer());
 
@@ -591,8 +591,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
             List<Object> clientEvents = new ArrayList<>();
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 new WebSocketRegistry().attach(ctx).bind(ctx, WebSocketRegistryKey.connectionScope(), MockWebSocketContext.client(WebSocketVersion.V13, "/chat"));
-                ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                 ctx.addLastDecoder("events", recordEvents(clientEvents));
             }, VrtSoConfig.asClient());
 
@@ -626,8 +626,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler());
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder());
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 
@@ -665,8 +665,8 @@ public class WebSocketInboundHandlerTest extends AbstractWebSocketTest {
                     }, ctx -> {
                         ctx.addLast("ws-server", new WebSocketServerHandshakeDuplex(WebSocketVersion.V13));
                         ctx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        ctx.addLastEncoder("ws-outbound", new WebSocketOutboundHandler());
-                        ctx.addLastDecoder("ws-inbound", new WebSocketInboundHandler(true));
+                        ctx.addLastEncoder("ws-outbound", new WebSocketMessageEncoder());
+                        ctx.addLastDecoder("ws-inbound", new WebSocketMessageDecoder(true));
                         ctx.addLastDecoder("events", recordEvents(serverEvents));
                     }, VrtTransfer.direct());
 

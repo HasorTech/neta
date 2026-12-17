@@ -53,8 +53,8 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
     public void testRouteH1() throws Throwable {
         autoCloseNeta(neta -> {
             // server
-            VirtualPipe transport = openVirtualPipe(neta, null, ctx -> ProtoHelper.standard()//
-                    .nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+            VirtualPipe transport = openVirtualPipe(neta, null, ctx -> ctx.nextDecoder("http-probe", new HttpRouteDecoder())//
+                    .nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                         ProtoRoutingControl routingControl = routing.control();
 
                         routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
@@ -77,7 +77,7 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
                                         .nextDuplex("http-codec", new HttpServerDuplex())  //
                                         .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl))//
                                         .nextDecoder("h2c-handler", new InlineDispatchHandler("h2c")));
-                    }).config(ctx));
+                    }));
             // client
             VirtualPipe clientHttp = openVirtualPipe(neta, ctx -> {
                 ctx.addLast("http-client", new HttpClientDuplex());
@@ -116,8 +116,8 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
         autoCloseNeta(neta -> {
             // server
             VirtualPipe transport = openVirtualPipe(neta, null, ctx -> {
-                ProtoHelper.standard()//
-                        .nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+                ctx.nextDecoder("http-probe", new HttpRouteDecoder())//
+                        .nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                             ProtoRoutingControl routingControl = routing.control();
 
                             routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
@@ -140,15 +140,13 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
                                             .nextDuplex("http-codec", new HttpServerDuplex())  //
                                             .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl))//
                                             .nextDecoder("h2c-handler", new InlineDispatchHandler("h2c")));
-                        }).config(ctx);
+                        });
             });
             // client
             VirtualPipe clientH2 = openVirtualPipe(neta, ctx -> {
-                ProtoHelper.standard()//
-                        .nextDuplex("h2-frame", new Http2FrameDuplex(false))//
+                ctx.nextDuplex("h2-frame", new Http2FrameDuplex(false))//
                         .nextDuplex("h2-message", new Http2ObjectDuplex(false))//
-                        .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH))//
-                        .config(ctx);
+                        .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH));
             }, VrtSoConfig.asClient());
 
             byte[] headerBlock = encodeHeaders(headers(//
@@ -195,7 +193,10 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
             ProtoConfig oneSlot = new ProtoConfig();
             oneSlot.setRcvSlotSize(1);
             for (int split = 0; split <= wire.length; split++) {
-                VirtualPipe pipe = openVirtualPipe(manager, stack -> ProtoHelper.standard(oneSlot).nextDecoder("http-probe", new HttpRouteDecoder(1, 1)).nextRouteAsStatic("route", new HttpAggregatorRoute(), routes -> routes.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -> branch.addLastDecoder("http2", oneSlot, new Http2FrameDecoder(true)))).config(stack), VrtSoConfig.asServer());
+                VirtualPipe pipe = openVirtualPipe(manager, stack -> stack.nextDecoder("http-probe", oneSlot, new HttpRouteDecoder(1, 1))//
+                        .nextRouteAsStatic("route", oneSlot, new HttpAggregatorRoute(), routes -> {
+                            routes.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -> branch.addLastDecoder("http2", oneSlot, new Http2FrameDecoder(true)));
+                        }), VrtSoConfig.asServer());
                 List<Object> messages = new ArrayList<>();
                 try {
                     messages.addAll(receiveAndIntBound(pipe, ByteBuf.wrap(Arrays.copyOf(wire, split))));
@@ -219,8 +220,8 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
     public void testRouteH2cUpgrade() throws Throwable {
         autoCloseNeta(neta -> {
             // server
-            VirtualPipe transport = openVirtualPipe(neta, null, ctx -> ProtoHelper.standard()//
-                    .nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+            VirtualPipe transport = openVirtualPipe(neta, null, ctx -> ctx.nextDecoder("http-probe", new HttpRouteDecoder())//
+                    .nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                         ProtoRoutingControl routingControl = routing.control();
 
                         routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
@@ -243,14 +244,12 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
                                         .nextDuplex("http-codec", new HttpServerDuplex())  //
                                         .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl))//
                                         .nextDecoder("h2c-handler", new InlineDispatchHandler("h2c")));
-                    }).config(ctx));
+                    }));
             // client
             VirtualPipe clientH2 = openVirtualPipe(neta, ctx -> {
-                ProtoHelper.standard()//
-                        .nextDuplex("h2-frame", new Http2FrameDuplex(false))//
+                ctx.nextDuplex("h2-frame", new Http2FrameDuplex(false))//
                         .nextDuplex("h2-message", new Http2ObjectDuplex(false))//
-                        .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH))//
-                        .config(ctx);
+                        .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH));
             }, VrtSoConfig.asClient());
 
             transport.client().sendData(ascii("GET /upgrade HTTP/1.1\r\n"//
@@ -344,12 +343,7 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
         });
     }
 
-    private static final class InlineDispatchHandler implements ProtoHandler<HttpObject, Object> {
-        private final String routeTag;
-
-        private InlineDispatchHandler(String routeTag) {
-            this.routeTag = routeTag;
-        }
+    private record InlineDispatchHandler(String routeTag) implements ProtoHandler<HttpObject, Object> {
 
         @Override
         public void onInit(String name, int poolSize, ProtoContext context) {
@@ -385,19 +379,9 @@ public class HttpAggregatorRouteTest extends AbstractHttp2Test {
             return true;
         }
 
-        public String getRouteTag() {
-            return this.routeTag;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InlineDispatchHandler other
-                && java.util.Objects.equals(this.routeTag, other.routeTag);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.routeTag);
+            return obj instanceof InlineDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
         }
 
         @Override

@@ -682,7 +682,7 @@ public class Http1FieldSyntaxInteropTest extends AbstractHttpTest {
                         if (tls == null) {
                             ctx.addLastDecoder("probe", slots, new HttpRouteDecoder());
                         }
-                        ProtoHelper.standard(slots).nextRouteAsStatic("route", tls == null ? new HttpAggregatorRoute() : new HttpAggregatorOverTlsRoute(), routing -> routing.branchByInitializer(HttpRouteKey.BRANCH_H1, pipeline)).config(ctx);
+                        ctx.nextRouteAsStatic("route", slots, tls == null ? new HttpAggregatorRoute() : new HttpAggregatorOverTlsRoute(), routing -> routing.branchByInitializer(HttpRouteKey.BRANCH_H1, pipeline));
                     } else {
                         pipeline.config(ctx);
                     }

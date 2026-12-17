@@ -7,11 +7,10 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.ProtoConfig;
 import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHelper;
+import net.hasor.neta.channel.ProtoRoutingDuplex;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoQueue;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.routing.ProtoRoutingMode;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.websocket.WebSocketServerUpgradeRouteDuplex;
@@ -25,16 +24,16 @@ public class WebSocketServerRouteBackpressureTest extends AbstractHttpTest {
         autoCloseNeta(neta -> {
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> {
                 ctx.addLastDecoder("http", new HttpRequestDecoder());
-                ProtoRoutingControl[] control = new ProtoRoutingControl[1];
-                ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault("http", branch -> {
-                    ProtoConfig bounded = new ProtoConfig();
-                    bounded.setRcvSlotSize(1);
-                    branch.addLast("upgrade", bounded, new WebSocketServerUpgradeRouteDuplex(control[0], WebSocketVersion.V13, "ws"));
-                    branch.addLastDecoder("aggregate", bounded, new HttpRequestAggregator());
-                }).branchByInitializer("ws", branch -> {
+                ctx.nextRouteAsStatic("route", "http", routes -> {
+                    var control = routes.control();
+                    routes.branchByInitializer("http", branch -> {
+                        ProtoConfig bounded = new ProtoConfig();
+                        bounded.setRcvSlotSize(1);
+                        branch.addLast("upgrade", bounded, new WebSocketServerUpgradeRouteDuplex(control, WebSocketVersion.V13, "ws"));
+                        branch.addLastDecoder("aggregate", bounded, new HttpRequestAggregator());
+                    }).branchByInitializer("ws", branch -> {
+                    });
                 });
-                control[0] = routing.control();
-                ctx.addLast("route", routing.build());
             }, VrtSoConfig.asServer());
 
             List<FullHttpRequest> received = receiveAndIntBound(pipe, ascii(("POST /body HTTP/1.1\r\n" + "Host: example.test\r\nContent-Length: 3\r\nX-Extra: value\r\n\r\nabc").repeat(2)));
@@ -57,9 +56,8 @@ public class WebSocketServerRouteBackpressureTest extends AbstractHttpTest {
     public void bufferedHeadersResumeWhenTheMainInputQueueIsAlreadyEmpty() throws Throwable {
         autoCloseNeta(neta -> {
             ProtoContext[] context = new ProtoContext[1];
-            ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault("http", ctx -> {
-            });
-            WebSocketServerUpgradeRouteDuplex bridge = new WebSocketServerUpgradeRouteDuplex(routing.control(), WebSocketVersion.V13, "ws") {
+            var routing = new ProtoRoutingDuplex<HttpObject, HttpObject>(ProtoRoutingMode.STATIC, (ctx, input, output) -> "http");
+            WebSocketServerUpgradeRouteDuplex bridge = new WebSocketServerUpgradeRouteDuplex(routing.getControl(), WebSocketVersion.V13, "ws") {
                 @Override
                 public void onInit(String name, int rcvSize, int sndSize, ProtoContext ctx) throws Throwable {
                     super.onInit(name, rcvSize, sndSize, ctx);
@@ -104,9 +102,8 @@ public class WebSocketServerRouteBackpressureTest extends AbstractHttpTest {
             };
             ProtoConfig bounded = new ProtoConfig();
             bounded.setRcvSlotSize(1);
-            ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault("http", ctx -> {
-            });
-            WebSocketServerUpgradeRouteDuplex bridge = new WebSocketServerUpgradeRouteDuplex(routing.control(), WebSocketVersion.V13, "ws");
+            var routing = new ProtoRoutingDuplex<HttpObject, HttpObject>(ProtoRoutingMode.STATIC, (ctx, input, output) -> "http");
+            WebSocketServerUpgradeRouteDuplex bridge = new WebSocketServerUpgradeRouteDuplex(routing.getControl(), WebSocketVersion.V13, "ws");
             VirtualPipe pipe = openVirtualPipe(neta, ctx -> ctx.addLast("upgrade", bounded, bridge), VrtSoConfig.asServer());
 
             try {

@@ -20,7 +20,10 @@ import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
@@ -212,10 +215,12 @@ public class Http2PushInteropTest {
                         if (secure) {
                             ctx.addLast("ssl", new SslDuplex(this.tls.netaConfig(true, "h2")));
                         }
-                        ctx.addLast("h2-route", ProtoHelper.typedRoutingAsDefault("h2", branch -> {
-                            branch.addLast("frame", new Http2FrameDuplex(true));
-                            branch.addLast("message", new Http2ObjectDuplex(true));
-                        }).build());
+                        ctx.nextRouteAsStatic("h2-route", "h2", routes -> {
+                            routes.branchByInitializer("h2", branch -> {
+                                branch.nextDuplex("frame", new Http2FrameDuplex(true))//
+                                        .nextDuplex("message", new Http2ObjectDuplex(true));
+                            });
+                        });
                         ctx.addLastDecoder("consumer", (context, src, dst) -> {
                             while (src.hasMore()) {
                                 HttpObject message = (HttpObject) src.takeMessage();
@@ -446,22 +451,22 @@ public class Http2PushInteropTest {
     private record Frame(int type, int flags, int stream, byte[] payload) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.type);
-                hash = 31 * hash + Integer.hashCode(this.flags);
-                hash = 31 * hash + Integer.hashCode(this.stream);
-                hash = 31 * hash + Objects.hashCode(this.payload);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Frame other && this.type == other.type && this.flags == other.flags && this.stream == other.stream && Objects.equals(this.payload, other.payload);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.type);
+            hash = 31 * hash + Integer.hashCode(this.flags);
+            hash = 31 * hash + Integer.hashCode(this.stream);
+            hash = 31 * hash + Objects.hashCode(this.payload);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Frame[type=" + this.type + ", flags=" + this.flags + ", stream=" + this.stream + ", payload=" + this.payload + "]";
+        }
+    }
 }

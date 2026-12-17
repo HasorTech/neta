@@ -67,7 +67,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
     private static ProtoInitializer buildRouteServerProto() {
         return ctx -> {
-            ProtoHelper.standard().nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
+            ctx.nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("protocol-detect", new HttpAggregatorRoute(), routing -> {
                 ProtoRoutingControl routingControl = routing.control();
 
                 routing.branch(HttpRouteKey.BRANCH_H1, b -> b//
@@ -91,7 +91,7 @@ public class RealAggregatorTest extends AbstractHttp2Test {
                                 .nextDuplex("http-codec", new HttpServerDuplex())//
                                 .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(routingControl))//
                                 .nextDecoder("h2c-handler", new InlineDispatchHandler("h2c")));
-            }).config(ctx);
+            });
         };
     }
 
@@ -259,7 +259,9 @@ public class RealAggregatorTest extends AbstractHttp2Test {
 
         private RealH2cClient(int port) throws Throwable {
             this.decoderNeta = new NetManager();
-            this.h2Decoder = openVirtualPipe(this.decoderNeta, ctx -> ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(false)).nextDuplex("h2-message", new Http2ObjectDuplex(false)).nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH)).config(ctx), VrtSoConfig.asClient());
+            this.h2Decoder = openVirtualPipe(this.decoderNeta, ctx -> ctx.nextDuplex("h2-frame", new Http2FrameDuplex(false))//
+                    .nextDuplex("h2-message", new Http2ObjectDuplex(false))//
+                    .nextDuplex("h2-client-aggregator", new HttpClientDuplexAggregator(MAX_CONTENT_LENGTH)), VrtSoConfig.asClient());
             this.pendingResponses = new ArrayDeque<FullHttpResponse>();
             this.socket = new Socket();
             this.socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
@@ -398,24 +400,24 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     private record Http1Response(int statusCode, String headerText, String bodyText, byte[] extraBytes) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Http1Response other && this.statusCode == other.statusCode && Objects.equals(this.headerText, other.headerText) && Objects.equals(this.bodyText, other.bodyText) && Objects.equals(this.extraBytes, other.extraBytes);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Integer.hashCode(this.statusCode);
-                hash = 31 * hash + Objects.hashCode(this.headerText);
-                hash = 31 * hash + Objects.hashCode(this.bodyText);
-                hash = 31 * hash + Objects.hashCode(this.extraBytes);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Http1Response[statusCode=" + this.statusCode + ", headerText=" + this.headerText + ", bodyText=" + this.bodyText + ", extraBytes=" + this.extraBytes + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Http1Response other && this.statusCode == other.statusCode && Objects.equals(this.headerText, other.headerText) && Objects.equals(this.bodyText, other.bodyText) && Objects.equals(this.extraBytes, other.extraBytes);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Integer.hashCode(this.statusCode);
+            hash = 31 * hash + Objects.hashCode(this.headerText);
+            hash = 31 * hash + Objects.hashCode(this.bodyText);
+            hash = 31 * hash + Objects.hashCode(this.extraBytes);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Http1Response[statusCode=" + this.statusCode + ", headerText=" + this.headerText + ", bodyText=" + this.bodyText + ", extraBytes=" + this.extraBytes + "]";
+        }
+    }
 
     private static int findHeaderEnd(byte[] raw) {
         for (int i = 0; i <= raw.length - 4; i++) {
@@ -445,46 +447,46 @@ public class RealAggregatorTest extends AbstractHttp2Test {
     private record InlineDispatchHandler(String routeTag) implements ProtoHandler<HttpObject, Object> {
 
         @Override
-            public void onInit(String name, int poolSize, ProtoContext context) {
-            }
-
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
-                while (src.hasMore()) {
-                    HttpObject item = src.takeMessage();
-                    if (!(item instanceof FullHttpRequest request)) {
-                        continue;
-                    }
-
-                    try {
-                        byte[] body = (this.routeTag + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
-                        DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
-                        if (request.streamId() > 0) {
-                            response.streamId(request.streamId());
-                        }
-                        response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
-                        response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
-                        context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
-                    } finally {
-                        request.release();
-                    }
-                }
-                return ProtoStatus.Next;
-            }
-
-            @Override
-            public boolean onEvent(ProtoContext context, SoEvent event) {
-                return true;
-            }
-
-            @Override
-            public boolean equals(Object obj) {
-                return obj instanceof InlineDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
-            }
+        public void onInit(String name, int poolSize, ProtoContext context) {
+        }
 
         @Override
-            public String toString() {
-                return "InlineDispatchHandler[routeTag=" + this.routeTag + "]";
+        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) throws Throwable {
+            while (src.hasMore()) {
+                HttpObject item = src.takeMessage();
+                if (!(item instanceof FullHttpRequest request)) {
+                    continue;
+                }
+
+                try {
+                    byte[] body = (this.routeTag + ":" + request.uri()).getBytes(StandardCharsets.UTF_8);
+                    DefaultFullHttpResponse response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
+                    if (request.streamId() > 0) {
+                        response.streamId(request.streamId());
+                    }
+                    response.setHeader(HttpHeaderNames.CONTENT_LENGTH, String.valueOf(body.length));
+                    response.setHeader(HttpHeaderNames.CONTENT_TYPE, "text/plain; charset=utf-8");
+                    context.sendData(response).onFailed(failed -> context.getChannel().closeNow());
+                } finally {
+                    request.release();
+                }
             }
+            return ProtoStatus.Next;
         }
+
+        @Override
+        public boolean onEvent(ProtoContext context, SoEvent event) {
+            return true;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof InlineDispatchHandler other && Objects.equals(this.routeTag, other.routeTag);
+        }
+
+        @Override
+        public String toString() {
+            return "InlineDispatchHandler[routeTag=" + this.routeTag + "]";
+        }
+    }
 }

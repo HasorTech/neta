@@ -47,20 +47,14 @@ import net.hasor.neta.codec.http.HttpProtocolStateException;
  * transfer codings and update the headers before submitting the content to this duplex.
  * <p>
  * Scenario 2: partition streams, then aggregate each full HTTP/2 message independently.
- * <pre>
- *   ctx.addLast("h2-frame", new Http2FrameDuplex(true));
- *   ctx.addLast("h2-object", new Http2ObjectDuplex(true));
- *   ProtoHelper.typed(HttpObject.class, HttpObject.class)
- *       .nextPartition("streams", new Http2ObjectPartitionSelector(), parts -&gt; {
- *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
- *           parts.policy(policy).byDefault(control -&gt;
- *               control.addLast("lifecycle", new Http2ObjectStreamManager(parts.control(), policy)))
- *               .byInitializer(stream -&gt; {
- *                   stream.addLastDecoder("http-agg", new HttpRequestAggregator(1048576));
- *                   stream.addLast("handler", newFullMessageHandler());
- *               });
- *       }).build().config(ctx);
- * </pre>
+ * <pre>{@code
+ *   ctx.nextDuplex("h2-frame", new Http2FrameDuplex(true))
+ *      .nextDuplex("h2-object", new Http2ObjectDuplex(true))
+ *      .nextInitializer(HttpBoot.http2Streams(stream -> {
+ *          stream.nextDecoder("http-agg", new HttpRequestAggregator(1048576))
+ *                .nextDecoder("handler", newFullMessageHandler());
+ *      }));
+ * }</pre>
  * Add an aggregator only when upper-layer logic explicitly needs a {@code FullHttpRequest} or
  * {@code FullHttpResponse}, such as unified signature verification, direct object mapping, or
  * processing that naturally depends on the full message body.

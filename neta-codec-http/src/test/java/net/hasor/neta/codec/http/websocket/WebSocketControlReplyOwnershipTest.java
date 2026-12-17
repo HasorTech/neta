@@ -104,7 +104,7 @@ public class WebSocketControlReplyOwnershipTest {
                         return ProtoStatus.Next;
                     }
                 });
-                ctx.addLastDecoder("messages", new WebSocketInboundHandler());
+                ctx.addLastDecoder("messages", new WebSocketMessageDecoder());
                 ctx.addLastDecoder("observer", new ProtoHandler<WebSocketMessage, Object>() {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {

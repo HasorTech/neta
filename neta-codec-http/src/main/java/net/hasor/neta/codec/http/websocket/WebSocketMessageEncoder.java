@@ -25,24 +25,24 @@ import net.hasor.neta.codec.http.HttpEvent;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-22
  */
-public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, WebSocketFrame> {
+public class WebSocketMessageEncoder implements ProtoHandler<WebSocketMessage, WebSocketFrame> {
     private final int             maxFramePayloadLength;
     private       WebSocketOpcode fragmentType;
     private       int             expectedSequence;
     private       int             autoFragmentOffset;
 
     /**
-     * Create an outbound handler without automatic fragmentation.
+     * Create a message encoder without automatic fragmentation.
      */
-    public WebSocketOutboundHandler() {
+    public WebSocketMessageEncoder() {
         this(0);
     }
 
     /**
-     * Create an outbound handler with an optional automatic frame size limit.
+     * Create a message encoder with an optional automatic frame size limit.
      * @param maxFramePayloadLength maximum payload length per frame, or {@code 0} to disable auto-fragmentation
      */
-    public WebSocketOutboundHandler(int maxFramePayloadLength) {
+    public WebSocketMessageEncoder(int maxFramePayloadLength) {
         if (maxFramePayloadLength < 0) {
             throw new IllegalArgumentException("maxFramePayloadLength must not be negative.");
         }
@@ -50,7 +50,7 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
     }
 
     /**
-     * Handle outbound-side ping and pong events by sending control messages.
+     * Send WebSocket control frames from the message layer, bypassing application codecs.
      */
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
@@ -60,6 +60,17 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
             return false;
         } else if (eventData instanceof PongWebSocketEvent pongEvent) {
             sendControlEventFrame(context, pongEvent, pongEvent.content(), false);
+            return false;
+        } else if (eventData instanceof WebSocketCloseEvent close) {
+            try {
+                if (!InternalUtils.hasCloseSent(context)) {
+                    long streamId = close.streamId() > 0 ? close.streamId() : InternalUtils.resolveStreamId(context);
+                    ByteBuf payload = WebSocketUtils.closePayload(close.statusCode(), close.reason());
+                    InternalWebSocketMessage.of(streamId, WebSocketOpcode.CLOSE, payload).send(context);
+                }
+            } finally {
+                close.release();
+            }
             return false;
         } else {
             return true;
@@ -351,7 +362,7 @@ public class WebSocketOutboundHandler implements ProtoHandler<WebSocketMessage, 
             return wsContext;
         }
 
-        throw new IllegalStateException("WebSocketOutboundHandler requires WebSocketContext from a completed handshake.");
+        throw new IllegalStateException("WebSocketMessageEncoder requires WebSocketContext from a completed handshake.");
     }
 
     private static ByteBuf retainContent(ByteBuf content) {

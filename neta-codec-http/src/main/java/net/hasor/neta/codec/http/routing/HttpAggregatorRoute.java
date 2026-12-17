@@ -60,32 +60,18 @@ import net.hasor.neta.codec.http.h2.Http2ConnectionPreface;
  * </ul>
  * <p>
  * Typical usage example:
- * <pre>
- *   ProtoRoutingBuilder&lt;ByteBuf, ByteBuf&gt; routing = ProtoHelper.typedRoutingAsStatic(new HttpAggregatorRoute());
- *   ProtoRoutingControl routingControl = routing.control();
- *   routing.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -&gt; {
- *       branch.addLast("h2-frame", new Http2FrameDuplex(true));
- *       branch.addLast("h2-object", new Http2ObjectDuplex(true, routingControl));
- *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; {
- *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
- *           partition.policy(policy).byDefault(controlCtx -&gt;
- *               controlCtx.addLast("h2-lifecycle", new Http2ObjectStreamManager(partition.control(), policy)))
- *               .byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576)));
- *       });
- *       branch.addLastDecoder("h2-handler", new HttpDispatchHandler(false));
- *   });
- *   routing.branchByInitializer(HttpRouteKey.BRANCH_H2C, branch -&gt; {
- *       branch.addLast("http-codec", new HttpServerDuplexe(4096, 8192, 8192));
- *       branch.addLast("h2c-upgrade", new H2CUpgradeServerDuplexe(routingControl));
- *   });
- *   routing.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -&gt; {
- *       branch.addLast("http-codec", new HttpServerDuplexe(4096, 8192, 8192));
- *       branch.addLastDecoder("http-aggregator", new HttpRequestAggregator(1048576));
- *       branch.addLastDecoder("http-handler", new HttpDispatchHandler(false));
- *   });
- *   ctx.addLastDecoder("http-probe", new HttpRouteDecoder(4096, 8192));
- *   ctx.addLast("http-detect", routing.build());
- * </pre>
+ * <pre>{@code
+ *   ctx.nextDecoder("http-probe", new HttpRouteDecoder(4096, 8192))
+ *      .nextRouteAsStatic("http-detect", new HttpAggregatorRoute(), routes -> {
+ *          var control = routes.control();
+ *          routes.branch(BRANCH_H2, h2 -> h2.nextDuplex("h2-frame", new Http2FrameDuplex(true))
+ *                .nextDuplex("h2-object", new Http2ObjectDuplex(true, control))
+ *                .nextInitializer(HttpBoot.http2Streams(application)));
+ *          routes.branch(BRANCH_H2C, h2c -> h2c.nextDuplex("http-codec", new HttpServerDuplex(4096, 8192, 8192))
+ *                .nextDuplex("h2c-upgrade", new H2CUpgradeServerDuplex(control)));
+ *          routes.branchByInitializer(BRANCH_H1, HttpBoot.server().http1().onHttp(application).build());
+ *      });
+ * }</pre>
  * <p>
  * This selector applies to cleartext TCP HTTP entries.
  * Use {@link HttpAggregatorOverTlsRoute} for aggregate routing on TLS entries.

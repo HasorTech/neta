@@ -7,17 +7,13 @@
  */
 package net.hasor.neta.codec.http.h2.interop;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Queue;
+import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
@@ -25,42 +21,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class Http2RealPipelineTest extends AbstractHttp2Test {
-    private static final class RequestSnapshot {
-        private final long streamId;
-        private final String uri;
-        private final String body;
-
-        private RequestSnapshot(long streamId, String uri, String body) {
-            this.streamId = streamId;
-            this.uri = uri;
-            this.body = body;
-        }
-
-        public long getStreamId() {
-            return this.streamId;
-        }
-
-        public String getUri() {
-            return this.uri;
-        }
-
-        public String getBody() {
-            return this.body;
-        }
+    private record RequestSnapshot(long streamId, String uri, String body) {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof RequestSnapshot other
-                && this.streamId == other.streamId
-                && java.util.Objects.equals(this.uri, other.uri)
-                && java.util.Objects.equals(this.body, other.body);
+            return obj instanceof RequestSnapshot other && this.streamId == other.streamId && Objects.equals(this.uri, other.uri) && Objects.equals(this.body, other.body);
         }
 
         @Override
         public int hashCode() {
             int hash = Long.hashCode(this.streamId);
-            hash = 31 * hash + java.util.Objects.hashCode(this.uri);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
+            hash = 31 * hash + Objects.hashCode(this.uri);
+            hash = 31 * hash + Objects.hashCode(this.body);
             return hash;
         }
 
@@ -106,13 +78,10 @@ public class Http2RealPipelineTest extends AbstractHttp2Test {
     protected VirtualPipe openHttp2VirtualPipeAsClientStream(NetManager neta, ProtoHandler<HttpObject, Object> handler) throws Throwable {
         int MAX_CONTENT_LENGTH = 1048576;
         return openVirtualPipe(neta, clientCtx -> {
-            ProtoHelper.standard()//
-                    .nextDuplex("h2-frame", new Http2FrameDuplex(false))   //
-                    .nextDuplex("h2-message", new Http2ObjectDuplex(false))//
-                    .config(clientCtx);
+            clientCtx.nextDuplex("h2-frame", new Http2FrameDuplex(false))   //
+                    .nextDuplex("h2-message", new Http2ObjectDuplex(false));
         }, serverCtx -> {
-            ProtoHelper.standard()//
-                    .nextDuplex("h2-frame", new Http2FrameDuplex(true))    //
+            serverCtx.nextDuplex("h2-frame", new Http2FrameDuplex(true))    //
                     .nextDuplex("h2-message", new Http2ObjectDuplex(true)) //
                     .nextPartition("h2-stream", new Http2ObjectPartitionSelector(), pb -> {
                         Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
@@ -122,7 +91,7 @@ public class Http2RealPipelineTest extends AbstractHttp2Test {
                         }).byDefault(pbc -> {
                             pbc.addLast("h2-control-events", new Http2ObjectStreamManager(pb.control(), policy));
                         });
-                    }).config(serverCtx);
+                    });
         });
     }
 

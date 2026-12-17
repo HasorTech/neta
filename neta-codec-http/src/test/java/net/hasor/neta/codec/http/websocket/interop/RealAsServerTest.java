@@ -13,8 +13,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.routing.ProtoRoutingBuilder;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.real.websocket.NetaWebSocketClientHarness;
@@ -146,18 +144,18 @@ public class RealAsServerTest extends AbstractWebSocketTest {
             NetListen listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 ctx.addLast("http-server", new HttpServerDuplex());
 
-                final ProtoRoutingControl[] routingControl = new ProtoRoutingControl[1];
-                ProtoRoutingBuilder<Object, Object> routing = ProtoHelper.typedRoutingAsDefault(BRANCH_HTTP, branchCtx -> {
-                    branchCtx.addLast("ws-upgrade", new WebSocketServerUpgradeRouteDuplex(routingControl[0], WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
-                    branchCtx.addLastDecoder("ws-handshake-events", handshakeEventTap(serverEvents));
-                    branchCtx.addLastDecoder("http-agg", new HttpRequestAggregator(1024 * 1024));
-                }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
-                    branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                    branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
-                    branchCtx.addLastDecoder("ws-events", serverEventTap(serverEvents));
+                ctx.nextRouteAsStatic("server-route", BRANCH_HTTP, routes -> {
+                    var control = routes.control();
+                    routes.branchByInitializer(BRANCH_HTTP, branchCtx -> {
+                        branchCtx.addLast("ws-upgrade", new WebSocketServerUpgradeRouteDuplex(control, WebSocketVersion.V13, HttpRouteKey.BRANCH_SOCKET));
+                        branchCtx.addLastDecoder("ws-handshake-events", handshakeEventTap(serverEvents));
+                        branchCtx.addLastDecoder("http-agg", new HttpRequestAggregator(1024 * 1024));
+                    }).branchByInitializer(HttpRouteKey.BRANCH_SOCKET, branchCtx -> {
+                        branchCtx.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
+                        branchCtx.addLast("ws-message", new WebSocketMessageDuplex());
+                        branchCtx.addLastDecoder("ws-events", serverEventTap(serverEvents));
+                    });
                 });
-                routingControl[0] = routing.control();
-                ctx.addLast("server-route", routing.build());
             }, TcpProvider.newConfig());
 
             neta.subscribe(PlayLoad::isInbound, payload -> {

@@ -227,7 +227,7 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
         return switch (name.length()) {
             case 6 -> StringUtils.equalsIgnoreCase(ACCEPT, name);
             case 14 -> StringUtils.equalsIgnoreCase(ACCEPT_CHARSET, name);
-            case 15 -> StringUtils.equalsIgnoreCase(ACCEPT_ENCODING, name) || StringUtils.equalsIgnoreCase(ACCEPT_LANGUAGE, name);
+            case 15 -> StringUtils.equalsAnyIgnoreCase(name, ACCEPT_ENCODING, ACCEPT_LANGUAGE);
             default -> false;
         };
     }
@@ -532,9 +532,7 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
             throw new HttpBadRequestException("has an invalid URI scheme");
         }
 
-        boolean httpScheme = StringUtils.equalsIgnoreCase("http", scheme) || StringUtils.equalsIgnoreCase("https", scheme);
-        boolean webSocketScheme = StringUtils.equalsIgnoreCase("ws", scheme) || StringUtils.equalsIgnoreCase("wss", scheme);
-        boolean requiresHost = httpScheme || webSocketScheme;
+        boolean requiresHost = StringUtils.equalsAnyIgnoreCase(scheme, "http", "https", "ws", "wss");
 
         int targetEnd = fragment < 0 ? reference.length() : fragment;
         int pathStart = absolute ? delimiter + 1 : 0;
@@ -796,7 +794,7 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
     }
 
     private static boolean isContentCodingIntegrityField(String field) {
-        return StringUtils.equalsIgnoreCase(CONTENT_MD5, field) || StringUtils.equalsIgnoreCase("digest", field) || StringUtils.equalsIgnoreCase("content-digest", field) || StringUtils.equalsIgnoreCase("repr-digest", field);
+        return StringUtils.equalsAnyIgnoreCase(field, CONTENT_MD5, "digest", "content-digest", "repr-digest");
     }
 
     // Transfer coding and trailers
@@ -1198,7 +1196,7 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
         for (String field : fields) {
             for (String member : StringUtils.split(field, ',')) {
                 String name = StringUtils.strip(member, " \t");
-                if (StringUtils.equals("*", name) || StringUtils.equalsIgnoreCase(fieldName, name)) {
+                if (StringUtils.equalsAnyIgnoreCase(name, "*", fieldName)) {
                     return;
                 }
             }

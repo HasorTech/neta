@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
@@ -197,9 +196,13 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
                         });
                     };
                     if (routeDepth == 2) {
-                        ctx.addLast("outer", limits(), ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("http", outer -> outer.addLast("inner", limits(), ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("http", http).build())).build());
+                        ctx.nextRouteAsStatic("outer", limits(), "http", routes -> {
+                            routes.branchByInitializer("http", outer -> {
+                                outer.nextRouteAsStatic("inner", limits(), "http", inner -> inner.branchByInitializer("http", http));
+                            });
+                        });
                     } else if (routeDepth == 1) {
-                        ctx.addLast("route", limits(), ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("http", http).build());
+                        ctx.nextRouteAsStatic("route", limits(), "http", routes -> routes.branchByInitializer("http", http));
                     } else {
                         http.config(ctx);
                     }
@@ -270,15 +273,15 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
     private record OutboundModeSwitch(HttpThroughEvent event) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof OutboundModeSwitch other && Objects.equals(this.event, other.event);
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof OutboundModeSwitch other && Objects.equals(this.event, other.event);
+        }
 
         @Override
-            public String toString() {
-                return "OutboundModeSwitch[event=" + this.event + "]";
-            }
+        public String toString() {
+            return "OutboundModeSwitch[event=" + this.event + "]";
         }
+    }
 
     final class Peer implements AutoCloseable {
         private final Socket     socket;

@@ -201,15 +201,15 @@ public class MultipartEncoder {
     }
 
     /**
-         * @param bytes  Bytes and data are alternative borrowed payloads. Encoding only reads them. */
-        private record PartEntry(String name, String filename, String contentType, byte[] bytes, ByteBuf data) {
-            private static PartEntry forBytes(String name, String filename, String contentType, byte[] bytes) {
-                return new PartEntry(name, filename, contentType, bytes, null);
-            }
+     * @param bytes  Bytes and data are alternative borrowed payloads. Encoding only reads them. */
+    private record PartEntry(String name, String filename, String contentType, byte[] bytes, ByteBuf data) {
+        private static PartEntry forBytes(String name, String filename, String contentType, byte[] bytes) {
+            return new PartEntry(name, filename, contentType, bytes, null);
+        }
 
-            private static PartEntry forBuffer(FileUpload upload) {
-                return new PartEntry(upload.name(), upload.filename(), upload.contentType(), null, upload.content());
-            }
+        private static PartEntry forBuffer(FileUpload upload) {
+            return new PartEntry(upload.name(), upload.filename(), upload.contentType(), null, upload.content());
+        }
 
         private PartEntry {
             if (name == null) {
@@ -221,28 +221,28 @@ public class MultipartEncoder {
             validateHeaderValue(contentType);
         }
 
-            private int readableBytes() {
-                return this.bytes != null ? this.bytes.length : this.data.readableBytes();
+        private int readableBytes() {
+            return this.bytes != null ? this.bytes.length : this.data.readableBytes();
+        }
+
+        private void writeTo(ByteBuf dst) {
+            if (this.bytes != null) {
+                dst.writeBytes(this.bytes);
+                return;
             }
 
-            private void writeTo(ByteBuf dst) {
-                if (this.bytes != null) {
-                    dst.writeBytes(this.bytes);
-                    return;
-                }
-
-                int bodyLen = this.data.readableBytes();
-                this.data.getBuffer(0, dst, bodyLen);
-            }
-
-            @Override
-            public boolean equals(Object obj) {
-                return obj instanceof PartEntry other && Objects.equals(this.name, other.name) && Objects.equals(this.filename, other.filename) && Objects.equals(this.contentType, other.contentType) && Objects.equals(this.bytes, other.bytes) && Objects.equals(this.data, other.data);
-            }
+            int bodyLen = this.data.readableBytes();
+            this.data.getBuffer(0, dst, bodyLen);
+        }
 
         @Override
-            public String toString() {
-                return "PartEntry[name=" + this.name + ", filename=" + this.filename + ", contentType=" + this.contentType + ", bytes=" + this.bytes + ", data=" + this.data + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof PartEntry other && Objects.equals(this.name, other.name) && Objects.equals(this.filename, other.filename) && Objects.equals(this.contentType, other.contentType) && Objects.equals(this.bytes, other.bytes) && Objects.equals(this.data, other.data);
         }
+
+        @Override
+        public String toString() {
+            return "PartEntry[name=" + this.name + ", filename=" + this.filename + ", contentType=" + this.contentType + ", bytes=" + this.bytes + ", data=" + this.data + "]";
+        }
+    }
 }

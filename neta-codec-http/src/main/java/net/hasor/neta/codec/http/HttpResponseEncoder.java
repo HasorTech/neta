@@ -82,10 +82,19 @@ public class HttpResponseEncoder implements ProtoHandler<HttpObject, ByteBuf> {
     }
 
     /**
-     * Handles transparent mode switching events.
+     * Handles output shutdown and transparent mode changes.
      */
     @Override
-    public boolean onEvent(ProtoContext context, SoEvent event) {
+    public boolean onEvent(ProtoContext context, SoEvent event) throws Throwable {
+        if (event.getData() instanceof SoOutputCloseEvent) {
+            // TLS 1.2 may close output after the request decoder has deferred EOF for a response.
+            HttpContextImpl httpCtx = context.context(HttpContextImpl.class);
+            if (httpCtx.req.responseReadContext != null && httpCtx.req.pendingError == null) {
+                httpCtx.resumeRequestInput();
+            }
+            return true;
+        }
+
         if (event.getEventType() != HttpThroughEvent.class) {
             return true;
         }

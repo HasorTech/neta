@@ -8,13 +8,14 @@
 package net.hasor.neta.codec.http.websocket;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import net.hasor.neta.codec.http.HttpMethod;
 import net.hasor.neta.codec.http.HttpVersion;
 
 final class MockWebSocketContext implements WebSocketContext {
     private final boolean server;
-    private final int version;
-    private final String requestPath;
+    private final int     version;
+    private final String  requestPath;
 
     MockWebSocketContext(boolean server, int version, String requestPath) {
         this.server = server;
@@ -106,17 +107,14 @@ final class MockWebSocketContext implements WebSocketContext {
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof MockWebSocketContext other
-            && this.server == other.server
-            && this.version == other.version
-            && java.util.Objects.equals(this.requestPath, other.requestPath);
+        return obj instanceof MockWebSocketContext other && this.server == other.server && this.version == other.version && Objects.equals(this.requestPath, other.requestPath);
     }
 
     @Override
     public int hashCode() {
         int hash = Boolean.hashCode(this.server);
         hash = 31 * hash + Integer.hashCode(this.version);
-        hash = 31 * hash + java.util.Objects.hashCode(this.requestPath);
+        hash = 31 * hash + Objects.hashCode(this.requestPath);
         return hash;
     }
 

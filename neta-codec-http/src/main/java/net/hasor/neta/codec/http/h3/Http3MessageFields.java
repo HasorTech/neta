@@ -222,7 +222,7 @@ final class Http3MessageFields implements FieldSink {
 
     private void finishRequest() {
         boolean classicConnect = this.isConnect() && this.protocol == null;
-        boolean httpScheme = StringUtils.equalsIgnoreCase("http", this.scheme) || StringUtils.equalsIgnoreCase("https", this.scheme);
+        boolean httpScheme = StringUtils.equalsAnyIgnoreCase(this.scheme, "http", "https");
         if (!validToken(this.method)) {
             invalid("missing or invalid :method");
         } else if (classicConnect) {

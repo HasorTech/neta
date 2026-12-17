@@ -111,7 +111,11 @@ public class Http1SendFailureInteropTest {
                     });
                 };
                 if (nested) {
-                    ctx.addLast("outer", limits, ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("http", outer -> outer.addLast("inner", limits, ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("http", http).build())).build());
+                    ctx.nextRouteAsStatic("outer", limits, "http", routes -> {
+                        routes.branchByInitializer("http", outer -> {
+                            outer.nextRouteAsStatic("inner", limits, "http", inner -> inner.branchByInitializer("http", http));
+                        });
+                    });
                 } else {
                     http.config(ctx);
                 }

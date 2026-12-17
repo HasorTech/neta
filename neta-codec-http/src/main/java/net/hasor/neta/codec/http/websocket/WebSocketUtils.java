@@ -176,7 +176,7 @@ public final class WebSocketUtils {
      * @return complete HTTP/2 websocket CONNECT request
      */
     public static FullHttpRequest createHttp2Handshake(WebSocketVersion version, String uri, HttpHeaders headers, Cookie... cookies) {
-        FullHttpRequest request = createHttp2Handshake(version, uri, headers);
+        FullHttpRequest request = createExtendedConnect(HttpVersion.HTTP_2_0, version, uri, headers);
         applyAdditionalHeadersAndCookies(request, headers, cookies);
         return request;
     }
@@ -188,7 +188,19 @@ public final class WebSocketUtils {
      * @return complete HTTP/2 websocket CONNECT request
      */
     public static FullHttpRequest createHttp2Handshake(WebSocketVersion version, String uri) {
-        return createHttp2Handshake(version, uri, null);
+        return createExtendedConnect(HttpVersion.HTTP_2_0, version, uri, null);
+    }
+
+    /** Create an RFC 9220 extended CONNECT request for a QUIC request stream. */
+    public static FullHttpRequest createHttp3Handshake(WebSocketVersion version, String uri) {
+        return createExtendedConnect(HttpVersion.HTTP_3_0, version, uri, null);
+    }
+
+    /** Create an HTTP/3 extended CONNECT request with additional headers and cookies. */
+    public static FullHttpRequest createHttp3Handshake(WebSocketVersion version, String uri, HttpHeaders headers, Cookie... cookies) {
+        FullHttpRequest request = createExtendedConnect(HttpVersion.HTTP_3_0, version, uri, headers);
+        applyAdditionalHeadersAndCookies(request, headers, cookies);
+        return request;
     }
 
     private static void applyAdditionalHeadersAndCookies(FullHttpRequest request, HttpHeaders headers, Cookie... cookies) {
@@ -196,7 +208,7 @@ public final class WebSocketUtils {
 
         if (headers != null && headers.headerSize() > 0) {
             for (String name : headers.headerNames()) {
-                if (StringUtils.equalsIgnoreCase(name, HttpHeaderNames.HOST) || StringUtils.equalsIgnoreCase(name, HttpHeaderNames.PSEUDO_AUTHORITY)) {
+                if (StringUtils.equalsAnyIgnoreCase(name, HttpHeaderNames.HOST, HttpHeaderNames.PSEUDO_AUTHORITY)) {
                     continue;
                 }
 
@@ -275,16 +287,16 @@ public final class WebSocketUtils {
         }
     }
 
-    private static FullHttpRequest createHttp2Handshake(WebSocketVersion version, String uri, HttpHeaders headers) {
+    private static FullHttpRequest createExtendedConnect(HttpVersion httpVersion, WebSocketVersion version, String uri, HttpHeaders headers) {
         if (version == null) {
             throw new IllegalArgumentException("version must not be null");
         }
         if (!version.isRfc6455Framing()) {
-            throw new IllegalArgumentException("standard HTTP/2 websocket only supports RFC6455 framing versions");
+            throw new IllegalArgumentException("extended CONNECT only supports RFC6455 framing versions");
         }
 
         HandshakeTarget target = resolveHandshakeTarget(uri, headers);
-        DefaultFullHttpRequest request = HttpObjectUtils.newFullRequest(HttpVersion.HTTP_2_0, HttpMethod.CONNECT, target.requestUri);
+        DefaultFullHttpRequest request = HttpObjectUtils.newFullRequest(httpVersion, HttpMethod.CONNECT, target.requestUri);
         request.setHeader(HttpHeaderNames.HOST, target.hostHeader);
         request.setHeader(HttpHeaderNames.ORIGIN, target.originHeader);
         request.scheme(target.schemeHeader);
@@ -388,9 +400,9 @@ public final class WebSocketUtils {
     }
 
     private static int defaultPort(String scheme) {
-        if (StringUtils.equalsIgnoreCase("ws", scheme) || StringUtils.equalsIgnoreCase("http", scheme)) {
+        if (StringUtils.equalsAnyIgnoreCase(scheme, "ws", "http")) {
             return 80;
-        } else if (StringUtils.equalsIgnoreCase("wss", scheme) || StringUtils.equalsIgnoreCase("https", scheme)) {
+        } else if (StringUtils.equalsAnyIgnoreCase(scheme, "wss", "https")) {
             return 443;
         } else {
             throw new IllegalArgumentException("schema '" + scheme + "' invalid.");
@@ -539,7 +551,7 @@ public final class WebSocketUtils {
         return InternalWebSocketMessage.of(0, WebSocketOpcode.CLOSE, closePayload(statusCode, reason));
     }
 
-    private static ByteBuf closePayload(int statusCode, String reason) {
+    static ByteBuf closePayload(int statusCode, String reason) {
         String reasonStr = StringUtils.defaultString(reason);
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(2 + reasonStr.length() * 3, Integer.MAX_VALUE);
         buf.writeByte((byte) ((statusCode >> 8) & 0xFF));

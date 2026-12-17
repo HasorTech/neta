@@ -341,10 +341,10 @@ public class HttpInitialLineScannerTest extends AbstractHttpTest {
     }
 
     private static class Input implements AutoCloseable {
-        final ProtoQueue<ByteBuf>        src         = new ProtoQueue<>(8);
+        final ProtoQueue<ByteBuf>            src         = new ProtoQueue<>(8);
         final HttpContextImpl.DecodeState<?> state;
-        final long                       activeCount = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
-        final long                       activeBytes = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
+        final long                           activeCount = ByteBufAllocator.DEFAULT.metric().totalActiveAllocations();
+        final long                           activeBytes = ByteBufAllocator.DEFAULT.metric().totalActiveBytes();
 
         private Input() {
             this(new HttpContextImpl.RequestDecodeState());

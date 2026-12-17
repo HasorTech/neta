@@ -341,7 +341,7 @@ abstract class Http2ResponseRejectionInteropTestSupport extends AbstractHttpTest
                     }
                 });
             };
-            ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
+            context.nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
                 partitions = parts.control();
                 Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                 parts.policy(policy).byDefault(ctx -> {
@@ -350,12 +350,12 @@ abstract class Http2ResponseRejectionInteropTestSupport extends AbstractHttpTest
                     }
                 }).byInitializer(ctx -> {
                     if (nested) {
-                        ctx.addLast("nested", config, ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault("leaf", leaf).build());
+                        ctx.nextRouteAsStatic("nested", config, "leaf", routes -> routes.branchByInitializer("leaf", leaf));
                     } else {
                         leaf.config(ctx);
                     }
                 });
-            }).build().config(context);
+            });
             context.addLastDecoder("capture", config, new ProtoHandler<HttpObject, Object>() {
                 @Override
                 public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<Object> dst) {

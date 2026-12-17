@@ -28,7 +28,7 @@ final class Http2RequestTarget {
         }
 
         String path = uri.substring(pathStart);
-        if (StringUtils.equalsIgnoreCase("http", this.scheme) || StringUtils.equalsIgnoreCase("https", this.scheme)) {
+        if (StringUtils.equalsAnyIgnoreCase(this.scheme, "http", "https")) {
             if (StringUtils.isEmpty(path)) {
                 path = StringUtils.equals(HttpMethod.OPTIONS.name(), method) ? "*" : "/";
             } else if (path.charAt(0) == '?') {

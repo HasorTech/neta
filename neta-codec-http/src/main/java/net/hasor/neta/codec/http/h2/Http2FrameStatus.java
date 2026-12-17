@@ -21,8 +21,7 @@ public final class Http2FrameStatus {
     private final boolean   encoding;
     private final Set<Long> decodedMessageStreamIds;
 
-    public Http2FrameStatus(long inboundHeaderBlockStreamId, long outboundHeaderBlockStreamId, int pendingControls,
-                            int pendingPrefaceFrames, boolean encoding, Set<Long> decodedMessageStreamIds) {
+    public Http2FrameStatus(long inboundHeaderBlockStreamId, long outboundHeaderBlockStreamId, int pendingControls, int pendingPrefaceFrames, boolean encoding, Set<Long> decodedMessageStreamIds) {
         this.inboundHeaderBlockStreamId = inboundHeaderBlockStreamId;
         this.outboundHeaderBlockStreamId = outboundHeaderBlockStreamId;
         this.pendingControls = pendingControls;
@@ -57,26 +56,16 @@ public final class Http2FrameStatus {
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof Http2FrameStatus other
-                && this.inboundHeaderBlockStreamId == other.inboundHeaderBlockStreamId
-                && this.outboundHeaderBlockStreamId == other.outboundHeaderBlockStreamId
-                && this.pendingControls == other.pendingControls
-                && this.pendingPrefaceFrames == other.pendingPrefaceFrames
-                && this.encoding == other.encoding
-                && this.decodedMessageStreamIds.equals(other.decodedMessageStreamIds);
+        return obj instanceof Http2FrameStatus other && this.inboundHeaderBlockStreamId == other.inboundHeaderBlockStreamId && this.outboundHeaderBlockStreamId == other.outboundHeaderBlockStreamId && this.pendingControls == other.pendingControls && this.pendingPrefaceFrames == other.pendingPrefaceFrames && this.encoding == other.encoding && this.decodedMessageStreamIds.equals(other.decodedMessageStreamIds);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(this.inboundHeaderBlockStreamId, this.outboundHeaderBlockStreamId, this.pendingControls,
-                this.pendingPrefaceFrames, this.encoding, this.decodedMessageStreamIds);
+        return Objects.hash(this.inboundHeaderBlockStreamId, this.outboundHeaderBlockStreamId, this.pendingControls, this.pendingPrefaceFrames, this.encoding, this.decodedMessageStreamIds);
     }
 
     @Override
     public String toString() {
-        return "Http2FrameStatus[inboundHeaderBlockStreamId=" + this.inboundHeaderBlockStreamId
-                + ", outboundHeaderBlockStreamId=" + this.outboundHeaderBlockStreamId
-                + ", pendingControls=" + this.pendingControls + ", pendingPrefaceFrames=" + this.pendingPrefaceFrames
-                + ", encoding=" + this.encoding + ", decodedMessageStreamIds=" + this.decodedMessageStreamIds + "]";
+        return "Http2FrameStatus[inboundHeaderBlockStreamId=" + this.inboundHeaderBlockStreamId + ", outboundHeaderBlockStreamId=" + this.outboundHeaderBlockStreamId + ", pendingControls=" + this.pendingControls + ", pendingPrefaceFrames=" + this.pendingPrefaceFrames + ", encoding=" + this.encoding + ", decodedMessageStreamIds=" + this.decodedMessageStreamIds + "]";
     }
 }

@@ -13,7 +13,6 @@ import java.util.List;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoConfig;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -166,7 +165,7 @@ public class Http1RequestLineOverflowTest extends AbstractHttpTest {
                 branch.addLastDecoder("aggregate", config, new HttpRequestAggregator());
             };
             if (routed) {
-                ProtoHelper.standard(config).nextDecoder("probe", new HttpRouteDecoder(LIMIT, 8192)).nextRouteAsStatic("route", new HttpAggregatorRoute(), routing -> routing.branchByInitializer(HttpRouteKey.BRANCH_H1, http)).config(stack);
+                stack.nextDecoder("probe", config, new HttpRouteDecoder(LIMIT, 8192)).nextRouteAsStatic("route", config, new HttpAggregatorRoute(), routing -> routing.branchByInitializer(HttpRouteKey.BRANCH_H1, http));
             } else {
                 http.config(stack);
             }

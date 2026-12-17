@@ -165,7 +165,7 @@ public class WebSocketOutboundBackpressureInteropTest {
                     ctx.addLast("extensions", new WebSocketExtensionDuplex());
                 } else if (!frameOutput) {
                     ctx.addLastEncoder("one-slot-output", slots, gate);
-                    ctx.addLastEncoder("messages", new WebSocketOutboundHandler(fragmentSize));
+                    ctx.addLastEncoder("messages", new WebSocketMessageEncoder(fragmentSize));
                 }
                 accepted.complete((NetChannel) ctx.getChannel());
             }, TcpProvider.newConfig());

@@ -355,7 +355,7 @@ public class HttpRequestDecoder implements ProtoHandler<ByteBuf, HttpObject> {
 
         // A peer's half-close does not cancel requests already handed to the application.
         if (!src.hasMore() && state.pendingError == null) {
-            if (httpCtx.responseMethod(false) == null) {
+            if (httpCtx.responseMethod(false) == null || context.getChannel().isOutputClosed()) {
                 context.fireEventRcv(SoInputCloseEvent.class, SoInputCloseEvent.INSTANCE);
             } else {
                 state.responseReadContext = context;

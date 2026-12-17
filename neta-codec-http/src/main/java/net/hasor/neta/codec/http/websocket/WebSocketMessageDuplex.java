@@ -13,21 +13,20 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 /**
  * Duplex wrapper that exposes the websocket message layer after the handshake.
  * <p>
- * It combines {@link WebSocketInboundHandler} and {@link WebSocketOutboundHandler}
+ * It combines {@link WebSocketMessageDecoder} and {@link WebSocketMessageEncoder}
  * so application handlers can work directly with {@link WebSocketMessage} objects.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-22
  */
 public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSocketMessage, WebSocketMessage, WebSocketFrame> {
-    private final WebSocketInboundHandler  inbound;
-    private final WebSocketOutboundHandler outbound;
+    private final WebSocketMessageDecoder decoder;
+    private final WebSocketMessageEncoder encoder;
 
     /**
      * Create a message duplexer with default inbound and outbound handlers.
      */
     public WebSocketMessageDuplex() {
-        this.inbound = new WebSocketInboundHandler();
-        this.outbound = new WebSocketOutboundHandler();
+        this(false, Integer.MAX_VALUE, 0);
     }
 
     /**
@@ -35,8 +34,7 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      * @param aggregateFragments whether fragmented inbound messages should be aggregated
      */
     public WebSocketMessageDuplex(boolean aggregateFragments) {
-        this.inbound = new WebSocketInboundHandler(aggregateFragments);
-        this.outbound = new WebSocketOutboundHandler();
+        this(aggregateFragments, Integer.MAX_VALUE, 0);
     }
 
     /**
@@ -45,8 +43,7 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      * @param maxMessagePayloadLength maximum allowed payload length per logical inbound message
      */
     public WebSocketMessageDuplex(boolean aggregateFragments, int maxMessagePayloadLength) {
-        this.inbound = new WebSocketInboundHandler(aggregateFragments, maxMessagePayloadLength);
-        this.outbound = new WebSocketOutboundHandler();
+        this(aggregateFragments, maxMessagePayloadLength, 0);
     }
 
     /**
@@ -54,8 +51,7 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      * @param maxFramePayloadLength maximum payload length per outbound frame
      */
     public WebSocketMessageDuplex(int maxFramePayloadLength) {
-        this.inbound = new WebSocketInboundHandler();
-        this.outbound = new WebSocketOutboundHandler(maxFramePayloadLength);
+        this(false, Integer.MAX_VALUE, maxFramePayloadLength);
     }
 
     /**
@@ -65,8 +61,8 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      * @param maxFramePayloadLength maximum payload length per outbound frame
      */
     public WebSocketMessageDuplex(boolean aggregateFragments, int maxMessagePayloadLength, int maxFramePayloadLength) {
-        this.inbound = new WebSocketInboundHandler(aggregateFragments, maxMessagePayloadLength);
-        this.outbound = new WebSocketOutboundHandler(maxFramePayloadLength);
+        this.decoder = new WebSocketMessageDecoder(aggregateFragments, maxMessagePayloadLength);
+        this.encoder = new WebSocketMessageEncoder(maxFramePayloadLength);
     }
 
     /**
@@ -74,8 +70,8 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      */
     @Override
     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {
-        this.inbound.onInit(name, rcvSize, context);
-        this.outbound.onInit(name, sndSize, context);
+        this.decoder.onInit(name, rcvSize, context);
+        this.encoder.onInit(name, sndSize, context);
     }
 
     /**
@@ -83,8 +79,8 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      */
     @Override
     public void onActive(ProtoContext context) throws Throwable {
-        this.inbound.onActive(context);
-        this.outbound.onActive(context);
+        this.decoder.onActive(context);
+        this.encoder.onActive(context);
     }
 
     /**
@@ -93,9 +89,9 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
     @Override
     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
         if (isRcv) {
-            return this.inbound.onEvent(context, event);
+            return this.decoder.onEvent(context, event);
         } else {
-            return this.outbound.onEvent(context, event);
+            return this.encoder.onEvent(context, event);
         }
     }
 
@@ -107,9 +103,9 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
             ProtoRcvQueue<WebSocketFrame> rcvUp, ProtoSndQueue<WebSocketMessage> rcvDown,//
             ProtoRcvQueue<WebSocketMessage> sndUp, ProtoSndQueue<WebSocketFrame> sndDown) throws Throwable {
         if (isRcv) {
-            return this.inbound.onMessage(context, rcvUp, rcvDown);
+            return this.decoder.onMessage(context, rcvUp, rcvDown);
         } else {
-            return this.outbound.onMessage(context, sndUp, sndDown);
+            return this.encoder.onMessage(context, sndUp, sndDown);
         }
     }
 
@@ -119,9 +115,9 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
     @Override
     public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) throws Throwable {
         if (isRcv) {
-            return this.inbound.onError(context, e, eh);
+            return this.decoder.onError(context, e, eh);
         } else {
-            return this.outbound.onError(context, e, eh);
+            return this.encoder.onError(context, e, eh);
         }
     }
 
@@ -130,7 +126,7 @@ public class WebSocketMessageDuplex implements ProtoDuplex<WebSocketFrame, WebSo
      */
     @Override
     public void onClose(ProtoContext context) {
-        this.inbound.onClose(context);
-        this.outbound.onClose(context);
+        this.decoder.onClose(context);
+        this.encoder.onClose(context);
     }
 }

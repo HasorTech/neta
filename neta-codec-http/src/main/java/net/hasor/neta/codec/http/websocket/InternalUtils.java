@@ -20,7 +20,10 @@ import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.SoUtils;
+import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.routing.PartitionKey;
+import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
@@ -45,6 +48,8 @@ final class InternalUtils {
     static void completeCloseHandshake(ProtoContext context) throws Throwable {
         if (resolveHttpVersion(context).majorVersion() == 2 && resolveHttpScope(context) == HttpScope.STREAM) {
             context.fireEventSnd(CloseOutputRequest.class, CloseOutputRequest.INSTANCE);
+        } else if (context.getChannel() instanceof QuicStreamChannel stream) {
+            stream.shutdownOutput();
         } else {
             executeCloseAction(context, WebSocketCloseType.TERMINATE);
         }
@@ -61,6 +66,17 @@ final class InternalUtils {
     }
 
     static void sendCloseReply(ProtoContext context, InternalWebSocketMessage reply, boolean abort) {
+        if (!abort && context.getChannel() instanceof QuicStreamChannel stream) {
+            // Finish this request stream once the CLOSE reply has reached the QUIC send queue.
+            reply.send(context).onFinal(sent -> {
+                if (sent.isCancelled() || sent.getCause() != null) {
+                    stream.close();
+                } else {
+                    stream.shutdownOutput();
+                }
+            });
+            return;
+        }
         if (resolveHttpVersion(context).majorVersion() != 2 || resolveHttpScope(context) != HttpScope.STREAM) {
             executeCloseAction(context, WebSocketCloseType.SEND_CLOSE_AND_TERMINATE, reply.send(context));
             return;
@@ -258,8 +274,9 @@ final class InternalUtils {
     static void executeCloseAction(ProtoContext context, WebSocketCloseType actionType, Future<?> future) {
         HttpVersion version = resolveHttpVersion(context);
         HttpScope scope = resolveHttpScope(context);
-        if (version.majorVersion() == 1 && scope == HttpScope.CONNECTION) {
-            executeHttp1ConnectionAction(context, actionType, future);
+        // HTTP/1 owns a TCP connection. HTTP/3 owns just the current QUIC request channel.
+        if ((version.majorVersion() == 1 && scope == HttpScope.CONNECTION) || (context != null && context.getChannel() instanceof QuicStreamChannel)) {
+            executeChannelAction(context, actionType, future);
         } else if (version.majorVersion() == 2 && scope == HttpScope.STREAM) {
             executeHttp2StreamAction(context, actionType, future);
         } else {
@@ -287,6 +304,9 @@ final class InternalUtils {
     }
 
     private static boolean isHttp2StreamMessage(ProtoContext context, HttpObject msg) {
+        if (context.getChannel() instanceof QuicStreamChannel) {
+            return false;
+        }
         if (resolveHttpScope(context) == HttpScope.STREAM) {
             return true;
         }
@@ -301,8 +321,13 @@ final class InternalUtils {
         return version != null && version.majorVersion() == 2;
     }
 
-    static boolean isStandardHttp2WebSocketRequest(HttpMessageParts request) {
-        if (request == null || request.protocolVersion() == null || request.protocolVersion().majorVersion() != 2) {
+    // Both HTTP/2 and HTTP/3 open a WebSocket tunnel with extended CONNECT.
+    static boolean supportsExtendedConnect(HttpVersion version) {
+        return version != null && (version.majorVersion() == 2 || version.majorVersion() == 3);
+    }
+
+    static boolean isWebSocketConnect(HttpMessageParts request) {
+        if (request == null || !supportsExtendedConnect(request.protocolVersion())) {
             return false;
         }
         if (!HttpMethod.CONNECT.equals(request.method())) {
@@ -312,8 +337,8 @@ final class InternalUtils {
         return StringUtils.equalsIgnoreCase(HttpHeaderValues.WEBSOCKET, request.header(HttpHeaderNames.PSEUDO_PROTOCOL));
     }
 
-    static boolean isSuccessfulHttp2WebSocketResponse(HttpMessageParts response) {
-        if (response == null || response.protocolVersion() == null || response.protocolVersion().majorVersion() != 2 || response.status() == null) {
+    static boolean isSuccessfulConnect(HttpMessageParts response) {
+        if (response == null || !supportsExtendedConnect(response.protocolVersion()) || response.status() == null) {
             return false;
         }
 
@@ -321,7 +346,7 @@ final class InternalUtils {
         return code >= 200 && code < 300;
     }
 
-    private static void executeHttp1ConnectionAction(ProtoContext context, WebSocketCloseType actionType, Future<?> future) {
+    private static void executeChannelAction(ProtoContext context, WebSocketCloseType actionType, Future<?> future) {
         if (context == null || context.getChannel() == null) {
             return;
         }
@@ -338,7 +363,7 @@ final class InternalUtils {
                 context.getChannel().close();
                 return;
             default:
-                unsupportedCloseAction(context, actionType, HttpVersion.HTTP_1_1, HttpScope.CONNECTION);
+                unsupportedCloseAction(context, actionType, resolveHttpVersion(context), resolveHttpScope(context));
         }
     }
 
@@ -389,7 +414,23 @@ final class InternalUtils {
         throw new IllegalStateException(message);
     }
 
+    // The caller passes a new reference. Only a successful offer transfers it to the queue.
+    static <T> boolean offerOwned(ProtoSndQueue<T> target, T value) {
+        boolean accepted = false;
+        try {
+            accepted = target.offerMessage(value);
+            return accepted;
+        } finally {
+            if (!accepted) {
+                SoUtils.release(value);
+            }
+        }
+    }
+
     static long resolveStreamId(ProtoContext context) {
+        if (context != null && context.getChannel() instanceof QuicStreamChannel stream) {
+            return stream.getStreamId();
+        }
         PartitionKey partitionKey = context != null ? PartitionKey.findKey(context) : null;
         if (partitionKey == null || PartitionKey.defaultKey().equals(partitionKey)) {
             return 0;

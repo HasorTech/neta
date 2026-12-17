@@ -761,7 +761,7 @@ class Http2ObjectEncoder implements ProtoHandler<HttpObject, Http2Frame> {
                     schemeSensitive |= uriSensitive;
                     host = absoluteTarget.authority();
                     if (authority != null && !StringUtils.equals(authority, host)) {
-                        if (host == null || !(StringUtils.equalsIgnoreCase("http", schemeName) || StringUtils.equalsIgnoreCase("https", schemeName))) {
+                        if (host == null || !StringUtils.equalsAnyIgnoreCase(schemeName, "http", "https")) {
                             throw new HttpProtocolStreamException(streamId, Http2ErrorCode.PROTOCOL_ERROR, "HTTP/2: conflicting absolute-target authority");
                         }
 

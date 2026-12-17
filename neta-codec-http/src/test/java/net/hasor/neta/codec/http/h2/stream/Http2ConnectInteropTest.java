@@ -558,7 +558,7 @@ public class Http2ConnectInteropTest {
                         }
                     });
                     if (routed) {
-                        ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", limits, new Http2ObjectPartitionSelector(), parts -> {
+                        ctx.nextPartition("streams", limits, new Http2ObjectPartitionSelector(), parts -> {
                             partitions = parts.control();
                             Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                             parts.policy(policy).byDefault(control -> control.addLast("lifecycle", new Http2ObjectStreamManager(partitions, policy))).byInitializer(partition -> {
@@ -592,17 +592,20 @@ public class Http2ConnectInteropTest {
                                         closed.get(this.stream).incrementAndGet();
                                     }
                                 });
-                                partition.addLast("response-kind", limits, ProtoHelper.<HttpObject, HttpObject>typedRoutingAsStatic((context, src, dst) -> {
+                                partition.<HttpObject, HttpObject>nextRouteAsStatic("response-kind", limits, (context, src, dst) -> {
                                     int id = Integer.parseInt(PartitionKey.findKey(context).getKey());
                                     HttpMethod method = methods.get(id);
                                     assertNotNull(method, "missing caller request metadata");
                                     return HttpMethod.CONNECT.equals(method) ? "tunnel" : "message";
-                                }).branchByInitializer("tunnel", capture).branchByInitializer("message", leaf -> {
-                                    leaf.addLastDecoder("aggregate", limits, new HttpResponseAggregator(262144));
-                                    capture.config(leaf);
-                                }).build());
+                                }, routes -> {
+                                    routes.branchByInitializer("tunnel", capture);
+                                    routes.branchByInitializer("message", leaf -> {
+                                        leaf.addLastDecoder("aggregate", limits, new HttpResponseAggregator(262144));
+                                        capture.config(leaf);
+                                    });
+                                });
                             });
-                        }).build().config(ctx);
+                        });
                     } else {
                         capture.config(ctx);
                     }

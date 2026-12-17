@@ -47,27 +47,13 @@ import net.hasor.neta.codec.ssl.SslProtocol;
  * </ul>
  * <p>
  * Typical usage example:
- * <pre>
- *   ProtoRoutingBuilder&lt;ByteBuf, ByteBuf&gt; alpn = ProtoHelper.typedRoutingAsStatic(new Http2OverTlsRoute());
- *   alpn.branchByInitializer(HttpRouteKey.BRANCH_H2, branch -&gt; {
- *       branch.addLast("h2-frame", new Http2FrameDuplex(true));
- *       branch.addLast("h2-object", new Http2ObjectDuplex(true));
- *       branch.nextPartition("h2-stream", new Http2ObjectPartitionSelector(), partition -&gt; {
- *           Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
- *           partition.policy(policy).byDefault(controlCtx -&gt;
- *               controlCtx.addLast("h2-lifecycle", new Http2ObjectStreamManager(partition.control(), policy)))
- *               .byInitializer(partitionCtx -&gt; partitionCtx.addLast("h2-aggregator", new HttpServerDuplexeAggregator(1048576)));
- *       });
- *       branch.addLastDecoder("h2-handler", new HttpDispatchHandler(true));
- *   });
- *   alpn.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -&gt; {
- *       branch.addLast("http-codec", new HttpServerDuplexe(4096, 8192, 8192));
- *       branch.addLastDecoder("http-aggregator", new HttpRequestAggregator(1048576));
- *       branch.addLastDecoder("http-handler", new HttpDispatchHandler(true));
- *   });
- *   ctx.addLast("ssl", new SslDuplex(sslConfig));
- *   ctx.addLast("alpn-router", alpn.build());
- * </pre>
+ * <pre>{@code
+ *   ctx.nextDuplex("ssl", new SslDuplex(sslConfig))
+ *      .nextRouteAsStatic("alpn-router", new Http2OverTlsRoute(), routes -> {
+ *          routes.branchByInitializer(BRANCH_H1, HttpBoot.server().http1().onHttp(application).build());
+ *          routes.branchByInitializer(BRANCH_H2, HttpBoot.server().http2().onHttp(application).build());
+ *      });
+ * }</pre>
  * <p>
  * This selector applies to TLS entries that use the ALPN result as the only routing signal.
  * {@link HttpAggregatorOverTlsRoute} uses the same ALPN-only selection for HTTPS entries.
@@ -94,7 +80,7 @@ public class Http2OverTlsRoute implements ProtoRoutingDataSelector<ByteBuf, Byte
         String branch;
         if (StringUtils.equals("h2", protocol)) {
             String tlsProtocol = sslCtx.getProtocol();
-            if (!StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, tlsProtocol) && !StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, tlsProtocol)) {
+            if (!StringUtils.equalsAnyIgnoreCase(tlsProtocol, SslProtocol.TLS_v1_2, SslProtocol.TLS_v1_3)) {
                 context.getChannel().close();
                 throw new IllegalStateException("HTTP/2 requires TLS 1.2 or later; negotiated " + tlsProtocol);
             }

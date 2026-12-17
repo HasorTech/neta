@@ -47,7 +47,7 @@ final class Http2TlsSupport {
         }
 
         String protocol = ssl.getProtocol();
-        if (!StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_2, protocol) && !StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol)) {
+        if (!StringUtils.equalsAnyIgnoreCase(protocol, SslProtocol.TLS_v1_2, SslProtocol.TLS_v1_3)) {
             throw rejectTls(context, "HTTP/2 requires TLS 1.2 or later; negotiated " + protocol);
         }
 

@@ -91,7 +91,7 @@ public class WebSocketInboundBackpressureTest {
     }
 
     private void verifyCloseEvent(boolean pending) throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler(this.aggregate, 128);
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder(this.aggregate, 128);
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(1);
         Output dst = new Output();
 
@@ -120,7 +120,7 @@ public class WebSocketInboundBackpressureTest {
     }
 
     private void verifyEof(boolean duplex, boolean partial) throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler(this.aggregate, 128);
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder(this.aggregate, 128);
         WebSocketMessageDuplex pair = new WebSocketMessageDuplex(this.aggregate, 128);
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(1);
         Output dst = new Output();
@@ -172,7 +172,7 @@ public class WebSocketInboundBackpressureTest {
     }
 
     private void verify(boolean reject, boolean prefilled, boolean closeEarly, boolean throwing) throws Throwable {
-        WebSocketInboundHandler handler = new WebSocketInboundHandler(this.aggregate, 128);
+        WebSocketMessageDecoder handler = new WebSocketMessageDecoder(this.aggregate, 128);
         ProtoQueue<WebSocketFrame> src = new ProtoQueue<>(4);
         Output dst = new Output();
         List<ByteBuf> payloads = new ArrayList<>();

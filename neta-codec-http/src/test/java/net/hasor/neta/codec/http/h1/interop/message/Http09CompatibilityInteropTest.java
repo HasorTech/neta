@@ -320,9 +320,9 @@ public class Http09CompatibilityInteropTest extends AbstractHttpTest {
                     if (tls == null) {
                         stack.addLastDecoder("http-probe", limits(), new HttpRouteDecoder());
                     }
-                    ProtoHelper.standard(limits()).nextRouteAsStatic("route", tls == null ? new HttpAggregatorRoute() : new HttpAggregatorOverTlsRoute(), routing -> {
+                    stack.nextRouteAsStatic("route", limits(), tls == null ? new HttpAggregatorRoute() : new HttpAggregatorOverTlsRoute(), routing -> {
                         routing.branchByInitializer(HttpRouteKey.BRANCH_H1, branch -> installHttp(branch, staged));
-                    }).config(stack);
+                    });
                 } else {
                     installHttp(stack, staged);
                 }

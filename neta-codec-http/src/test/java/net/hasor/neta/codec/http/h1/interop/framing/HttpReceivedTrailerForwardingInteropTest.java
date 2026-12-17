@@ -434,20 +434,20 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
     private record Destination(NetChannel channel, long stream) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Destination other && Objects.equals(this.channel, other.channel) && this.stream == other.stream;
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Objects.hashCode(this.channel);
-                hash = 31 * hash + Long.hashCode(this.stream);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Destination[channel=" + this.channel + ", stream=" + this.stream + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Destination other && Objects.equals(this.channel, other.channel) && this.stream == other.stream;
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(this.channel);
+            hash = 31 * hash + Long.hashCode(this.stream);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Destination[channel=" + this.channel + ", stream=" + this.stream + "]";
+        }
+    }
 }

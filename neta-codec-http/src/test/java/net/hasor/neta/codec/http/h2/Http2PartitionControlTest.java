@@ -510,7 +510,7 @@ public class Http2PartitionControlTest extends AbstractHttp2Test {
             this.pipe = openVirtualPipe(this.manager, ctx -> {
                 this.root = ctx;
                 ctx.addLast("http2", config, new Http2ObjectDuplex(false));
-                ProtoHelper.typed(HttpObject.class, HttpObject.class).nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
+                ctx.nextPartition("streams", config, new Http2ObjectPartitionSelector(), parts -> {
                     this.control = parts.control();
                     Http2ObjectPartitionPolicy policy = new Http2ObjectPartitionPolicy();
                     parts.policy(policy).byDefault(defaultCtx -> {
@@ -519,12 +519,12 @@ public class Http2PartitionControlTest extends AbstractHttp2Test {
                         }
                     }).byInitializer(child -> {
                         if (nested) {
-                            child.addLast("nested", config, ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault("leaf", leaf).build());
+                            child.nextRouteAsStatic("nested", config, "leaf", routes -> routes.branchByInitializer("leaf", leaf));
                         } else {
                             leaf.config(child);
                         }
                     });
-                }).build().config(ctx);
+                });
             }, VrtSoConfig.asClient());
             this.connection = this.pipe.channel().findProtoContext(Http2DecoderContent.class);
             free(receiveAndOutBound(this.pipe, Http2Frame.settings(0, new byte[0])));

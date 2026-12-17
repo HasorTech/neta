@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -20,6 +21,8 @@ import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.h2.Http2Context;
+import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
+import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import net.hasor.neta.codec.http.websocket.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -95,6 +98,41 @@ class HttpBootTest {
 
             assertEquals(HttpVersion.HTTP_2_0, HttpBoot.whenProtocolReady(channel).get(5, TimeUnit.SECONDS));
             assertTrue(channel.findProtoContext(Http2Context.class).whenPeerSettingsReceived().isDone());
+        }
+    }
+
+    @Test
+    void reusedHttp2StreamsKeepTheSameStreamIdSeparateAcrossConnections() throws Exception {
+        var peers = new ArrayBlockingQueue<SocketAddress>(2);
+        ProtoHandler<HttpObject, Object> observe = (context, source, target) -> {
+            while (source.hasMore()) {
+                if (source.peekMessage() instanceof HttpRequest) {
+                    peers.add(context.getChannel().getRemoteAddr());
+                }
+                source.skipMessage(1);
+            }
+            return ProtoStatus.Next;
+        };
+        var streams = HttpBoot.http2Streams(stream -> stream.addLastDecoder("observe", observe));
+        ProtoInitializer server = ctx -> {
+            ctx.nextDuplex("frames", new Http2FrameDuplex(true))//
+                    .nextDuplex("objects", new Http2ObjectDuplex(true))//
+                    .nextInitializer(streams);
+        };
+        var client = HttpBoot.client().http2().onHttp(ctx -> ctx.addLastDecoder("reply", new HttpResponseAggregator(4096))).build();
+
+        try (var manager = new NetManager()) {
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, TcpProvider.newConfig());
+            // 第一条连接暂不回复，让两个连接的流 1 同时存活。
+            for (int i = 0; i < 2; i++) {
+                var channel = manager.connectSync(listener.getLocalAddr(), client, TcpProvider.newConfig());
+                HttpBoot.whenProtocolReady(channel).get(5, TimeUnit.SECONDS);
+                var request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.GET, "/");
+                request.scheme("http");
+                request.setHeader(HttpHeaderNames.HOST, "localhost");
+                channel.sendData(request.streamId(1)).get(5, TimeUnit.SECONDS);
+                assertEquals(channel.getLocalAddr(), peers.poll(5, TimeUnit.SECONDS));
+            }
         }
     }
 
@@ -204,6 +242,47 @@ class HttpBootTest {
                 }
                 assertEquals(first, received.poll(5, TimeUnit.SECONDS));
                 assertTrue(received.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void applicationCloseBypassesTheBinaryCodecAndOnlyEndsItsOwnHttp2Stream() throws Exception {
+        var server = HttpBoot.server().http2().webSocket(ws -> ws.messageMode(true)).onWebSocket(ctx -> {
+            ctx.addLast(new WebSocketMessageByteBufDuplex());
+            ctx.addLastDecoder("close", (ProtoHandler<ByteBuf, Object>) (context, source, target) -> {
+                while (source.hasMore()) {
+                    source.takeMessage().release();
+                    context.fireEventSnd(WebSocketCloseEvent.class, new WebSocketCloseEvent(1000, "done"));
+                }
+                return ProtoStatus.Next;
+            });
+        }).build();
+        var client = HttpBoot.client().http2().webSocket(ws -> ws.messageMode(true)).onWebSocket(ctx -> {
+        }).build();
+
+        try (NetManager manager = new NetManager()) {
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, TcpProvider.newConfig());
+            var channel = manager.connectSync(listener.getLocalAddr(), client, TcpProvider.newConfig());
+            HttpBoot.whenProtocolReady(channel).get(5, TimeUnit.SECONDS);
+            var closed = new ArrayBlockingQueue<String>(2);
+            for (long id : new long[] { 1, 3 }) {
+                var opened = new CountDownLatch(1);
+                channel.subscribeEvent(p -> {
+                    if (p.getEvent().getData() instanceof WebSocketHandshakeEvent event && event.streamId() == id) {
+                        opened.countDown();
+                    } else if (p.getEvent().getData() instanceof WebSocketCloseEvent event && event.streamId() == id) {
+                        closed.add(id + " " + event.statusCode() + " " + event.reason());
+                    }
+                });
+                channel.sendData(WebSocketUtils.createHttp2Handshake(WebSocketVersion.V13, "ws://localhost/mqtt").streamId(id));
+                assertTrue(opened.await(5, TimeUnit.SECONDS));
+            }
+
+            for (long id : new long[] { 3, 1 }) {
+                channel.sendData(WebSocketUtils.binaryMessage(ByteBuf.wrap(new byte[] { 1 })).streamId(id));
+                assertEquals(id + " 1000 done", closed.poll(5, TimeUnit.SECONDS));
+                assertFalse(channel.isClose());
             }
         }
     }

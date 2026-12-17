@@ -127,7 +127,7 @@ public class WebSocketMessageLimitTest {
                         return ProtoStatus.Next;
                     }
                 });
-                ctx.addLastDecoder("messages", new WebSocketInboundHandler(aggregate, limit));
+                ctx.addLastDecoder("messages", new WebSocketMessageDecoder(aggregate, limit));
                 ctx.addLastDecoder("application", new ProtoHandler<WebSocketMessage, Object>() {
                     @Override
                     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<WebSocketMessage> src, ProtoSndQueue<Object> dst) {

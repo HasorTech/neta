@@ -46,7 +46,6 @@ public class HttpHeaderLineScannerTest {
                     assertFalse(src.hasMore(), "input slot was retained at " + i);
                 }
 
-
                 scanner.reset();
 
                 assertEquals(3, entries.size());

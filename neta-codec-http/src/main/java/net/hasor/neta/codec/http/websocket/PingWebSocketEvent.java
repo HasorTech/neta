@@ -15,8 +15,8 @@ import net.hasor.neta.codec.http.AbstractHttpEvent;
  * This event is not produced automatically by inbound network frames. Instead,
  * it is actively published by business code or an upstream protocol handler,
  * then intercepted by
- * {@link WebSocketInboundHandler#onEvent(net.hasor.neta.channel.ProtoContext, net.hasor.neta.channel.SoEvent)}
- * or {@link WebSocketOutboundHandler#onEvent(net.hasor.neta.channel.ProtoContext, net.hasor.neta.channel.SoEvent)}
+ * {@link WebSocketMessageDecoder#onEvent(net.hasor.neta.channel.ProtoContext, net.hasor.neta.channel.SoEvent)}
+ * or {@link WebSocketMessageEncoder#onEvent(net.hasor.neta.channel.ProtoContext, net.hasor.neta.channel.SoEvent)}
  * and converted into an actual ping control message.
  * </p>
  * <p>

@@ -45,8 +45,7 @@ public class HttpContextPublicationTest extends AbstractHttpTest {
     }
 
     private static boolean hasMessageProgress(HttpContext state) {
-        return state.sentRequests() != state.receivedResponses() || state.receivedRequests() != state.publishedResponses()
-                || state.decodingRequest() || state.decodingResponse() || state.encodingRequest() || state.encodingResponse();
+        return state.sentRequests() != state.receivedResponses() || state.receivedRequests() != state.publishedResponses() || state.decodingRequest() || state.decodingResponse() || state.encodingRequest() || state.encodingResponse();
     }
 
     private static DefaultFullHttpResponse emptyResponse() {

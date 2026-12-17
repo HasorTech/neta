@@ -118,7 +118,7 @@ public class WebSocketHttp2InputEndTest extends AbstractWebSocketTest {
                 ctx.context(HttpScope.class, HttpScope.STREAM);
                 ctx.context(PartitionKey.class, PartitionKey.newKey(3));
             }, VrtSoConfig.asClient());
-            WebSocketInboundHandler handler = new WebSocketInboundHandler(true, 1024);
+            WebSocketMessageDecoder handler = new WebSocketMessageDecoder(true, 1024);
             AtomicInteger cleared = new AtomicInteger();
 
             try {

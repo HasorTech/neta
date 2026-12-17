@@ -147,7 +147,7 @@ public class HttpDecoderInputBoundaryTest extends AbstractHttpTest {
                         boolean sawHeader = false;
 
                         for (HttpObject item : out) {
-                            if (item instanceof HttpHeaders headers && ((HttpHeaders) item).containsHeader("Xxxxxxxxxxxxxx")) {
+                            if (item instanceof HttpHeaders headers && headers.containsHeader("Xxxxxxxxxxxxxx")) {
                                 assertEquals("invalid", headers.getString("Xxxxxxxxxxxxxx"));
                                 assertEquals(chunked ? null : "3", headers.getString("content-length"));
                                 sawHeader = true;

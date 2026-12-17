@@ -35,7 +35,7 @@ import net.hasor.neta.codec.http.headers.HttpFieldSyntax;
  * @version : 2026-02-28
  */
 class HttpContextImpl implements HttpContext {
-    enum ResponsePublished {
+    enum ResumeInput {
         INSTANCE
     }
 
@@ -172,12 +172,10 @@ class HttpContextImpl implements HttpContext {
         if (this.connectReadContext != null && (!this.connectRequestPending || this.requestInputClosed)) {
             ProtoContext reader = this.connectReadContext;
             this.connectReadContext = null;
-            reader.fireEventRcv(ResponsePublished.class, ResponsePublished.INSTANCE);
+            reader.fireEventRcv(ResumeInput.class, ResumeInput.INSTANCE);
         }
         if (this.req.responseReadContext != null && (this.req.pendingError == null ? this.responseMethod(false) == null : this.req.pendingErrorSequence <= this.publishedResponseCount)) {
-            ProtoContext reader = this.req.responseReadContext;
-            this.req.responseReadContext = null;
-            reader.fireEventRcv(ResponsePublished.class, ResponsePublished.INSTANCE);
+            this.resumeRequestInput();
         }
 
         if (this.responseWaiters != null) {
@@ -186,6 +184,12 @@ class HttpContextImpl implements HttpContext {
                 waiter.resumeIfResponseReady(this.publishedResponseCount);
             }
         }
+    }
+
+    void resumeRequestInput() throws Throwable {
+        ProtoContext reader = this.req.responseReadContext;
+        this.req.responseReadContext = null;
+        reader.fireEventRcv(ResumeInput.class, ResumeInput.INSTANCE);
     }
 
     boolean awaitConnectResponse(ProtoContext context, boolean bufferedInput) {
@@ -1558,7 +1562,7 @@ class HttpContextImpl implements HttpContext {
         void checkTraceFields(HttpHeaders headers) {
             if (HttpMethod.TRACE.equals(this.requestMethod)) {
                 headers.forEachHeader((name, value, sensitive) -> {
-                    if (sensitive || StringUtils.equalsIgnoreCase(HttpHeaderNames.AUTHORIZATION, name) || StringUtils.equalsIgnoreCase(HttpHeaderNames.PROXY_AUTHORIZATION, name) || StringUtils.equalsIgnoreCase(HttpHeaderNames.COOKIE, name)) {
+                    if (sensitive || StringUtils.equalsAnyIgnoreCase(name, HttpHeaderNames.AUTHORIZATION, HttpHeaderNames.PROXY_AUTHORIZATION, HttpHeaderNames.COOKIE)) {
                         throw new HttpProtocolStateException("TRACE requests must not contain sensitive fields");
                     }
                 });

@@ -946,74 +946,74 @@ public class Http2SensitiveForwardingInteropTest extends AbstractHttpTest {
     private record WireField(String name, String value, boolean sensitive) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof WireField other && Objects.equals(this.name, other.name) && Objects.equals(this.value, other.value) && this.sensitive == other.sensitive;
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Objects.hashCode(this.name);
-                hash = 31 * hash + Objects.hashCode(this.value);
-                hash = 31 * hash + Boolean.hashCode(this.sensitive);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "WireField[name=" + this.name + ", value=" + this.value + ", sensitive=" + this.sensitive + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof WireField other && Objects.equals(this.name, other.name) && Objects.equals(this.value, other.value) && this.sensitive == other.sensitive;
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(this.name);
+            hash = 31 * hash + Objects.hashCode(this.value);
+            hash = 31 * hash + Boolean.hashCode(this.sensitive);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "WireField[name=" + this.name + ", value=" + this.value + ", sensitive=" + this.sensitive + "]";
+        }
+    }
 
     private record WireBlock(long stream, List<WireField> fields) {
 
         private void assertField(String name, String value, boolean... sensitivity) {
-                assertFields(name, Collections.nCopies(sensitivity.length, value), sensitivity);
-            }
+            assertFields(name, Collections.nCopies(sensitivity.length, value), sensitivity);
+        }
 
-            private void assertFields(String name, List<String> values, boolean... sensitivity) {
-                List<WireField> matching = this.fields.stream().filter(field -> StringUtils.equals(field.name, name)).toList();
-                assertEquals(values, matching.stream().map(WireField::value).toList(), name);
-                assertEquals(sensitivity.length, matching.size(), name);
-                for (int i = 0; i < sensitivity.length; i++) {
-                    assertEquals(sensitivity[i], matching.get(i).sensitive, name + "[" + i + "]");
-                }
-            }
-
-            private void assertRegular(boolean request, boolean sensitive, boolean trailers) {
-                assertField("x-private", "repeat-value", sensitive);
-                assertField("x-repeat", "same", false, sensitive);
-                if (!request) {
-                    assertFields("authentication-info", AUTHENTICATION_INFO, false, sensitive);
-                }
-                if (!trailers) {
-                    assertField("content-type", "text/plain", sensitive);
-                    if (request) {
-                        assertField("cookie", "public=one; private=two", sensitive);
-                        assertField("authorization", CREDENTIALS, true);
-                    } else {
-                        assertFields("set-cookie", List.of("public=one", "private=two"), false, sensitive);
-                        assertFields("www-authenticate", CHALLENGES, false, sensitive);
-                    }
-                }
-            }
-
-            @Override
-            public boolean equals(Object obj) {
-                return obj instanceof WireBlock other && this.stream == other.stream && Objects.equals(this.fields, other.fields);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Long.hashCode(this.stream);
-                hash = 31 * hash + Objects.hashCode(this.fields);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "WireBlock[stream=" + this.stream + ", fields=" + this.fields + "]";
+        private void assertFields(String name, List<String> values, boolean... sensitivity) {
+            List<WireField> matching = this.fields.stream().filter(field -> StringUtils.equals(field.name, name)).toList();
+            assertEquals(values, matching.stream().map(WireField::value).toList(), name);
+            assertEquals(sensitivity.length, matching.size(), name);
+            for (int i = 0; i < sensitivity.length; i++) {
+                assertEquals(sensitivity[i], matching.get(i).sensitive, name + "[" + i + "]");
             }
         }
+
+        private void assertRegular(boolean request, boolean sensitive, boolean trailers) {
+            assertField("x-private", "repeat-value", sensitive);
+            assertField("x-repeat", "same", false, sensitive);
+            if (!request) {
+                assertFields("authentication-info", AUTHENTICATION_INFO, false, sensitive);
+            }
+            if (!trailers) {
+                assertField("content-type", "text/plain", sensitive);
+                if (request) {
+                    assertField("cookie", "public=one; private=two", sensitive);
+                    assertField("authorization", CREDENTIALS, true);
+                } else {
+                    assertFields("set-cookie", List.of("public=one", "private=two"), false, sensitive);
+                    assertFields("www-authenticate", CHALLENGES, false, sensitive);
+                }
+            }
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj instanceof WireBlock other && this.stream == other.stream && Objects.equals(this.fields, other.fields);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(this.stream);
+            hash = 31 * hash + Objects.hashCode(this.fields);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "WireBlock[stream=" + this.stream + ", fields=" + this.fields + "]";
+        }
+    }
 
     /** Inspect representation bits using Jetty's integer/string decoders and table implementation. */
     private static final class WireCapture implements ProtoHandler<Http2Frame, Http2Frame> {

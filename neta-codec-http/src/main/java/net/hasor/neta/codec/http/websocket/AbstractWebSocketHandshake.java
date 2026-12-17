@@ -297,8 +297,12 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
 
     private static WebSocketRegistryKey resolveEndpointKey(ProtoContext context, long streamId) {
         HttpScope scope = InternalUtils.resolveHttpScope(context);
-        PartitionKey partitionKey = PartitionKey.findKey(context);
         HttpVersion httpVersion = context != null ? context.context(HttpVersion.class) : null;
+        // HTTP/3 already has a separate registry on each QUIC request channel, including stream 0.
+        if (httpVersion != null && httpVersion.majorVersion() == 3) {
+            return WebSocketRegistryKey.connectionScope();
+        }
+        PartitionKey partitionKey = PartitionKey.findKey(context);
         boolean streamScopedPartition = partitionKey != null && !PartitionKey.defaultKey().equals(partitionKey);
         boolean streamScopedHttp = httpVersion != null && httpVersion.majorVersion() >= 2;
         if (streamId > 0 && (scope == HttpScope.STREAM || streamScopedPartition || streamScopedHttp)) {
@@ -407,15 +411,15 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
      * @return detected version, or {@code null} if it cannot be recognized
      */
     protected final WebSocketVersion detectVersion(HttpMessageParts request) {
-        return detectVersion(request, InternalUtils.isStandardHttp2WebSocketRequest(request));
+        return detectVersion(request, InternalUtils.isWebSocketConnect(request));
     }
 
-    protected final WebSocketVersion detectVersion(HttpMessageParts request, boolean standardHttp2) {
+    protected final WebSocketVersion detectVersion(HttpMessageParts request, boolean extendedConnect) {
         if (request == null) {
             return null;
         }
 
-        if (standardHttp2) {
+        if (extendedConnect) {
             String wsVersion = normalizeHeaderValue(request.header(HttpHeaderNames.SEC_WEBSOCKET_VERSION));
             if (wsVersion == null) {
                 return null;

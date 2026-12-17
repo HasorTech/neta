@@ -153,7 +153,7 @@ public class WebSocketHttp2ClosingTest extends AbstractWebSocketTest {
                         return ProtoStatus.Next;
                     }
                 });
-                ctx.addLastEncoder("messages", new WebSocketOutboundHandler());
+                ctx.addLastEncoder("messages", new WebSocketMessageEncoder());
             }, VrtSoConfig.asServer());
 
             WebSocketExtensionDuplex extension = new WebSocketExtensionDuplex();

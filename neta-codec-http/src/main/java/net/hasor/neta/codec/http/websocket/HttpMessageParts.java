@@ -247,7 +247,7 @@ final class HttpMessageParts {
     }
 
     boolean isHandshakeRequest() {
-        if (InternalUtils.isStandardHttp2WebSocketRequest(this)) {
+        if (InternalUtils.isWebSocketConnect(this)) {
             return true;
         }
 
