@@ -1694,7 +1694,11 @@ public class QuicApplicationRecoveryTest {
             recovery.onFinal(ignored -> {
                 throw new AssertionError("recovery listener");
             });
-            f.transport.close();
+            // Keep the recovery task pending until close cancels it. Otherwise it can
+            // observe the closed connection and finish normally before cancellation.
+            synchronized (f.transport) {
+                f.transport.close();
+            }
             assertTrue(idle.isCancelled());
             assertTrue(recovery.isCancelled());
             assertTrue(ping.isDone());

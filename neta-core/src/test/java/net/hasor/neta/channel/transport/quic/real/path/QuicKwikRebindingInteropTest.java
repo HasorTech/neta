@@ -149,10 +149,11 @@ class QuicKwikRebindingInteropTest {
                 trace.sendAndAwaitAck(peer, new PingFrame());
                 assertTrue(trace.tokens.isEmpty());
                 if (move == Move.DISABLED) {
+                    // isClose() can become true before the transport releases retired paths.
+                    var closed = new CompletableFuture<Void>();
+                    channel.onClose(ignored -> closed.complete(null));
                     peer.close();
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-                    while (!channel.isClose() && System.nanoTime() < deadline)
-                        Thread.sleep(5);
+                    closed.get(3, TimeUnit.SECONDS);
                     assertTrue(channel.isClose());
                     QuicPathTestSupport.assertRetiredPathsReleased(channel);
                 }

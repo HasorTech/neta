@@ -170,8 +170,18 @@ class QuicKwikDatagramLossInteropTest {
         assertEquals(12_000, channel.getQuicMonitor().getCongestionWindow());
         assertTrue(channel.getQuicMonitor().getBytesInFlight() > 12_000);
         trace.socket.release();
-        for (var write : writes)
+        for (var write : writes) {
             write.get(5, TimeUnit.SECONDS);
+        }
+
+        // A completed write only means the datagram was sent. Wait for ACKs to free
+        // one packet in the congestion window before sending the final PING.
+        var monitor = channel.getQuicMonitor();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (monitor.getCongestionWindow() - monitor.getBytesInFlight() < 1200 && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        assertTrue(monitor.getCongestionWindow() - monitor.getBytesInFlight() >= 1200, "no send credit after releasing ACKs");
         channel.ping(2000).get(3, TimeUnit.SECONDS);
     }
 

@@ -120,6 +120,13 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
         int consumed = 0;
         if (OpenSslNative.pendingOutput(this.handle) == 0) {
             if (this.outboundClosing) {
+                // Before the initial handshake completes there is no session to shut down.
+                // OpenSSL rejects SSL_shutdown in this state, even after draining ClientHello.
+                if (!this.ready && (OpenSslNative.state(this.handle) & 1) == 0) {
+                    this.outboundClosed = true;
+                    this.status = HandshakeStatus.NOT_HANDSHAKING;
+                    return result(Status.CLOSED, this.status, 0, 0);
+                }
                 OpenSslNative.shutdown(this.handle);
             } else if (this.handshaking) {
                 if (this.status == HandshakeStatus.NEED_UNWRAP) {
