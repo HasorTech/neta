@@ -53,8 +53,7 @@ public class EventStopExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDuplex("A", new Node())//
                 .nextDuplex("B", new Node())//
@@ -64,7 +63,7 @@ public class EventStopExample {
                         context.sendData("echo:" + source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static final class Node implements ProtoDuplex<String, String, String, String> {

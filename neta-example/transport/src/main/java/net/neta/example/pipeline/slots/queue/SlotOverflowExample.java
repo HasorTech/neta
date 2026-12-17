@@ -67,9 +67,7 @@ public class SlotOverflowExample {
         var limit = new ProtoConfig();
         limit.setSndSlotSize(2);
 
-        return pip -> ProtoHelper.standard()//
-                .nextEncoder("text", limit, new StringEncoder(StandardCharsets.UTF_8))//
-                .config(pip);
+        return pip -> pip.nextEncoder("text", limit, new StringEncoder(StandardCharsets.UTF_8));
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

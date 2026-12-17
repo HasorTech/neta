@@ -63,12 +63,11 @@ public class PartEventByKeyExample {
                 }
             });
             pt.configDuplexer(null, b -> {
-                b.addLastDecoder("sum", new Sum());
+                b.nextDecoder("sum", new Sum());
             }, null);
 
             ProtoPartitionControl control = pt.getControl();
-            ProtoHelper.standard()//
-                    .nextDecoder("lines", new LineBasedFrameHandler(128))//
+            pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                     .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                     .nextDuplex("partition", pt)//
                     .nextDecoder("query", (context, source, target) -> {
@@ -87,7 +86,7 @@ public class PartEventByKeyExample {
                             }
                         }
                         return ProtoStatus.Next;
-                    }).config(pip);
+                    });
         };
     }
 

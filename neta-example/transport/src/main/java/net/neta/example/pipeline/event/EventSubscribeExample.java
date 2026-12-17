@@ -64,8 +64,7 @@ public class EventSubscribeExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("A", (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
@@ -79,8 +78,7 @@ public class EventSubscribeExample {
                     }
                     return ProtoStatus.Next;
                 }).nextDecoder("B", new Filter())//
-                .nextDecoder("C", new Reply())//
-                .config(pip);
+                .nextDecoder("C", new Reply());
     }
 
     private static final class Filter implements ProtoHandler<String, String> {

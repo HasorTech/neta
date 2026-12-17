@@ -23,10 +23,9 @@ public class PlainHttp1Client {
         var soConfig = TcpProvider.newConfig();
 
         //
-        ProtoInitializer initializer = ctx -> {
-            ctx.addLast("http1", new HttpClientDuplex());
+        ProtoInitializer initializer = HttpBoot.client().http1().onHttp(ctx -> {
             ctx.addLast("aggregator", new HttpClientDuplexAggregator(1_048_576));
-        };
+        }).build();
 
         //
         try (var peer = TomcatServer.startHttp1(false); NetManager neta = new NetManager()) {

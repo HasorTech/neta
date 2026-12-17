@@ -54,8 +54,7 @@ public class RouteNextTickExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", "plain", r -> {
                     ProtoRoutingControl control = r.control();
@@ -76,7 +75,7 @@ public class RouteNextTickExample {
                     }).branch("prefix", b -> {
                         b.nextDecoder("reply", new Prefix(control));
                     });
-                }).config(pip);
+                });
     }
 
     private static final class Prefix implements ProtoHandler<String, String> {

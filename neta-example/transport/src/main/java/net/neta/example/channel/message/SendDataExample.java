@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringEncoder;
@@ -49,7 +48,7 @@ public class SendDataExample {
     }
 
     private static ProtoInitializer textEncoder() {
-        return ProtoHelper.standard().nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8)).build();
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
     }
 
     private static ServerSocket startServer() throws IOException {

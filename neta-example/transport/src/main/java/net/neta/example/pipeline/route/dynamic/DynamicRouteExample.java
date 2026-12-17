@@ -47,8 +47,7 @@ public class DynamicRouteExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsRealtime("route", (context, incoming, outgoing) -> {
                     // 只查看队首消息，留给分支消费。连接激活时还没有数据。
@@ -66,7 +65,7 @@ public class DynamicRouteExample {
                     }).branch("B", b -> {
                         b.nextDecoder("reply", reply("B"));
                     });
-                }).config(pip);
+                });
     }
 
     private static ProtoHandler<String, String> reply(String route) {

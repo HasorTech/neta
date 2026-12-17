@@ -13,7 +13,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LineBasedFrameHandler;
@@ -44,8 +47,7 @@ public class RouteSwitchExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", "before", routes -> {
                     ProtoRoutingControl control = routes.control();
@@ -65,7 +67,7 @@ public class RouteSwitchExample {
                             return ProtoStatus.Next;
                         });
                     });
-                }).config(pip);
+                });
     }
 
     private static void exchange(Socket peer, BufferedReader replies, String message, String expected) throws IOException {

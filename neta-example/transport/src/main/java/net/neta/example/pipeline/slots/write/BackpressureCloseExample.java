@@ -13,7 +13,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoCloseException;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringEncoder;
 
@@ -62,8 +65,6 @@ public class BackpressureCloseExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8))//
-                .config(pip);
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
     }
 }

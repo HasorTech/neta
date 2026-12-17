@@ -13,7 +13,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.FixedLengthFrameHandler;
 import net.hasor.neta.codec.LimitFrameHandler;
@@ -43,9 +46,8 @@ public class LimitFrameExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                // 固定输入大小，避免 TCP 的读取边界影响本例的切块结果。
-                .nextDecoder("block", new FixedLengthFrameHandler(8))//
+        // 固定输入大小，避免 TCP 的读取边界影响本例的切块结果。
+        return pip -> pip.nextDecoder("block", new FixedLengthFrameHandler(8))//
                 .nextDecoder("limit", new LimitFrameHandler(3))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("reply", (context, source, target) -> {
@@ -53,7 +55,7 @@ public class LimitFrameExample {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

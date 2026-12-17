@@ -13,7 +13,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LineBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -41,15 +44,14 @@ public class StringDuplexExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("reply", (context, source, target) -> {
                     while (source.hasMore()) {
                         context.sendData("echo:" + source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

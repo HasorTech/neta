@@ -44,8 +44,7 @@ public class HandshakeRouteExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", (context, incoming, outgoing) -> {
                     if (!incoming.hasMore()) {
@@ -60,7 +59,7 @@ public class HandshakeRouteExample {
                     }).branch("TRIPLE", b -> {
                         b.nextDecoder("triple", multiply(3));
                     });
-                }).config(pip);
+                });
     }
 
     private static ProtoHandler<String, String> multiply(int factor) {

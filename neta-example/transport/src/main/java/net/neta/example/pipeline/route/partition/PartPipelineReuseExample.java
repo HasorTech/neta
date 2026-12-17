@@ -50,8 +50,7 @@ public class PartPipelineReuseExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextPartition("partition", (context, kind, data) -> {
                     // 取冒号前的键。A:1 和 A:3 进入同一个 A 分区。
@@ -63,7 +62,7 @@ public class PartPipelineReuseExample {
                 }, pt -> {
                     // 每个新键创建一个 Sum，同键数据复用它。
                     pt.byInitializer(b -> {
-                        b.addLastDecoder("sum", new Sum());
+                        b.nextDecoder("sum", new Sum());
                     });
                 }).nextDecoder("reply", (context, source, target) -> {
                     // 各组的小计回到同一个父管线节点，统一回复。
@@ -71,7 +70,7 @@ public class PartPipelineReuseExample {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static final class Sum implements ProtoHandler<String, String> {

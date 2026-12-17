@@ -13,7 +13,10 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.FixedLengthFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -55,9 +58,8 @@ public class StringCharsetExample {
     }
 
     public static ProtoInitializer initializer(Charset charset, int length) {
-        return pip -> ProtoHelper.standard()//
-                // 先按字节数收齐本例的两个汉字，避免在多字节字符中间解码。
-                .nextDecoder("frame", new FixedLengthFrameHandler(length))//
+        // 先按字节数收齐本例的两个汉字，避免在多字节字符中间解码。
+        return pip -> pip.nextDecoder("frame", new FixedLengthFrameHandler(length))//
                 .nextDuplex("text", new StringDuplex(charset))//
                 .nextDecoder("reply", (context, source, target) -> {
                     while (source.hasMore()) {
@@ -68,6 +70,6 @@ public class StringCharsetExample {
                         context.sendData(text);
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 }

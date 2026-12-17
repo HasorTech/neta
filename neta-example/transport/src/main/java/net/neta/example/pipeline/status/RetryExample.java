@@ -15,7 +15,6 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
@@ -50,8 +49,7 @@ public class RetryExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("A", (context, source, target) -> {
                     if (source.hasMore()) {
@@ -80,8 +78,7 @@ public class RetryExample {
                         context.sendData("echo:" + line + "\n");
                     }
                     return ProtoStatus.Next;
-                })//
-                .config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

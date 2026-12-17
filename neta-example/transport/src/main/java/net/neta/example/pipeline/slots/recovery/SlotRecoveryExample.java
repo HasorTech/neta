@@ -48,8 +48,7 @@ public class SlotRecoveryExample {
         var limit = new ProtoConfig();
         limit.setRcvSlotSize(1);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("split", (context, source, target) -> {
                     while (source.hasMore()) {
@@ -73,7 +72,7 @@ public class SlotRecoveryExample {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

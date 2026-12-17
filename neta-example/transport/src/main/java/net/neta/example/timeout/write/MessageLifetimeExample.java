@@ -59,10 +59,8 @@ public class MessageLifetimeExample {
 
     public static ProtoInitializer initializer() {
         // 只在入站转换正文，出站保留调用方设置的 TTL。
-        return pip -> ProtoHelper.typed(UdtMessage.class, UdtMessage.class)//
-                .nextDecoder("payload", new UdtMessageByteBufDecoder())//
-                .nextDecoder("text", new StringDecoder(StandardCharsets.UTF_8))//
-                .config(pip);
+        return pip -> pip.nextDecoder("payload", new UdtMessageByteBufDecoder())//
+                .nextDecoder("text", new StringDecoder(StandardCharsets.UTF_8));
     }
 
     private static UdtMessage message(String text, int ttl) {

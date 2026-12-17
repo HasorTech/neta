@@ -51,36 +51,38 @@ public class TlsHttp3WebSocketClient {
                 return;
             }
 
-            var routeControl = new ProtoRoutingControl[1];
-            var route = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault("http", http -> {
-                http.addLast("extended-connect", new Handshake(routeControl[0], websocketStream, replies));
-            }).branchByInitializer("socket", socket -> {
-                socket.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                socket.addLastDecoder("frames", (ProtoHandler<WebSocketFrame, Object>) (context, source, target) -> {
-                    while (source.hasMore()) {
-                        var frame = source.takeMessage();
-                        try {
-                            if (frame.isMasked()) {
-                                throw new IOException("unexpected WebSocket mask bit");
-                            }
-                            if (frame.opcode() == WebSocketOpcode.TEXT && frame.isFinalFragment()) {
-                                replies.add(new String(frame.content().asByteArray(), StandardCharsets.UTF_8));
-                                websocketStream.set(stream);
-                                get(stream.getParent(), "/parallel");
-                            } else if (frame.opcode() == WebSocketOpcode.CLOSE) {
-                                stream.shutdownOutput().onCompleted(closed -> replies.add("WebSocket closed")).onFailed(failure -> System.err.println(failure.getCause()));
-                            } else {
-                                throw new IOException("expected one complete text frame or CLOSE");
-                            }
-                        } finally {
-                            frame.release();
+            ProtoHandler<WebSocketFrame, Object> frames = (context, source, target) -> {
+                while (source.hasMore()) {
+                    var frame = source.takeMessage();
+                    try {
+                        if (frame.isMasked()) {
+                            throw new IOException("unexpected WebSocket mask bit");
                         }
+                        if (frame.opcode() == WebSocketOpcode.TEXT && frame.isFinalFragment()) {
+                            replies.add(new String(frame.content().asByteArray(), StandardCharsets.UTF_8));
+                            websocketStream.set(stream);
+                            get(stream.getParent(), "/parallel");
+                        } else if (frame.opcode() == WebSocketOpcode.CLOSE) {
+                            stream.shutdownOutput().onCompleted(closed -> replies.add("WebSocket closed")).onFailed(failure -> System.err.println(failure.getCause()));
+                        } else {
+                            throw new IOException("expected one complete text frame or CLOSE");
+                        }
+                    } finally {
+                        frame.release();
                     }
-                    return ProtoStatus.Next;
+                }
+                return ProtoStatus.Next;
+            };
+
+            // 扩展 CONNECT 成功后，当前请求流切换到 WebSocket 分支。
+            ctx.<HttpObject, HttpObject>nextRouteAsStatic("websocket-route", "http", routes -> {
+                routes.branch("http", http -> {
+                    http.nextDuplex("extended-connect", new Handshake(routes.control(), websocketStream, replies));
+                }).branch("socket", socket -> {
+                    socket.nextDuplex("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13))//
+                            .nextDecoder("frames", frames);
                 });
             });
-            routeControl[0] = route.control();
-            ctx.addLast("websocket-route", route.build());
         });
 
         //

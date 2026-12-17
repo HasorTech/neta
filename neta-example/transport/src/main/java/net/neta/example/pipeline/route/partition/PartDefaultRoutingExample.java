@@ -52,8 +52,7 @@ public class PartDefaultRoutingExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextPartition("partition", (context, kind, data) -> {
                     // 取冒号前的键。A:1 和 A:3 进入同一个 A 分区。
@@ -68,9 +67,9 @@ public class PartDefaultRoutingExample {
                 }, pt -> {
                     pt.byInitializer(b -> {
                         String group = PartitionKey.findKey(b).getKey();
-                        b.addLastDecoder("sum", new Sum(group));
+                        b.nextDecoder("sum", new Sum(group));
                     }).byDefault(b -> {
-                        b.addLastDecoder("sum", new Sum("default"));
+                        b.nextDecoder("sum", new Sum("default"));
                     });
                 }).nextDecoder("help", (context, source, target) -> {
                     while (source.hasMore()) {
@@ -79,7 +78,7 @@ public class PartDefaultRoutingExample {
                         }
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static final class Sum implements ProtoHandler<String, String> {

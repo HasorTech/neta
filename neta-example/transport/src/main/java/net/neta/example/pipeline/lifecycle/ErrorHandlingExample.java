@@ -50,8 +50,7 @@ public class ErrorHandlingExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<Integer>nextDecoder("parse", (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
@@ -61,8 +60,7 @@ public class ErrorHandlingExample {
                     }
                     return ProtoStatus.Next;
                 }).nextDecoder("observe", new Observer())//
-                .nextDecoder("reply", new Reply())//
-                .config(pip);
+                .nextDecoder("reply", new Reply());
     }
 
     private static final class Observer implements ProtoHandler<Integer, Integer> {

@@ -53,8 +53,7 @@ public class SendSlotExample {
         var limit = new ProtoConfig();
         limit.setSndSlotSize(2);
 
-        return pip -> ProtoHelper.standard()//
-                .nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8))//
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8))//
                 .<String>nextEncoder("frame", limit, (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
                         String item = source.takeMessage();
@@ -72,7 +71,7 @@ public class SendSlotExample {
                         System.out.println("[出站 forward] frame 已满，保留 " + source.peekMessage(-1));
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

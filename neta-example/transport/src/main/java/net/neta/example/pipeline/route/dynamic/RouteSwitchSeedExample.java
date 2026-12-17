@@ -52,8 +52,7 @@ public class RouteSwitchSeedExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", "ADD", r -> {
                     ProtoRoutingControl control = r.control();
@@ -62,7 +61,7 @@ public class RouteSwitchSeedExample {
                     }).branch("MUL", b -> {
                         b.nextDecoder("multiply", new Multiply(control));
                     });
-                }).config(pip);
+                });
     }
 
     private static final class Add implements ProtoHandler<String, String> {

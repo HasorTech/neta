@@ -57,7 +57,7 @@ public class ChannelLookupExample {
     }
 
     private static ProtoInitializer textEncoder() {
-        return ProtoHelper.standard().nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8)).build();
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
     }
 
     private static Socket connect(NetListen listener) throws IOException {

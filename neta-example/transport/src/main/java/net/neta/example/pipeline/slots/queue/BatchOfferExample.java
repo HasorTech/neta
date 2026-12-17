@@ -48,8 +48,7 @@ public class BatchOfferExample {
         var limit = new ProtoConfig();
         limit.setRcvSlotSize(3);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("batch", (context, source, target) -> {
                     if (source.hasMore()) {
@@ -71,8 +70,7 @@ public class BatchOfferExample {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                })//
-                .config(pip);
+                });
     }
 
     private static boolean offer(ProtoSndQueue<String> target, List<String> batch) {

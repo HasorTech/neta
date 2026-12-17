@@ -49,8 +49,7 @@ public class InitialRouteExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", "A", routes -> {
                     routes.branch("A", b -> {
@@ -58,7 +57,7 @@ public class InitialRouteExample {
                     }).branch("B", b -> {
                         b.nextDecoder("reply", new Welcome("B"));
                     });
-                }).config(pip);
+                });
     }
 
     private record Welcome(String name) implements ProtoHandler<String, String> {

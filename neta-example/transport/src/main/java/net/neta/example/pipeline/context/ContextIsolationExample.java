@@ -41,8 +41,7 @@ public class ContextIsolationExample {
     public static ProtoInitializer initializer() {
         return pip -> {
             pip.context(String.class, "gray");
-            ProtoHelper.standard()//
-                    .nextDecoder("lines", new LineBasedFrameHandler(128))//
+            pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                     .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                     .nextRouteAsRealtime("route", (context, incoming, outgoing) -> {
                         String line = incoming.peekMessage();
@@ -50,7 +49,7 @@ public class ContextIsolationExample {
                     }, routes -> {
                         routes.branch("A", branch -> branch.nextDecoder("color", color()));
                         routes.branch("B", branch -> branch.nextDecoder("color", color()));
-                    }).config(pip);
+                    });
         };
     }
 

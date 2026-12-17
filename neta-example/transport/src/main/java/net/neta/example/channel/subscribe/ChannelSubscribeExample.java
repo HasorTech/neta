@@ -50,10 +50,8 @@ public class ChannelSubscribeExample {
     }
 
     private static ProtoInitializer textLines() {
-        return ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .build();
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8));
     }
 
     private static ServerSocket startServer() throws IOException {

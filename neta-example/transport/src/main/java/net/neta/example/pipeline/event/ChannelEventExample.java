@@ -59,8 +59,7 @@ public class ChannelEventExample {
         return pip -> {
             // 同一条连接中的 A、B、C 共用监听器，按实际回调顺序记录事件和消息。
             var listener = new Listener();
-            ProtoHelper.standard()//
-                    .nextDecoder("lines", new LineBasedFrameHandler(128))//
+            pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                     .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                     .nextDecoder("A", listener)//
                     .nextDecoder("B", listener)//
@@ -71,7 +70,7 @@ public class ChannelEventExample {
                             context.sendData("echo:" + source.takeMessage() + "\n");
                         }
                         return ProtoStatus.Next;
-                    }).config(pip);
+                    });
         };
     }
 

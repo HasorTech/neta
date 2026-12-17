@@ -1,0 +1,7 @@
+plugins { id 'java' }
+
+description = 'ByteBuf examples for reading, writing, sharing and releasing buffers.'
+
+dependencies {
+    implementation project(':neta-core')
+}

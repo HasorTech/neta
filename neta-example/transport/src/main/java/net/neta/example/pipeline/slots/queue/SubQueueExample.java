@@ -40,8 +40,7 @@ public class SubQueueExample {
         var slots = new ProtoConfig();
         slots.setRcvSlotSize(2);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("stage", (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
@@ -66,8 +65,7 @@ public class SubQueueExample {
                         context.sendData(item + "\n");
                     }
                     return ProtoStatus.Next;
-                })//
-                .config(pip);
+                });
     }
 
     private static void exchange(Socket peer, BufferedReader replies, String message, String expected) throws IOException {

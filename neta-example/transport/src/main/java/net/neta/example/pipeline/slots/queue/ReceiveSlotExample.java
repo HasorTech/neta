@@ -48,8 +48,7 @@ public class ReceiveSlotExample {
         var limit = new ProtoConfig();
         limit.setRcvSlotSize(2);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("split", (context, source, target) -> {
                     if (source.hasMore()) {
@@ -73,8 +72,7 @@ public class ReceiveSlotExample {
                         context.sendData(item + "\n");
                     }
                     return ProtoStatus.Next;
-                })//
-                .config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

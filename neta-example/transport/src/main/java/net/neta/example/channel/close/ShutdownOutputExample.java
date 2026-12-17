@@ -14,7 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LineBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -66,9 +69,7 @@ public class ShutdownOutputExample {
     }
 
     private static ProtoInitializer textLines() {
-        return ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .build();
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8));
     }
 }

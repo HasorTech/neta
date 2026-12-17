@@ -11,7 +11,6 @@ import java.util.concurrent.TimeUnit;
 import com.sun.nio.sctp.ShutdownNotification;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.transport.sctp.SctpMessage;
 import net.hasor.neta.channel.transport.sctp.SctpNotificationEvent;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 import net.hasor.neta.codec.SctpMessageByteBufDuplex;
@@ -59,10 +58,8 @@ public class NotificationExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.typed(SctpMessage.class, SctpMessage.class)//
-                .nextDuplex("payload", new SctpMessageByteBufDuplex())//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .config(pip);
+        return pip -> pip.nextDuplex("payload", new SctpMessageByteBufDuplex())//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8));
     }
 
     private static void expect(String expected, String actual) throws IOException {

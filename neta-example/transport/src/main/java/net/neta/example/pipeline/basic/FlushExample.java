@@ -12,7 +12,10 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringDuplex;
 
@@ -40,16 +43,14 @@ public class FlushExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
+        return pip -> pip.nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextEncoder("heartbeat", (context, source, target) -> {
                     System.out.println("[heartbeat] 输入消息数 = " + source.queueSize());
                     if (!source.hasMore() && target.offerMessage("PING\n")) {
                         System.out.println("[heartbeat] 生成 PING，交给 text 编码");
                     }
                     return ProtoStatus.Next;
-                })//
-                .config(pip);
+                });
     }
 
     private static void expect(String expected, String actual) throws IOException {

@@ -53,8 +53,7 @@ public class SubscribeModeExample {
     }
 
     private static ProtoInitializer textLines() {
-        return ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("trace", (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
@@ -63,7 +62,7 @@ public class SubscribeModeExample {
                         target.offerMessage(line);
                     }
                     return ProtoStatus.Next;
-                }).build();
+                });
     }
 
     private static void print(String step, Object data) {

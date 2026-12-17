@@ -46,10 +46,8 @@ public class ScheduleTaskExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .nextEncoder("batch", new Batch())//
-                .config(pip);
+        return pip -> pip.nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
+                .nextEncoder("batch", new Batch());
     }
 
     private static final class Batch implements ProtoHandler<String, String> {

@@ -41,8 +41,7 @@ public class FlowExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDuplex("A", trace("A"))//
                 .nextDuplex("B", trace("B"))//
@@ -54,7 +53,7 @@ public class FlowExample {
                         context.sendData(reply + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static ProtoDuplex<String, String, String, String> trace(String name) {

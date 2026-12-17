@@ -55,8 +55,7 @@ public class FireSndExample {
         return pip -> {
             // 每条连接独立记录各节点实际收到的事件。
             var listener = new Listener();
-            ProtoHelper.standard()//
-                    .nextDecoder("lines", new LineBasedFrameHandler(128))//
+            pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                     .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                     .nextDuplex("A", listener)//
                     .<String, String>nextDuplex("B", (context, receive, rcvUp, rcvDown, sndUp, sndDown) -> {
@@ -84,7 +83,7 @@ public class FireSndExample {
                             context.sendData(reply + "\n");
                         }
                         return ProtoStatus.Next;
-                    }).config(pip);
+                    });
         };
     }
 

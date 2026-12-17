@@ -54,8 +54,7 @@ public class LifecycleOrderExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDuplex("A", new Trace())//
                 .nextDuplex("B", new Trace())//
@@ -65,7 +64,7 @@ public class LifecycleOrderExample {
                         context.sendData("echo:" + source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static final class Trace implements ProtoDuplex<String, String, String, String> {

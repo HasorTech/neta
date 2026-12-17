@@ -52,8 +52,7 @@ public class EventRouteExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .<String>nextDecoder("command", (context, source, target) -> {
                     while (source.hasMore() && target.hasSlot()) {
@@ -79,7 +78,7 @@ public class EventRouteExample {
                     }).branch("TRIPLE", b -> {
                         b.nextDecoder("triple", multiply(3));
                     });
-                }).config(pip);
+                });
     }
 
     private static ProtoHandler<String, String> multiply(int factor) {

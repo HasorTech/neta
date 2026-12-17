@@ -1,0 +1,21 @@
+plugins { id 'java' }
+
+description = 'MQTT codecs, protocol versions, transports and TLS examples.'
+
+dependencies {
+    implementation project(':neta-codec-net')
+    implementation project(':neta-codec-http')
+
+    // 仅 support 下的 SDK 互通示例使用。
+    implementation "org.eclipse.paho:org.eclipse.paho.client.mqttv3:${property('lib.paho.mqttv3')}"
+    implementation "com.hivemq:hivemq-mqtt-client:${property('lib.hivemq')}"
+    implementation 'org.apache.activemq:artemis-mqtt-protocol:2.44.0'
+    implementation "io.netty:netty-codec-mqtt:${property('lib.netty')}"
+    runtimeOnly "ch.qos.logback:logback-classic:${property('lib.logback')}"
+}
+
+tasks.named('processResources') {
+    from(rootProject.file('neta-example/transport/src/main/resources')) {
+        include 'ssl/ca.crt', 'ssl/server.crt', 'ssl/server.pem'
+    }
+}

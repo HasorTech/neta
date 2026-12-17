@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LineBasedFrameHandler;
@@ -51,10 +50,8 @@ public class FilterSubscribeExample {
     }
 
     private static ProtoInitializer textLines() {
-        return ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .build();
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8));
     }
 
     private static void expect(String expected, String actual) throws IOException {

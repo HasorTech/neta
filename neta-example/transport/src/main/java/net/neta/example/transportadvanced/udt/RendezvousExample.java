@@ -10,7 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.udt.UdtProvider;
 import net.hasor.neta.channel.transport.udt.UdtSoConfig;
 import net.hasor.neta.codec.LineBasedFrameHandler;
@@ -52,10 +55,8 @@ public class RendezvousExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .config(pip);
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
+                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8));
     }
 
     private static void choosePorts(UdtSoConfig left, UdtSoConfig right) throws IOException {

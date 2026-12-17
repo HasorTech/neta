@@ -15,7 +15,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -46,16 +49,15 @@ public class LengthFieldOffsetExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                // offset=2 定位长度字段，strip=4 去掉魔数和长度字段。
-                .nextDecoder("length", new LengthFieldBasedFrameHandler(2, ByteOrder.BIG_ENDIAN, 2, 4, 0, 128))//
+        // offset=2 定位长度字段，strip=4 去掉魔数和长度字段。
+        return pip -> pip.nextDecoder("length", new LengthFieldBasedFrameHandler(2, ByteOrder.BIG_ENDIAN, 2, 4, 0, 128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("reply", (context, source, target) -> {
                     while (source.hasMore()) {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

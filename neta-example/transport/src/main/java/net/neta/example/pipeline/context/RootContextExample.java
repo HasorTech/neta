@@ -42,8 +42,7 @@ public class RootContextExample {
     public static ProtoInitializer initializer() {
         return pip -> {
             pip.context(Integer.class, 0);
-            ProtoHelper.standard()//
-                    .nextDecoder("lines", new LineBasedFrameHandler(128))//
+            pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                     .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                     .nextPartition("partition", (context, kind, data) -> {
                         // 冒号前的字母决定分区，冒号后的数字加入全局总数。
@@ -61,13 +60,13 @@ public class RootContextExample {
                             }
                             return ProtoStatus.Next;
                         };
-                        p.byInitializer(branch -> branch.addLastDecoder("sum", sum));
+                        p.byInitializer(branch -> branch.nextDecoder("sum", sum));
                     }).nextDecoder("reply", (context, source, target) -> {
                         while (source.hasMore()) {
                             context.sendData(source.takeMessage() + "\n");
                         }
                         return ProtoStatus.Next;
-                    }).config(pip);
+                    });
         };
     }
 

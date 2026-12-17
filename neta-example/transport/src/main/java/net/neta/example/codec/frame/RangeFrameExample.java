@@ -13,7 +13,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LimitFrameHandler;
 import net.hasor.neta.codec.LineBasedFrameHandler;
@@ -45,9 +48,8 @@ public class RangeFrameExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                // 先按行提供两批确定的输入，避免 TCP 分段影响每批的字节数。
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        // 先按行提供两批确定的输入，避免 TCP 分段影响每批的字节数。
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDecoder("range", new LimitFrameHandler(3, 5))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("reply", (context, source, target) -> {
@@ -55,7 +57,7 @@ public class RangeFrameExample {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

@@ -56,16 +56,15 @@ public class DatagramExample {
     public static ProtoInitializer initializer() {
         return pip -> {
             if (pip.getChannel() instanceof QuicDatagramChannel) {
-                ProtoHelper.typed(QuicDatagramMessage.class, QuicDatagramMessage.class)//
-                        .<String>nextDecoder("text", (context, source, target) -> {
-                            while (source.hasMore() && target.hasSlot()) {
-                                QuicDatagramMessage message = source.peekMessage();
-                                ByteBuf bytes = message.content();
-                                target.offerMessage(bytes.readString(bytes.readableBytes(), StandardCharsets.UTF_8));
-                                source.skipMessage(1);
-                            }
-                            return ProtoStatus.Next;
-                        }).config(pip);
+                pip.<QuicDatagramMessage, String>nextDecoder("text", (context, source, target) -> {
+                    while (source.hasMore() && target.hasSlot()) {
+                        QuicDatagramMessage message = source.peekMessage();
+                        ByteBuf bytes = message.content();
+                        target.offerMessage(bytes.readString(bytes.readableBytes(), StandardCharsets.UTF_8));
+                        source.skipMessage(1);
+                    }
+                    return ProtoStatus.Next;
+                });
             }
         };
     }

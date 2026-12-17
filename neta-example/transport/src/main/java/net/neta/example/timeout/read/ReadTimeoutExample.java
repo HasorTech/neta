@@ -52,6 +52,6 @@ public class ReadTimeoutExample {
     }
 
     private static ProtoInitializer textEncoder() {
-        return ProtoHelper.standard().nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8)).build();
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
     }
 }

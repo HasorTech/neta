@@ -51,8 +51,7 @@ public class SendDataExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextEncoder("A", append("A", "\n"))//
                 .<String, String>nextDuplex("B", (context, source, target) -> {
@@ -62,8 +61,7 @@ public class SendDataExample {
                     }
                     return ProtoStatus.Next;
                 }, append("B", ""))//
-                .nextEncoder("C", append("C", ""))//
-                .config(pip);
+                .nextEncoder("C", append("C", ""));
     }
 
     private static ProtoHandler<String, String> append(String name, String suffix) {

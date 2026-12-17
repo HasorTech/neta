@@ -15,7 +15,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
 import net.hasor.neta.codec.string.StringDuplex;
@@ -58,14 +61,13 @@ public class LengthFieldByteOrderExample {
     }
 
     public static ProtoInitializer initializer(ByteOrder order) {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("length", new LengthFieldBasedFrameHandler(0, order, 2, 2, 0, 128))//
+        return pip -> pip.nextDecoder("length", new LengthFieldBasedFrameHandler(0, order, 2, 2, 0, 128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("reply", (context, source, target) -> {
                     while (source.hasMore()) {
                         context.sendData(source.takeMessage() + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 }

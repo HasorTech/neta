@@ -8,12 +8,14 @@ package net.neta.example.http.websocket.http2.tls;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.routing.ProtoRoutingControl;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoHandler;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h2.*;
-import net.hasor.neta.codec.http.websocket.*;
+import net.hasor.neta.codec.http.websocket.WebSocketMessage;
+import net.hasor.neta.codec.http.websocket.WebSocketUtils;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -26,52 +28,48 @@ final class TlsHttp2WebSocketServer {
         var sslConfig = createSslConfig();
 
         //
+        ProtoInitializer http = ctx -> {
+            ctx.addLastDecoder("request", new HttpRequestAggregator(4096));
+            ctx.addLastDecoder("hello", (ProtoHandler<FullHttpRequest, Object>) (context, source, target) -> {
+                while (source.hasMore()) {
+                    var request = source.takeMessage();
+                    try {
+                        var response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap("hello".getBytes(StandardCharsets.UTF_8)));
+                        response.streamId(request.streamId());
+                        context.sendData(response);
+                    } finally {
+                        request.release();
+                    }
+                }
+                return ProtoStatus.Next;
+            });
+        };
+
+        ProtoInitializer messages = ctx -> {
+            ctx.addLastDecoder("messages", (ProtoHandler<WebSocketMessage, Object>) (context, source, target) -> {
+                while (source.hasMore()) {
+                    var message = source.takeMessage();
+                    try {
+                        String text = new String(message.content().asByteArray(), StandardCharsets.UTF_8);
+                        var echo = WebSocketUtils.textMessage(ByteBuf.wrap(("echo:" + text).getBytes(StandardCharsets.UTF_8)));
+                        echo.streamId(message.streamId());
+                        context.sendData(echo);
+                    } finally {
+                        message.release();
+                    }
+                }
+                return ProtoStatus.Next;
+            });
+        };
+
+        ProtoInitializer pipeline = HttpBoot.server()//
+                .http2()//
+                .webSocket(ws -> ws.messageMode(true))//
+                .onHttp(http)//
+                .onWebSocket(messages).build();
         ProtoInitializer initializer = ctx -> {
-            ctx.addLast("tls", new SslDuplex(sslConfig));
-            ProtoHelper.standard().nextDuplex("h2-frame", new Http2FrameDuplex(true)).nextDuplex("h2-object", new Http2ObjectDuplex(true)).nextPartition("streams", new Http2ObjectPartitionSelector(), partition -> {
-                var policy = new Http2ObjectPartitionPolicy();
-                partition.policy(policy).byDefault(controlStream -> {
-                    controlStream.addLast("control", new Http2ObjectStreamManager(partition.control(), policy));
-                }).byInitializer(application -> {
-                    var control = new ProtoRoutingControl[1];
-                    var routing = ProtoHelper.<HttpObject, HttpObject>typedRoutingAsDefault("http", branch -> {
-                        branch.addLast("handshake", new WebSocketServerUpgradeRouteDuplex(control[0], WebSocketVersion.V13, "socket", (request, response) -> response.accept()));
-                        branch.addLastDecoder("request", new HttpRequestAggregator(4096));
-                        branch.addLastDecoder("hello", (ProtoHandler<FullHttpRequest, Object>) (context, source, target) -> {
-                            while (source.hasMore()) {
-                                var request = source.takeMessage();
-                                try {
-                                    var response = new DefaultFullHttpResponse(HttpVersion.HTTP_2_0, HttpStatus.OK, ByteBuf.wrap("hello".getBytes(StandardCharsets.UTF_8)));
-                                    response.streamId(request.streamId());
-                                    context.sendData(response);
-                                } finally {
-                                    request.release();
-                                }
-                            }
-                            return ProtoStatus.Next;
-                        });
-                    }).branchByInitializer("socket", stream -> {
-                        stream.addLast("ws-frame", new WebSocketFrameDuplex(WebSocketVersion.V13));
-                        stream.addLast("ws-message", new WebSocketMessageDuplex());
-                        stream.addLastDecoder("messages", (ProtoHandler<WebSocketMessage, Object>) (context, source, target) -> {
-                            while (source.hasMore()) {
-                                var message = source.takeMessage();
-                                try {
-                                    String text = new String(message.content().asByteArray(), StandardCharsets.UTF_8);
-                                    var echo = WebSocketUtils.textMessage(ByteBuf.wrap(("echo:" + text).getBytes(StandardCharsets.UTF_8)));
-                                    echo.streamId(message.streamId());
-                                    context.sendData(echo);
-                                } finally {
-                                    message.release();
-                                }
-                            }
-                            return ProtoStatus.Next;
-                        });
-                    });
-                    control[0] = routing.control();
-                    application.addLast("websocket-route", routing.build());
-                });
-            }).build().config(ctx);
+            ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
+                    .nextInitializer(pipeline);
         };
 
         //

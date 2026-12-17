@@ -22,8 +22,6 @@ import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
-import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
 import net.hasor.neta.codec.ssl.SslDuplex;
@@ -40,11 +38,14 @@ public class TlsHttp2Server {
         var sslConfig = createSslConfig();
 
         //
+        ProtoInitializer pipeline = HttpBoot.server()//
+                .http2()//
+                .onHttp(stream -> {
+                    stream.nextDuplex("aggregator", new HttpServerDuplexAggregator(1_048_576));
+                }).build();
         ProtoInitializer initializer = ctx -> {
-            ctx.addLast("tls", new SslDuplex(sslConfig));
-            ctx.addLast("h2-frame", new Http2FrameDuplex(true));
-            ctx.addLast("h2-object", new Http2ObjectDuplex(true));
-            ctx.addLast("aggregator", new HttpServerDuplexAggregator(1_048_576));
+            ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
+                    .nextInitializer(pipeline);
         };
 
         //

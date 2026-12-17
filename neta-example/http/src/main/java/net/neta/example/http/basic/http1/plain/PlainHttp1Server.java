@@ -25,10 +25,9 @@ public class PlainHttp1Server {
         var soConfig = TcpProvider.newConfig();
 
         //
-        ProtoInitializer initializer = ctx -> {
-            ctx.addLast("http1", new HttpServerDuplex());
+        ProtoInitializer initializer = HttpBoot.server().http1().onHttp(ctx -> {
             ctx.addLast("aggregator", new HttpServerDuplexAggregator(1_048_576));
-        };
+        }).build();
 
         //
         try (NetManager neta = new NetManager()) {

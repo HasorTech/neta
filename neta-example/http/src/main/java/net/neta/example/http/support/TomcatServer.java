@@ -21,7 +21,7 @@ import org.apache.coyote.http2.Http2Protocol;
 import org.apache.tomcat.util.net.SSLHostConfig;
 import org.apache.tomcat.util.net.SSLHostConfigCertificate;
 
-/** 内嵌 Tomcat 对端，通过回环临时端口提供 HTTP 示例的 GET /hello。 */
+/** 内嵌 Tomcat 对端，在回环临时端口提供示例所需的响应。 */
 public final class TomcatServer implements AutoCloseable {
     private final Tomcat  tomcat;
     private final Path    base;
@@ -33,12 +33,26 @@ public final class TomcatServer implements AutoCloseable {
     }
 
     public static TomcatServer startHttp1(boolean tls) throws Exception {
-        return start(false, tls);
+        return start(false, tls, "/hello", hello());
     }
 
     /** 明文连接同时支持 HTTP/1.1 Upgrade 和直接使用 HTTP/2。 */
     public static TomcatServer startHttp2(boolean tls) throws Exception {
-        return start(true, tls);
+        return start(true, tls, "/hello", hello());
+    }
+
+    /** 只提供下载示例使用的 HTTP/1.1 附件。 */
+    public static TomcatServer startDownload() throws Exception {
+        return start(false, false, "/download", new HttpServlet() {
+            @Override
+            protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+                try (var file = TomcatServer.class.getResourceAsStream("/download/hello.txt")) {
+                    response.setContentType("application/octet-stream");
+                    response.setHeader("Content-Disposition", "attachment; filename=hello.txt");
+                    file.transferTo(response.getOutputStream());
+                }
+            }
+        });
     }
 
     public InetSocketAddress getAddress() {
@@ -59,10 +73,13 @@ public final class TomcatServer implements AutoCloseable {
         }
     }
 
-    private static TomcatServer start(boolean http2, boolean tls) throws Exception {
+    private static TomcatServer start(boolean http2, boolean tls, String path, HttpServlet servlet) throws Exception {
         var peer = new TomcatServer();
         try {
             peer.configure(http2, tls);
+            var context = peer.tomcat.addContext("", peer.base.toString());
+            Tomcat.addServlet(context, "example", servlet);
+            context.addServletMappingDecoded(path, "example");
             peer.tomcat.start();
             return peer;
         } catch (Exception | Error failure) {
@@ -87,17 +104,17 @@ public final class TomcatServer implements AutoCloseable {
         if (tls) {
             configureTls(connector);
         }
+    }
 
-        var context = this.tomcat.addContext("", this.base.toString());
-        Tomcat.addServlet(context, "hello", new HttpServlet() {
+    private static HttpServlet hello() {
+        return new HttpServlet() {
             @Override
             protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
                 System.out.println("Tomcat received " + request.getProtocol() + " " + request.getRequestURI());
                 response.setContentType("text/plain; charset=utf-8");
                 response.getWriter().write("hello");
             }
-        });
-        context.addServletMappingDecoded("/hello", "hello");
+        };
     }
 
     private static void configureTls(Connector connector) throws Exception {

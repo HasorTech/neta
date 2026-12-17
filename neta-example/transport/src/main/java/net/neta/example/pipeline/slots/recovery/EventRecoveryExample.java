@@ -55,11 +55,9 @@ public class EventRecoveryExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
-                .nextDecoder("gate", new Gate())//
-                .config(pip);
+                .nextDecoder("gate", new Gate());
     }
 
     private static final class Gate implements ProtoHandler<String, String> {

@@ -12,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.timer.Timeout;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
@@ -41,8 +40,7 @@ public class CancelTimeoutExample {
     }
 
     private static ProtoInitializer initializer() {
-        return ProtoHelper.standard()//
-                .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
+        return pip -> pip.nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextDecoder("request", (context, source, target) -> {
                     while (source.hasMore()) {
                         String part = source.takeMessage();
@@ -59,6 +57,6 @@ public class CancelTimeoutExample {
                         }
                     }
                     return ProtoStatus.Next;
-                }).build();
+                });
     }
 }

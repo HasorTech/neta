@@ -15,8 +15,6 @@ import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
-import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import net.neta.example.http.support.TomcatServer;
 
 /** 演示发送请求与读取响应。 */
@@ -26,11 +24,9 @@ public class PlainHttp2Client {
         var soConfig = TcpProvider.newConfig();
 
         //
-        ProtoInitializer initializer = ctx -> {
-            ctx.addLast("h2-frame", new Http2FrameDuplex(false));
-            ctx.addLast("h2-object", new Http2ObjectDuplex(false));
+        ProtoInitializer initializer = HttpBoot.client().http2().onHttp(ctx -> {
             ctx.addLast("aggregator", new HttpClientDuplexAggregator(1_048_576));
-        };
+        }).build();
 
         //
         try (var peer = TomcatServer.startHttp2(false); NetManager neta = new NetManager()) {

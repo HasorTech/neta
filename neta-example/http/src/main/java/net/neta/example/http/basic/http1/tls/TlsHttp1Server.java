@@ -35,10 +35,14 @@ public class TlsHttp1Server {
         var sslConfig = createSslConfig();
 
         //
+        ProtoInitializer pipeline = HttpBoot.server()//
+                .http1()//
+                .onHttp(http -> {
+                    http.nextDuplex("aggregator", new HttpServerDuplexAggregator(1_048_576));
+                }).build();
         ProtoInitializer initializer = ctx -> {
-            ctx.addLast("tls", new SslDuplex(sslConfig));
-            ctx.addLast("http1", new HttpServerDuplex());
-            ctx.addLast("aggregator", new HttpServerDuplexAggregator(1_048_576));
+            ctx.nextDuplex("ssl", new SslDuplex(sslConfig))//
+                    .nextInitializer(pipeline);
         };
 
         //

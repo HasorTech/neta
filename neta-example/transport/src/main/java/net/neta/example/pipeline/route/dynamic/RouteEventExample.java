@@ -49,8 +49,7 @@ public class RouteEventExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextRouteAsStatic("route", "A", r -> {
                     ProtoRoutingControl control = r.control();
@@ -59,7 +58,7 @@ public class RouteEventExample {
                     }).branch("B", b -> {
                         b.nextDecoder("watch", new Watch(control));
                     });
-                }).config(pip);
+                });
     }
 
     private static final class Watch implements ProtoHandler<String, String> {

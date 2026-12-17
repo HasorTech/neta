@@ -18,8 +18,6 @@ import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
-import net.hasor.neta.codec.http.h2.Http2FrameDuplex;
-import net.hasor.neta.codec.http.h2.Http2ObjectDuplex;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
@@ -31,11 +29,9 @@ public class PlainHttp2Server {
         var soConfig = TcpProvider.newConfig();
 
         //
-        ProtoInitializer initializer = ctx -> {
-            ctx.addLast("h2-frame", new Http2FrameDuplex(true));
-            ctx.addLast("h2-object", new Http2ObjectDuplex(true));
+        ProtoInitializer initializer = HttpBoot.server().http2().onHttp(ctx -> {
             ctx.addLast("aggregator", new HttpServerDuplexAggregator(1_048_576));
-        };
+        }).build();
 
         //
         try (NetManager neta = new NetManager()) {

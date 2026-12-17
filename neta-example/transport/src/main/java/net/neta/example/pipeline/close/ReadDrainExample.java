@@ -63,9 +63,7 @@ public class ReadDrainExample {
         var limit = new ProtoConfig();
         limit.setRcvSlotSize(1);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("input", limit, new Receiver())//
-                .config(pip);
+        return pip -> pip.nextDecoder("input", limit, new Receiver());
     }
 
     private static final class Receiver implements ProtoHandler<ByteBuf, ByteBuf> {

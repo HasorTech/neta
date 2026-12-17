@@ -43,8 +43,7 @@ public class DuplexExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", textCodec())//
                 .nextDecoder("reply", (context, source, target) -> {
                     while (source.hasMore()) {
@@ -53,7 +52,7 @@ public class DuplexExample {
                         context.sendData(reply + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static ProtoDuplex<ByteBuf, String, String, ByteBuf> textCodec() {

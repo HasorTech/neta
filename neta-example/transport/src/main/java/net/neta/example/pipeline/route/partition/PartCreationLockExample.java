@@ -54,8 +54,7 @@ public class PartCreationLockExample {
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextPartition("partition", (context, kind, data) -> {
                     // 取冒号前的键。A:1 和 A:3 进入同一个 A 分区。
@@ -66,9 +65,9 @@ public class PartCreationLockExample {
                     }
                 }, pt -> {
                     pt.byInitializer(b -> {
-                        b.addLastDecoder("sum", new Sum(pt.control()));
+                        b.nextDecoder("sum", new Sum(pt.control()));
                     });
-                }).config(pip);
+                });
     }
 
     private static final class Sum implements ProtoHandler<String, String> {

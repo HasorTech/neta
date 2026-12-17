@@ -57,8 +57,7 @@ public class PartitionQueueExample {
         var limit = new ProtoConfig();
         limit.setRcvSlotSize(1);
 
-        return pip -> ProtoHelper.standard()//
-                .nextDecoder("lines", new LineBasedFrameHandler(128))//
+        return pip -> pip.nextDecoder("lines", new LineBasedFrameHandler(128))//
                 .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))//
                 .nextPartition("streams", (context, kind, data) -> {
                     // 冒号前是分区键，1:A B 交给分区 1，2:C D 交给分区 2。
@@ -68,7 +67,7 @@ public class PartitionQueueExample {
                     return null;
                 }, p -> {
                     p.byInitializer(branch -> {
-                        branch.addLastDecoder("split", split());//两个分区各自把 AB、CD 拆分
+                        branch.nextDecoder("split", split());//两个分区各自把 AB、CD 拆分
                     });
                 }).nextDecoder("reply", limit, (context, source, target) -> {
                     // 这里只消费父管线的消息。空位释放后，框架会继续转交分区剩余的输出。
@@ -80,7 +79,7 @@ public class PartitionQueueExample {
                         context.sendData(item + "\n");
                     }
                     return ProtoStatus.Next;
-                }).config(pip);
+                });
     }
 
     private static ProtoHandler<String, String> split() {
