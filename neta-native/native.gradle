@@ -14,9 +14,11 @@ def compileNative = tasks.register('buildNative', Exec) { task ->
     rootProject.configureNativeDocker(task, library)
 }
 
-def nativeJar = tasks.register('nativeJar', Jar) {
-    archiveClassifier = 'native'
-    from(sourceSets.main.output)
+if (!prebuilt.isPresent()) {
+    javaOnlyArtifact()
+}
+
+tasks.named('jar', Jar) {
     group = 'build'
     description = "Package the ${library} Java adapter and JNI libraries."
     if (!prebuilt.isPresent()) {
@@ -42,6 +44,6 @@ def nativeJar = tasks.register('nativeJar', Jar) {
     }
 }
 
-configurations.consumable('nativeElements') {
-    outgoing.artifact(nativeJar)
+tasks.register('nativeJar') {
+    dependsOn tasks.named('jar')
 }

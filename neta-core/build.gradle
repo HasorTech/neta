@@ -10,8 +10,8 @@ configurations { shaded }
 
 dependencies {
     api "net.hasor:cobble-all:${property('lib.cobble')}"
-    shaded project(':openssl-native')
-    shaded project(':udp-native')
+    shaded project(':native-openssl')
+    shaded project(':native-udp')
     compileOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     compileOnly "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
 

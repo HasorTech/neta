@@ -19,7 +19,7 @@ description: 审查或重构 Neta Java 模块、包结构、类型命名、依�
 | --- | --- |
 | `neta-core` | `bytebuf` 管理缓冲区，`channel` 包含通道与协议栈，`channel.transport.*` 实现具体传输，`codec` 包含通用编解码、字符串和 SSL。 |
 | `neta-codec-http`、`neta-codec-net` | 两者各自依赖 core。前者承载 `codec.http` 下的 HTTP、WebSocket 等实现，后者承载 `codec.net` 下的 MQTT、NTP。避免 core 反向依赖上层协议。 |
-| `neta-native`、`neta-all` | `openssl-native`、`udp-native` 的 Java 适配器打入 core，原生库取决于构建配置。`neta-all` 聚合 core 和两个协议模块，检查其 `shadowJar` 与独立模块的打包差异。 |
+| `neta-native`、`neta-all` | `native-openssl`、`native-udp` 的 Java 适配器打入 core，原生库取决于构建配置。`neta-all` 聚合 core 和两个协议模块，检查其 `shadowJar` 与独立模块的打包差异。 |
 
 传输审查可从 `NetManager.bind` 和 `connectAsync` 追到 `findProvider`。这里直接创建并缓存具体的 `AsyncChannelProvider`，再由它创建服务端或客户端通道。关闭时再追到 `provider.shutdown()`。不能从 `Provider` 后缀推断使用了 `ServiceLoader`。
 

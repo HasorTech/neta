@@ -8,7 +8,7 @@
 | --- | --- |
 | [MqttNettyInteropTest](../../../../neta-codec-net/src/test/java/net/hasor/neta/codec/net/mqtt/MqttNettyInteropTest.java) | 使用 Netty 的 `EmbeddedChannel` 交叉编码和解码 MQTT 报文，覆盖字节格式及字段含义 |
 | [MqttPahoInteropTest](../../../../neta-codec-net/src/test/java/net/hasor/neta/codec/net/mqtt/MqttPahoInteropTest.java) | Eclipse Paho 客户端经 TCP 访问装有 `MqttDuplex` 的 Neta 测试服务端，检查发布与回送 |
-| [MqttBrokerInteropTest](../../../../neta-codec-net/src/test/java/net/hasor/neta/codec/net/mqtt/MqttBrokerInteropTest.java) | Neta 作为客户端连接外部 Broker。此类带 `test-fixture` 标签，默认排除 |
+| [MqttBrokerInteropTest](../../../../neta-codec-net/src/test/java/net/hasor/neta/codec/net/mqtt/MqttBrokerInteropTest.java) | JUnit 通过 Testcontainers 启停 Mosquitto 和 EMQX，默认回归覆盖 TCP、WS、WSS 和 QUIC |
 | [Http1WirePeer](../../../../neta-codec-http/src/test/java/net/hasor/neta/codec/http/h1/interop/framing/Http1WirePeer.java) | 原始套接字对端控制 HTTP/1 响应字节、半关闭和截断，适合验证异常输入 |
 | [QuicKwikStreamExchangeInteropTest](../../../../neta-core/src/test/java/net/hasor/neta/channel/transport/quic/real/stream/QuicKwikStreamExchangeInteropTest.java) | Kwik 与 Neta 通过 UDP 交换流数据，分别覆盖 Neta 客户端和服务端，观察协商版本、TLS、ALPN 和载荷 |
 | [Http3AlpnInteropTest](../../../../neta-codec-http/src/test/java/net/hasor/neta/codec/http/h3/interop/Http3AlpnInteropTest.java) | 在 QUIC 连接之上装配 `Http3ConnectionHandler`，验证协议选择和 HTTP/3 请求处理 |
@@ -46,7 +46,7 @@ void rejectsUpgradeBeforeContinue() throws Exception {
 
 - 记录请求与响应方向，核对实际协商结果、消息内容和错误作用范围。流错误需要验证隔离时，检查同连接上其他流。失败测试核对真实错误码、异常或关闭事件，避免把连接失败当成预期拒绝。
 - 做 QUIC 合规验证时，将正常、异常和边界场景映射到对应条款，列出独立实现通过真实 UDP 对接 Neta 客户端和服务端的结果。Neta 私有明文模式单列，不能计入 RFC 互通。单次握手不能证明 HTTP/3 请求成功。
-- 增加对端依赖时查看所属模块的测试配置。迁移共享夹具时注意 [HTTP 编译脚本](../../../../neta-codec-http/build.gradle) 还编译了 `neta-core` 的 `KwikHttp3Peer.java`。外部 Broker 地址由 [网络协议模块脚本](../../../../neta-codec-net/build.gradle) 中的 `-Pmqtt.test.broker=主机:端口` 传入，仅设置地址或 `--tests` 不会解除标签排除。
+- 增加对端依赖时查看所属模块的测试配置。各模块在自己的源码和资源目录维护测试夹具，禁止跨工程引用资源。Broker 互通测试使用容器动态映射的回环端口。
 
 下列命令可在仓库根目录分别选择上述 HTTP 装配、Paho 客户端和 Kwik 双向流场景。
 

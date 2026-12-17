@@ -1,8 +1,19 @@
-plugins { id 'java-library'; id 'maven-publish' }
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
 
 ext.pomName = 'Neta Network Codec'
 description = 'Network protocol codecs for Neta.'
 
 dependencies {
     api project(':neta-core')
+
+    testImplementation project(':neta-codec-http')
+    testImplementation "io.netty:netty-codec-mqtt:${property('lib.netty')}"
+    testImplementation "org.eclipse.paho:org.eclipse.paho.client.mqttv3:${property('lib.paho.mqttv3')}"
+    testImplementation "org.eclipse.paho:org.eclipse.paho.mqttv5.client:${property('lib.paho.mqttv5')}"
+    testImplementation "com.hivemq:hivemq-mqtt-client:${property('lib.hivemq')}"
+    testImplementation "org.testcontainers:testcontainers-junit-jupiter:${property('lib.testcontainers')}"
+    testRuntimeOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
 }

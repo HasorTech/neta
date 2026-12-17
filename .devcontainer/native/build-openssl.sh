@@ -3,8 +3,8 @@
 set -eu
 
 root="$PWD"
-work="$root/build/openssl-native"
-source_file="$root/neta-native/openssl-native/src/main/c/openssl_engine.c"
+work="$root/build/native-openssl"
+source_file="$root/neta-native/native-openssl/src/main/c/openssl_engine.c"
 output="$work/libraries"
 version=3.5.10
 archive="openssl-$version.tar.gz"
@@ -35,7 +35,7 @@ trap 'rm -rf "$staging"' EXIT
 build_target() (
     label="$1"
     name=libneta_openssl.so
-    link_flags="-shared -s -Wl,--version-script=$root/neta-native/openssl-native/src/main/c/exports.map"
+    link_flags="-shared -s -Wl,--version-script=$root/neta-native/native-openssl/src/main/c/exports.map"
     position_independent=-fPIC
     extra_flags=
     openssl_libraries="./libssl.so.3 ./libcrypto.so.3"

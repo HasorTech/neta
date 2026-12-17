@@ -2,8 +2,8 @@
 # Build all requested UDP libraries in the same Linux container.
 set -eu
 
-source_file=neta-native/udp-native/src/main/c/udp_packet_info.c
-output=build/udp-native/libraries
+source_file=neta-native/native-udp/src/main/c/udp_packet_info.c
+output=build/native-udp/libraries
 mkdir -p "$(dirname "$output")"
 staging="$(mktemp -d "$(dirname "$output")/.libraries.XXXXXX")"
 chmod 755 "$staging"
@@ -66,7 +66,7 @@ for target in "$@"; do
             ndk="$toolchains/ohos/native"
             toolchain="$ndk/build/cmake/ohos.toolchain.cmake"
             require_file "$toolchain"
-            "$ndk/build-tools/cmake/bin/cmake" -G Ninja -S neta-native/udp-native -B "$staging/.ohos" \
+            "$ndk/build-tools/cmake/bin/cmake" -G Ninja -S neta-native/native-udp -B "$staging/.ohos" \
                 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DOHOS_ARCH=arm64-v8a -DOHOS_PLATFORM=OHOS \
                 "-DCMAKE_MAKE_PROGRAM=$ndk/build-tools/cmake/bin/ninja" "-DNETA_JNI_INCLUDE=$jdk_home/include" \
                 "-DNETA_JNI_PLATFORM_INCLUDE=$jni_headers" "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=$PWD/$destination"
