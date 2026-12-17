@@ -20,30 +20,47 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 
 /** Optional inbound decompression, installed after the HTTP wire codec and before aggregation. */
 public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, HttpObject> {
-    public static final int DEFAULT_MAX_DECODED_BYTES = 16 * 1024 * 1024;
-    private final       int maxDecodedBytes;
+    public static final long DEFAULT_MAX_DECODED_BYTES   = 0L;
+    public static final int  DEFAULT_DECODED_CHUNK_BYTES = 16 * 1024;
+    private final       long maxDecodedBytes;
+    private final       int  decodedChunkBytes;
 
     public HttpBodyCodingDecoder() {
         this(DEFAULT_MAX_DECODED_BYTES);
     }
 
-    /** Limits the number of bytes produced by each decoding stage of one HTTP message. */
-    public HttpBodyCodingDecoder(int maxDecodedBytes) {
-        if (maxDecodedBytes <= 0) {
-            throw new IllegalArgumentException("maxDecodedBytes must be positive");
-        }
+    /** Limits each decoding stage of one HTTP message. Zero disables the cumulative limit. */
+    public HttpBodyCodingDecoder(long maxDecodedBytes) {
+        this(maxDecodedBytes, DEFAULT_DECODED_CHUNK_BYTES);
+    }
 
-        this.maxDecodedBytes = maxDecodedBytes;
+    public HttpBodyCodingDecoder(long maxDecodedBytes, int decodedChunkBytes) {
+        this.maxDecodedBytes = checkMaxDecodedBytes(maxDecodedBytes);
+        this.decodedChunkBytes = checkDecodedChunkBytes(decodedChunkBytes);
+    }
+
+    static long checkMaxDecodedBytes(long bytes) {
+        if (bytes < 0) {
+            throw new IllegalArgumentException("maxDecodedBytes must be nonnegative");
+        }
+        return bytes;
+    }
+
+    static int checkDecodedChunkBytes(int bytes) {
+        if (bytes <= 0) {
+            throw new IllegalArgumentException("decodedChunkBytes must be positive");
+        }
+        return bytes;
     }
 
     @Override
     public void onInit(String name, int size, ProtoContext context) {
-        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(false));
+        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(null, this.maxDecodedBytes, this.decodedChunkBytes));
     }
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
-        return context.context(HttpBodyCodingContext.class).inbound.process(context, src, dst, this.maxDecodedBytes, null);
+        return context.context(HttpBodyCodingContext.class).inbound.process(context, src, dst, null);
     }
 
     @Override
@@ -65,7 +82,7 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
      * @param maxStageBytes maximum output bytes per stage, or zero for no limit
      * @param output synchronous consumer of read-only chunks borrowed during the callback
      */
-    public static DecodingStream openStream(List<HttpBodyCoding> decodingOrder, int maxStageBytes, Consumer<ByteBuf> output) {
+    public static DecodingStream openStream(List<HttpBodyCoding> decodingOrder, long maxStageBytes, Consumer<ByteBuf> output) {
         return new DecodingStream(decodingOrder, maxStageBytes, output);
     }
 
@@ -74,7 +91,7 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
         static final  int               CHUNK_BYTES = 8192;
         private final Stage[]           stages;
         private final Consumer<ByteBuf> output;
-        private final int               maxStageBytes;
+        private final long              maxStageBytes;
         private       byte[]            input;
         private       int               activeStage = -1;
         private       Lifecycle         lifecycle   = Lifecycle.OPEN;
@@ -85,14 +102,11 @@ public final class HttpBodyCodingDecoder implements ProtoHandler<HttpObject, Htt
             CLOSED
         }
 
-        private DecodingStream(List<HttpBodyCoding> decodingOrder, int maxStageBytes, Consumer<ByteBuf> output) {
+        private DecodingStream(List<HttpBodyCoding> decodingOrder, long maxStageBytes, Consumer<ByteBuf> output) {
             if (decodingOrder.isEmpty()) {
                 throw new IllegalArgumentException("HTTP body decoder requires at least one coding");
             }
-            if (maxStageBytes < 0) {
-                throw new IllegalArgumentException("HTTP body decoder stage size limit must be nonnegative");
-            }
-            this.maxStageBytes = maxStageBytes;
+            this.maxStageBytes = checkMaxDecodedBytes(maxStageBytes);
             this.output = Objects.requireNonNull(output, "output");
             this.stages = new Stage[decodingOrder.size()];
             int index = 0;

@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -35,15 +34,56 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class HttpBodyCodingPipelineTest extends AbstractHttpTest {
     @Test
+    void bootNegotiatesOnlyEnabledCodingsAndPreservesUncompressedLength() throws Throwable {
+        autoCloseNeta(manager -> {
+            var client = HttpBoot.client().onHttp(ctx -> {
+            }).build();
+            var server = HttpBoot.server().compression(HttpBodyCoding.DEFLATE).onHttp(ctx -> {
+            }).build();
+            VirtualPipe pipe = openVirtualPipe(manager, client, server);
+            try {
+                for (boolean allowDeflate : new boolean[] { true, false }) {
+                    String accept = allowDeflate ? "gzip, deflate;q=0.5" : "gzip, deflate;q=0, *;q=1";
+                    var request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+                    request.addHeader("host", "example.test").addHeader("accept-encoding", accept);
+                    pipe.client().sendData(request).get(5, TimeUnit.SECONDS);
+                    waitForEnd(pipe.serverInbound(), 0);
+                    free(drainQueue(pipe.serverInbound()));
+
+                    var response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, ascii("hello"));
+                    pipe.server().sendData(response.addHeader("content-length", "5")).get(5, TimeUnit.SECONDS);
+                    waitForEnd(pipe.clientInbound(), 0);
+                    List<HttpObject> received = drainQueue(pipe.clientInbound());
+                    try {
+                        HttpHeaders fields = headers(received, 0);
+                        if (allowDeflate) {
+                            assertEquals("deflate", fields.getString("content-encoding"));
+                            assertEquals("chunked", fields.getString("transfer-encoding"));
+                            assertFalse(fields.containsHeader("content-length"));
+                        } else {
+                            assertFalse(fields.containsHeader("content-encoding"));
+                            assertEquals("5", fields.getString("content-length"));
+                            assertEquals("hello", payload(received, 0));
+                        }
+                    } finally {
+                        free(received);
+                    }
+                }
+            } finally {
+                pipe.client().closeNow();
+                pipe.server().closeNow();
+            }
+        });
+    }
+
+    @Test
     void http1StreamsThroughChunkedCompressionWithTrailersAndOneSlot() throws Throwable {
         autoCloseNeta(manager -> {
-            VirtualPipe pipe = openVirtualPipe(manager, ctx -> {
-                ctx.addLast("http", new HttpClientDuplex());
-                ctx.addLast("coding", oneSlot(), new HttpBodyCodingDuplex());
-            }, ctx -> {
-                ctx.addLast("http", new HttpServerDuplex());
-                ctx.addLast("coding", oneSlot(), new HttpBodyCodingDuplex());
-            });
+            var client = HttpBoot.client().queues(oneSlot()).decodedChunkBytes(1025).compression().maxDecodedBytes(1L << 32).onHttp(ctx -> {
+            }).build();
+            var server = HttpBoot.server().queues(oneSlot()).compression(HttpBodyCoding.GZIP).onHttp(ctx -> {
+            }).build();
+            VirtualPipe pipe = openVirtualPipe(manager, client, server);
             try {
                 pipe.client().sendData(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/").addHeader("host", "example.test")).get(5, TimeUnit.SECONDS);
                 waitForEnd(pipe.serverInbound(), 0);
@@ -59,7 +99,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 pipe.server().sendData(new DefaultLastHttpHeaders().addHeader("content-length", Integer.toString(body.length())).addHeader("etag", "\"binary\"").addHeader("trailer", "x-end")).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultHttpContent(ascii(body))).get(5, TimeUnit.SECONDS);
 
-                assertTrue(waitUntil(() -> pipe.clientInbound().stream().anyMatch(message -> message instanceof HttpContent), 5000), () -> "expected decoded content before the terminal object: " + describe(pipe));
+                assertTrue(waitUntil(() -> pipe.clientInbound().stream().anyMatch(message -> message instanceof HttpContent chunk && chunk.content() != null && chunk.content().readableBytes() > 0), 5000), () -> "expected decoded content before the terminal object: " + describe(pipe));
                 assertFalse(pipe.clientInbound().stream().anyMatch(message -> message instanceof LastHttpContent));
                 pipe.server().sendData(new DefaultTrailerHttpHeaders().addHeader("x-end", "done")).get(5, TimeUnit.SECONDS);
                 pipe.server().sendData(new DefaultLastHttpContent(ByteBuf.EMPTY)).get(5, TimeUnit.SECONDS);
@@ -73,6 +113,8 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                     assertEquals("W/\"binary\"", fields.getString("etag"));
                     assertFalse(fields.containsHeader("content-length"));
                     assertFalse(fields.containsHeader("content-encoding"));
+                    int largest = response.stream().filter(HttpContent.class::isInstance).map(HttpContent.class::cast).mapToInt(chunk -> chunk.content().readableBytes()).max().orElseThrow();
+                    assertEquals(1025, largest);
                     assertEquals(body, payload(response, 0));
                     TrailerHttpHeaders trailers = assertInstanceOf(TrailerHttpHeaders.class, response.get(response.size() - 2));
                     assertEquals("done", trailers.getString("x-end"));
@@ -301,7 +343,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
 
                 HttpContent first = assertInstanceOf(HttpContent.class, harness.destination.peekMessage());
                 StringBuilder decoded = new StringBuilder();
-                assertEquals(8192, first.content().readableBytes());
+                assertEquals(16 * 1024, first.content().readableBytes());
                 assertEquals(1, body.refCnt());
                 assertEquals(1, harness.source.slotSize());
                 assertFalse(harness.source.queueNames().isEmpty());
@@ -346,47 +388,118 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
     }
 
     @Test
-    void sustainedOutputGrowsOnePooledChunkAtATimeAndStaysBounded() throws Throwable {
+    void defaultDecoderStreamsBeyond16MiBThroughOneSlot() throws Throwable {
         autoCloseNeta(neta -> {
             try (CodingQueueHarness harness = new CodingQueueHarness(neta)) {
-                String text = "a".repeat(192 * 1024 + 3);
-                ByteBuf body = ByteBuf.wrap(encode(HttpBodyCoding.GZIP, text.getBytes(StandardCharsets.US_ASCII)));
-                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body).addHeader("content-encoding", "gzip")));
-                harness.run();
-                harness.destination.skipMessage(1);
-                harness.run();
-                harness.destination.skipMessage(1);
-
-                List<Integer> sizes = new ArrayList<>();
-                StringBuilder decoded = new StringBuilder();
-                for (int round = 0; round < 16; round++) {
-                    harness.run();
-                    HttpContent content = assertInstanceOf(HttpContent.class, harness.destination.takeMessage());
-                    try {
-                        if (content instanceof LastHttpContent) {
-                            break;
-                        }
-                        ByteBuf output = content.content();
-                        assertSame(harness.context.byteBufAllocator(), output.alloc());
-                        sizes.add(output.readableBytes());
-                        decoded.append(output.getString(0, output.readableBytes(), StandardCharsets.US_ASCII));
-                    } finally {
-                        content.release();
+                int chunk = 16 * 1024;
+                byte[] block = new byte[chunk];
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+                try (var gzip = HttpBodyCodingEncoder.wrap(encoded, HttpBodyCoding.GZIP)) {
+                    for (int i = 0; i < 1025; i++) {
+                        gzip.write(block);
                     }
+                    gzip.write(42);
+                }
+                assertTrue(harness.source.offerMessage(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK)));
+                assertTrue(harness.source.offerMessage(new DefaultLastHttpHeaders().addHeader("content-encoding", "gzip")));
+                for (int i = 0; i < 2; i++) {
+                    harness.run();
+                    harness.destination.skipMessage(1);
                 }
 
-                assertEquals(List.of(8192, 16384, 32768, 65536, 65536, 8195), sizes);
-                assertEquals(text, decoded.toString());
+                ByteBuf body = ByteBuf.wrap(encoded.toByteArray());
+                assertTrue(harness.source.offerMessage(new DefaultHttpContent(body)));
+                for (int i = 0; i < 1026; i++) {
+                    harness.run();
+                    HttpContent content = assertInstanceOf(HttpContent.class, harness.destination.peekMessage());
+                    ByteBuf output = content.content();
+                    assertSame(harness.context.byteBufAllocator(), output.alloc());
+                    assertEquals(i == 1025 ? 1 : chunk, output.readableBytes());
+                    if (i == 1025) {
+                        assertEquals(42, output.getByte(0));
+                    }
+                    harness.run();
+                    assertSame(content, harness.destination.peekMessage());
+                    assertEquals(1, body.refCnt());
+                    harness.destination.skipMessage(1);
+                }
+                harness.run();
+                assertFalse(harness.destination.hasMore());
                 assertEquals(0, body.refCnt());
+                assertTrue(harness.source.offerMessage(new DefaultLastHttpContent(ByteBuf.EMPTY)));
+                harness.run();
+                assertInstanceOf(LastHttpContent.class, harness.destination.peekMessage());
             }
         });
+    }
+
+    @Test
+    void limitAppliesAcrossChunksOnlyAfterBackpressureReleases() throws Throwable {
+        autoCloseNeta(neta -> {
+            try (CodingQueueHarness harness = new CodingQueueHarness(neta, new HttpBodyCodingDecoder(2048L, 1024))) {
+                ByteBuf body = ByteBuf.wrap(encode(HttpBodyCoding.DEFLATE, new byte[2049]));
+                assertTrue(harness.source.offerMessage(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpStatus.OK, body).addHeader("content-encoding", "deflate")));
+                for (int i = 0; i < 2; i++) {
+                    harness.run();
+                    harness.destination.skipMessage(1);
+                }
+                for (int i = 0; i < 2; i++) {
+                    harness.run();
+                    HttpContent chunk = assertInstanceOf(HttpContent.class, harness.destination.peekMessage());
+                    assertEquals(1024, chunk.content().readableBytes());
+                    harness.run();
+                    assertSame(chunk, harness.destination.peekMessage());
+                    harness.destination.skipMessage(1);
+                }
+                var failure = assertThrows(HttpContentTooLargeException.class, harness::run);
+                assertEquals(2048L, failure.limit());
+                assertEquals(2049L, failure.actual());
+                assertFalse(harness.destination.hasMore());
+            }
+        });
+    }
+
+    @Test
+    void aggregatorStillRejectsOversizedDecodedRequests() throws Throwable {
+        autoCloseNeta(manager -> {
+            var client = HttpBoot.client().onHttp(ctx -> {
+            }).build();
+            var server = HttpBoot.server().compression().decodedChunkBytes(1024).onHttp(ctx -> ctx.addLastDecoder("aggregate", new HttpRequestAggregator(2048))).build();
+            VirtualPipe pipe = openVirtualPipe(manager, client, server);
+            try {
+                byte[] compressed = encode(HttpBodyCoding.GZIP, new byte[2049]);
+                assertTrue(compressed.length < 2048);
+                var request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/", ByteBuf.wrap(compressed));
+                request.addHeader("host", "example.test").addHeader("content-encoding", "gzip").addHeader("content-length", Integer.toString(compressed.length));
+                pipe.client().sendData(request).get(5, TimeUnit.SECONDS);
+                waitForEnd(pipe.clientInbound(), 0);
+                HttpResponse response = assertInstanceOf(HttpResponse.class, pipe.clientInbound().peek());
+                assertEquals(413, response.status().code());
+                assertTrue(pipe.serverInbound().isEmpty());
+            } finally {
+                free(drainQueue(pipe.clientInbound()));
+                free(drainQueue(pipe.serverInbound()));
+                pipe.client().closeNow();
+                pipe.server().closeNow();
+            }
+        });
+    }
+
+    @Test
+    void decodingSettingsValidateLimitsIndependently() {
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.client().maxDecodedBytes(-1));
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().decodedChunkBytes(0));
+        assertThrows(IllegalArgumentException.class, () -> new HttpBodyCodingDecoder(0, -1));
+        assertThrows(IllegalArgumentException.class, () -> new HttpBodyCodingDuplex(-1));
+        assertDoesNotThrow(() -> HttpBoot.server().maxDecodedBytes(0).compression().decodedChunkBytes(1).onHttp(ctx -> {
+        }).build());
     }
 
     @Test
     void downstreamBackpressureDefersDecodingErrorsPastTheFirstOutput() throws Throwable {
         autoCloseNeta(neta -> {
             try (CodingQueueHarness harness = new CodingQueueHarness(neta)) {
-                byte[] compressed = encode(HttpBodyCoding.GZIP, "a".repeat(24 * 1024).getBytes(StandardCharsets.US_ASCII));
+                byte[] compressed = encode(HttpBodyCoding.GZIP, "a".repeat(32 * 1024).getBytes(StandardCharsets.US_ASCII));
                 assertTrue(compressed.length < DecodingStream.CHUNK_BYTES);
                 compressed[compressed.length - 8] ^= 1;
                 ByteBuf body = ByteBuf.wrap(compressed);
@@ -397,7 +510,7 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
                 }
                 harness.run();
                 HttpContent first = assertInstanceOf(HttpContent.class, harness.destination.peekMessage());
-                assertEquals(8192, first.content().readableBytes());
+                assertEquals(16 * 1024, first.content().readableBytes());
                 harness.run();
                 assertSame(first, harness.destination.peekMessage());
                 assertEquals(1, body.refCnt());
@@ -453,11 +566,16 @@ class HttpBodyCodingPipelineTest extends AbstractHttpTest {
     private final class CodingQueueHarness implements AutoCloseable {
         private final ProtoQueue<HttpObject> source      = new ProtoQueue<>(2);
         private final ProtoQueue<HttpObject> destination = new ProtoQueue<>(1);
-        private final HttpBodyCodingDecoder  decoder     = new HttpBodyCodingDecoder();
+        private final HttpBodyCodingDecoder  decoder;
         private final ProtoContext           context;
         private final VirtualPipe            pipe;
 
         private CodingQueueHarness(NetManager manager) throws Throwable {
+            this(manager, new HttpBodyCodingDecoder());
+        }
+
+        private CodingQueueHarness(NetManager manager, HttpBodyCodingDecoder decoder) throws Throwable {
+            this.decoder = decoder;
             AtomicReference<ProtoContext> captured = new AtomicReference<>();
             this.pipe = openVirtualPipe(manager, ctx -> ctx.addLastDecoder("capture-context", new ProtoHandler<HttpObject, HttpObject>() {
                 @Override

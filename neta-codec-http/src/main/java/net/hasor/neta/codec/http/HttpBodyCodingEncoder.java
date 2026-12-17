@@ -26,12 +26,12 @@ public final class HttpBodyCodingEncoder implements ProtoHandler<HttpObject, Htt
 
     @Override
     public void onInit(String name, int size, ProtoContext context) {
-        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(false));
+        context.context(HttpBodyCodingContext.class, new HttpBodyCodingContext(null, 0, HttpBodyCodingDecoder.DEFAULT_DECODED_CHUNK_BYTES));
     }
 
     @Override
     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst) throws Throwable {
-        return context.context(HttpBodyCodingContext.class).outbound.process(context, src, dst, 0, this.coding);
+        return context.context(HttpBodyCodingContext.class).outbound.process(context, src, dst, this.coding);
     }
 
     @Override

@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import net.hasor.cobble.StringUtils;
+import net.hasor.neta.codec.http.headers.HttpFieldSyntax;
 import net.hasor.neta.codec.http.websocket.extensions.DeflateFrameSupport;
 import net.hasor.neta.codec.http.websocket.extensions.PerMessageDeflateSupport;
 import net.hasor.neta.codec.http.websocket.extensions.XWebkitDeflateFrameSupport;
@@ -34,6 +35,8 @@ public class WebSocketSettings {
     private              int                          maxPayloadChunkLength        = Integer.MAX_VALUE;
     private              int                          maxMessagePayloadLength      = Integer.MAX_VALUE;
     private              int                          maxFramePayloadLength        = 0;
+    private              List<String>                 subProtocols                 = List.of();
+    private              boolean                      subProtocolRequired;
     private final        WebSocketVersion             version;
     private              WebSocketAutoHandshakeConfig handshakeAutoConfig;
     private              WebSocketHandshakeAuthorizer handshakeAuthorizer;
@@ -63,11 +66,40 @@ public class WebSocketSettings {
         this.handshakeAutoConfig = other.handshakeAutoConfig;
         this.handshakeAuthorizer = other.handshakeAuthorizer;
         this.extensionSupports.addAll(other.extensionSupports);
+        this.subProtocols = other.subProtocols;
+        this.subProtocolRequired = other.subProtocolRequired;
         this.messageMode = other.messageMode;
         this.aggregateFragments = other.aggregateFragments;
         this.maxPayloadChunkLength = other.maxPayloadChunkLength;
         this.maxMessagePayloadLength = other.maxMessagePayloadLength;
         this.maxFramePayloadLength = other.maxFramePayloadLength;
+    }
+
+    /** Client offers and server preference order. Sub-protocol names are case sensitive. */
+    public WebSocketSettings subProtocols(String... protocols) {
+        List<String> names = new ArrayList<>(protocols.length);
+        for (String name : protocols) {
+            if (StringUtils.isEmpty(name) || !name.chars().allMatch(HttpFieldSyntax::isTokenCharacter) || names.contains(name)) {
+                throw new IllegalArgumentException("Invalid or duplicate WebSocket sub-protocol: " + name);
+            }
+            names.add(name);
+        }
+        this.subProtocols = List.copyOf(names);
+        return this;
+    }
+
+    public List<String> subProtocols() {
+        return this.subProtocols;
+    }
+
+    /** Fail the handshake if neither endpoint can agree on a sub-protocol. */
+    public WebSocketSettings subProtocolRequired(boolean required) {
+        this.subProtocolRequired = required;
+        return this;
+    }
+
+    public boolean subProtocolRequired() {
+        return this.subProtocolRequired;
     }
 
     public boolean messageMode() {

@@ -105,6 +105,15 @@ final class HttpMessageParts {
         return this.headers == null ? null : this.headers.getString(name);
     }
 
+    // Clients may split the offer across multiple header fields.
+    String subProtocols() {
+        HttpHeaders source = this.borrowedHeaders != null ? this.borrowedHeaders : this.headers;
+        if (source == null || !source.containsHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL)) {
+            return null;
+        }
+        return String.join(", ", source.getValues(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL));
+    }
+
     /**
      * Return the currently aggregated headers without creating a defensive copy.
      */

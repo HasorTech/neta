@@ -6,6 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import net.hasor.cobble.StringUtils;
@@ -100,16 +102,20 @@ public final class HttpBoot {
     }
 
     public abstract static class Builder<T extends Builder<T>> {
-        private final boolean           server;
-        private       boolean           h1;
-        private       boolean           h2;
-        private       Http1Settings     http1;
-        private       Http2Settings     http2;
-        private       Http3Settings     http3;
-        private       WebSocketSettings ws;
-        private       ProtoInitializer  http;
-        private       ProtoInitializer  socket;
-        private       ProtoConfig       queues = ProtoConfig.DEFAULT;
+        private final boolean                       server;
+        private       boolean                       h1;
+        private       boolean                       h2;
+        private       Http1Settings                 http1;
+        private       Http2Settings                 http2;
+        private       Http3Settings                 http3;
+        private       WebSocketSettings             ws;
+        private       ProtoInitializer              http;
+        private       ProtoInitializer              socket;
+        private final Map<String, ProtoInitializer> protocols         = new LinkedHashMap<>();
+        private       HttpBodyCoding[]              compression;
+        private       long                          maxDecodedBytes   = HttpBodyCodingDecoder.DEFAULT_MAX_DECODED_BYTES;
+        private       int                           decodedChunkBytes = HttpBodyCodingDecoder.DEFAULT_DECODED_CHUNK_BYTES;
+        private       ProtoConfig                   queues            = ProtoConfig.DEFAULT;
 
         private Builder(boolean server) {
             this.server = server;
@@ -204,6 +210,28 @@ public final class HttpBoot {
             return webSocket(settings);
         }
 
+        /**
+         * Enable streaming HTTP body coding (off by default, no arguments enable all codings).
+         * Clients advertise supported codings, servers negotiate response compression.
+         * Both decode enabled inbound codings. WebSocket frames are unaffected.
+         */
+        public T compression(HttpBodyCoding... codings) {
+            this.compression = codings.clone();
+            return self();
+        }
+
+        /** Maximum cumulative output per decoding stage per HTTP body. Zero (default) disables the limit. */
+        public T maxDecodedBytes(long bytes) {
+            this.maxDecodedBytes = HttpBodyCodingDecoder.checkMaxDecodedBytes(bytes);
+            return self();
+        }
+
+        /** Maximum decoded bytes delivered per HTTP content object (default 16 KiB). */
+        public T decodedChunkBytes(int bytes) {
+            this.decodedChunkBytes = HttpBodyCodingDecoder.checkDecodedChunkBytes(bytes);
+            return self();
+        }
+
         /** Bound the connection-level queues independently of each stream. */
         public T queues(ProtoConfig config) {
             this.queues = Objects.requireNonNull(config);
@@ -220,7 +248,10 @@ public final class HttpBoot {
             return self();
         }
 
-        /** Receive frames by default, or messages when WebSocketSettings.messageMode is enabled. */
+        /**
+         * Default application for sessions without a matching named branch.
+         * Receives frames unless WebSocketSettings.messageMode is enabled.
+         */
         public T onWebSocket(ProtoInitializer application) {
             if (this.socket != null) {
                 throw new IllegalArgumentException("Duplicate WebSocket application");
@@ -229,14 +260,27 @@ public final class HttpBoot {
             return self();
         }
 
+        /**
+         * Route each WebSocket session to the application for its negotiated sub-protocol.
+         * Registration order determines preference unless WebSocketSettings.subProtocols overrides it.
+         * Without a default application the handshake must negotiate a registered name.
+         */
+        public T onWebSocket(String subProtocol, ProtoInitializer application) {
+            if (this.protocols.putIfAbsent(Objects.requireNonNull(subProtocol), Objects.requireNonNull(application)) != null) {
+                throw new IllegalArgumentException("Duplicate WebSocket sub-protocol: " + subProtocol);
+            }
+            return self();
+        }
+
         public ProtoInitializer build() {
-            if (this.http == null && this.socket == null) {
+            boolean hasWebSocket = this.socket != null || !this.protocols.isEmpty();
+            if (this.http == null && !hasWebSocket) {
                 throw new IllegalStateException("Expected http or webSocket application");
             }
             if (!this.server && this.http == null && this.http1 != null && this.http1.h2c()) {
                 throw new IllegalStateException("h2c requires an HTTP upgrade request");
             }
-            if (this.ws != null && this.socket == null) {
+            if (this.ws != null && !hasWebSocket) {
                 throw new IllegalStateException("WebSocket requires onWebSocket");
             }
             return new Pipeline(this);
@@ -251,6 +295,7 @@ public final class HttpBoot {
         private final Http2Settings          http2Settings;
         private final Http3ConnectionHandler http3;
         private final ProtoConfig            queues;
+        private final HttpBodyCodingDuplex   compression;
         private final ProtoInitializer       http;
         private final ProtoInitializer       socket;
         private final WebSocketSettings      ws;
@@ -258,13 +303,14 @@ public final class HttpBoot {
         private Pipeline(Builder<?> builder) {
             this.server = builder.server;
             this.queues = builder.queues;
+            this.compression = builder.compression == null ? null : new HttpBodyCodingDuplex(builder.maxDecodedBytes, builder.decodedChunkBytes, builder.compression);
             this.http = builder.http;
-            this.socket = builder.socket;
             this.http1Settings = builder.http1 == null ? new Http1Settings() : new Http1Settings(builder.http1);
             this.h1 = builder.h1 || (!builder.h2 && builder.http3 == null);
             this.h2 = builder.h2 || this.http1Settings.h2c();
             this.http2Settings = builder.http2 == null ? Http2Settings.defaultLocalSettings(this.server) : new Http2Settings(builder.http2);
             this.ws = builder.ws == null ? WebSocketSettings.of(WebSocketVersion.V13) : new WebSocketSettings(builder.ws);
+            this.socket = webSocketApplication(builder);
             if (this.ws.autoHandshakeConfig() != null || !this.server && this.ws.hasHandshakeAuthorizer()) {
                 throw new IllegalArgumentException("Client handshakes must be sent explicitly and authorized by the server");
             }
@@ -276,6 +322,42 @@ public final class HttpBoot {
             }
 
             this.http3 = builder.http3 == null ? null : Http3ConnectionHandler.withDefaults(builder.http3, this::http3Stream);
+        }
+
+        private ProtoInitializer webSocketApplication(Builder<?> builder) {
+            ProtoInitializer fallback = builder.socket;
+            if (builder.protocols.isEmpty()) {
+                return fallback;
+            }
+
+            Map<String, ProtoInitializer> branches = new LinkedHashMap<>(builder.protocols);
+            if (this.ws.subProtocols().isEmpty()) {
+                this.ws.subProtocols(branches.keySet().toArray(String[]::new));
+            } else if (!this.ws.subProtocols().containsAll(branches.keySet()) || (fallback == null && branches.size() != this.ws.subProtocols().size())) {
+                throw new IllegalArgumentException("WebSocket sub-protocols do not match the application branches");
+            }
+
+            if (fallback == null) {
+                this.ws.subProtocolRequired(true);
+                if (branches.size() == 1) {
+                    return branches.values().iterator().next();
+                }
+            }
+
+            // Branches are initialized before the handshake. Select once when this session becomes active.
+            return ctx -> ctx.nextRouteAsStatic("ws-protocol", this.queues, (context, input, output) -> {
+                WebSocketContext session = WebSocketUtils.readyContext(context);
+                if (session == null) {
+                    return null;
+                }
+                String name = session.subProtocol();
+                return branches.containsKey(name) ? "protocol-" + name : "default";
+            }, routes -> {
+                branches.forEach((name, app) -> routes.branchByInitializer("protocol-" + name, app));
+                if (fallback != null) {
+                    routes.branchByInitializer("default", fallback);
+                }
+            });
         }
 
         @Override
@@ -405,13 +487,20 @@ public final class HttpBoot {
             if (((QuicStreamChannel) ctx.getChannel()).isBidi()) {
                 application(ctx, ProtoConfig.DEFAULT);
             } else if (this.http != null) {
-                this.http.config(ctx);
+                httpApplication(ctx, ProtoConfig.DEFAULT);
             }
+        }
+
+        private void httpApplication(ProtoBuildContext ctx, ProtoConfig queues) {
+            if (this.compression != null) {
+                ctx.addLast("http-body-coding", queues, this.compression);
+            }
+            this.http.config(ctx);
         }
 
         private void application(ProtoBuildContext ctx, ProtoConfig queues) {
             if (this.socket == null) {
-                this.http.config(ctx);
+                httpApplication(ctx, queues);
                 return;
             }
 
@@ -424,7 +513,7 @@ public final class HttpBoot {
                         b.addLast("ws-upgrade", queues, new WebSocketClientUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET));
                     }
                     if (this.http != null) {
-                        this.http.config(b);
+                        httpApplication(b, queues);
                     } else {
                         b.addLastDecoder("ws-only", queues, new WebSocketOnly(this.server));
                     }

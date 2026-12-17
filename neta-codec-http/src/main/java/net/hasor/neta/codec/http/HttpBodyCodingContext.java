@@ -30,20 +30,28 @@ final class HttpBodyCodingContext {
     final Direction inbound;
     final Direction outbound;
 
-    HttpBodyCodingContext(boolean negotiate) {
-        this.exchange = negotiate ? new Exchange() : null;
-        this.inbound = new Direction(true, this.exchange);
-        this.outbound = new Direction(false, this.exchange);
+    HttpBodyCodingContext(Exchange exchange, long maxDecodedBytes, int decodedChunkBytes) {
+        this.exchange = exchange;
+        this.inbound = new Direction(true, exchange, maxDecodedBytes, decodedChunkBytes);
+        this.outbound = new Direction(false, exchange, 0, 0);
     }
 
     static final class Exchange {
         private final ArrayDeque<Request> ordered = new ArrayDeque<>();
         private final Map<Long, Request>  streams = new HashMap<>();
 
+        private final Set<HttpBodyCoding> enabled;
+        private final String              acceptEncoding;
+
+        Exchange(Set<HttpBodyCoding> enabled, String acceptEncoding) {
+            this.enabled = enabled;
+            this.acceptEncoding = acceptEncoding;
+        }
+
         private void remember(Message message, HttpHeaders headers) {
-            Request entry = new Request(message.method, message.version, HttpHeaderUtils.selectContentCoding(headers));
-            if (message.id > 0) {
-                this.streams.put(message.id, entry);
+            Request entry = new Request(message.method, message.version, HttpHeaderUtils.selectContentCoding(headers, this.enabled));
+            if (message.exchangeId() > 0) {
+                this.streams.put(message.exchangeId(), entry);
             } else {
                 this.ordered.addLast(entry);
             }
@@ -64,8 +72,8 @@ final class HttpBodyCodingContext {
     }
 
     static final class Direction {
-        private static final int MAX_DECODED_CHUNK_BYTES = 64 * 1024;
-
+        private final long                    maxDecodedBytes;
+        private final int                     decodedChunkBytes;
         private final boolean                 inbound;
         private final Exchange                exchange;
         private final Map<Long, Message>      messages = new HashMap<>();
@@ -75,12 +83,14 @@ final class HttpBodyCodingContext {
         private       long                    currentId;
         private       CompletableFuture<Void> eof;
 
-        Direction(boolean inbound, Exchange exchange) {
+        Direction(boolean inbound, Exchange exchange, long maxDecodedBytes, int decodedChunkBytes) {
+            this.maxDecodedBytes = maxDecodedBytes;
+            this.decodedChunkBytes = decodedChunkBytes;
             this.inbound = inbound;
             this.exchange = exchange;
         }
 
-        ProtoStatus process(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst, int limit, HttpBodyCoding coding) throws Throwable {
+        ProtoStatus process(ProtoContext context, ProtoRcvQueue<HttpObject> src, ProtoSndQueue<HttpObject> dst, HttpBodyCoding coding) throws Throwable {
             if (this.fifo == null) {
                 this.fifo = new Input(0, src);
             }
@@ -105,7 +115,7 @@ final class HttpBodyCodingContext {
                         if (input.content) {
                             this.processContent(input, (HttpContent) item);
                         } else {
-                            this.processObject(context, input, item, limit, coding);
+                            this.processObject(context, input, item, coding);
                         }
                         this.reschedule(input);
                     }
@@ -166,7 +176,7 @@ final class HttpBodyCodingContext {
             }
         }
 
-        private void processObject(ProtoContext context, Input input, HttpObject item, int limit, HttpBodyCoding coding) throws IOException {
+        private void processObject(ProtoContext context, Input input, HttpObject item, HttpBodyCoding coding) throws IOException {
             if (item instanceof HttpRequest || item instanceof HttpResponse) {
                 Message message = new Message(item);
                 Message previous = this.messages.put(input.id, message);
@@ -174,7 +184,7 @@ final class HttpBodyCodingContext {
                     previous.close();
                 }
                 if (item instanceof FullHttpRequest || item instanceof FullHttpResponse) {
-                    this.configure(context, message, (HttpHeaders) item, (HttpContent) item, limit, coding);
+                    this.configure(context, message, (HttpHeaders) item, (HttpContent) item, coding);
                     if (message.stream == null) {
                         this.reset(input.id);
                         this.output.add(input.queue.takeMessage());
@@ -215,7 +225,7 @@ final class HttpBodyCodingContext {
 
                 message.initial.appendHeaders(headers);
                 if (item instanceof LastHttpHeaders) {
-                    this.configure(context, message, message.initial, null, limit, coding);
+                    this.configure(context, message, message.initial, null, coding);
                     this.output.add(message.initial);
                     message.initial = null;
                     this.publishCompressionPrefix(message);
@@ -235,7 +245,7 @@ final class HttpBodyCodingContext {
             this.output.add(input.queue.takeMessage());
         }
 
-        private void configure(ProtoContext context, Message message, HttpHeaders headers, HttpContent full, int limit, HttpBodyCoding configured) throws IOException {
+        private void configure(ProtoContext context, Message message, HttpHeaders headers, HttpContent full, HttpBodyCoding configured) throws IOException {
             message.mode = BodyMode.PASS_THROUGH;
             if (this.exchange != null && this.inbound && message.method != null && !message.bad) {
                 this.exchange.remember(message, headers);
@@ -243,16 +253,16 @@ final class HttpBodyCodingContext {
 
             Request request = null;
             if (this.exchange != null && !this.inbound && message.method == null && !message.isInformational()) {
-                request = this.exchange.finish(message.id);
+                request = this.exchange.finish(message.exchangeId());
             }
             boolean advertiseDecoding = this.exchange != null && !this.inbound && message.method != null;
             if (advertiseDecoding && !headers.containsHeader(HttpHeaderNames.ACCEPT_ENCODING)) {
-                headers.addHeader(HttpHeaderNames.ACCEPT_ENCODING, "gzip, deflate");
+                headers.addHeader(HttpHeaderNames.ACCEPT_ENCODING, this.exchange.acceptEncoding);
             }
             boolean outboundHttp1Response = !this.inbound && message.method == null && message.version.majorVersion() == 1;
             HttpContextImpl http1 = outboundHttp1Response ? context.context(HttpContextImpl.class) : null;
             HttpMethod responseMethod = request != null ? request.method : http1 != null ? http1.responseMethod(false) : null;
-            boolean supportedVersion = message.version.majorVersion() == 1 || message.version.majorVersion() == 2;
+            boolean supportedVersion = message.version.majorVersion() == 1 || message.version.majorVersion() == 2 || message.version.majorVersion() == 3;
             if (!supportedVersion || message.hasNoBody(responseMethod) || message.bad || HttpHeaderUtils.isContentCodingTransformForbidden(headers)) {
                 return;
             }
@@ -263,12 +273,12 @@ final class HttpBodyCodingContext {
 
             if (this.inbound) {
                 List<HttpBodyCoding> order = HttpHeaderUtils.contentDecodingOrder(headers);
-                if (order.isEmpty() || HttpHeaderUtils.hasAppliedTransferCoding(headers)) {
+                if (order.isEmpty() || (this.exchange != null && !this.exchange.enabled.containsAll(order)) || HttpHeaderUtils.hasAppliedTransferCoding(headers)) {
                     return;
                 }
 
                 message.closeDelimited = message.method == null && message.version.majorVersion() == 1 && !headers.containsHeader(HttpHeaderNames.CONTENT_LENGTH) && !HttpHeaderUtils.hasFinalChunkedCoding(headers);
-                message.stream = new CodingStream(order, limit, context.byteBufAllocator());
+                message.stream = new CodingStream(order, this.maxDecodedBytes, context.byteBufAllocator());
                 HttpHeaderUtils.rewriteDecodedContentHeaders(headers);
             } else {
                 if (headers.containsHeader(HttpHeaderNames.CONTENT_ENCODING) || HttpHeaderUtils.hasAppliedTransferCoding(headers)) {
@@ -324,15 +334,9 @@ final class HttpBodyCodingContext {
             int length = body == null ? 0 : body.readableBytes();
             boolean last = content instanceof LastHttpContent;
             if (this.inbound && message.stream != null) {
-                // A busy sibling gets a turn after one decoder-sized chunk.
-                boolean competingStream = this.ready.size() > 1;
-                int target = competingStream ? DecodingStream.CHUNK_BYTES : message.decodedChunkBytes;
-                input.offset = message.stream.decode(body, input.offset, length, target);
+                input.offset = message.stream.decode(body, input.offset, length, this.decodedChunkBytes);
                 ByteBuf decoded = message.stream.takeDecoded();
                 if (decoded != null) {
-                    if (!competingStream && decoded.readableBytes() == target) {
-                        message.decodedChunkBytes = Math.min(target * 2, MAX_DECODED_CHUNK_BYTES);
-                    }
                     this.emitContent(message.id, decoded);
                     return;
                 }
@@ -545,15 +549,19 @@ final class HttpBodyCodingContext {
         private final boolean                bodyForbidden;
         private final boolean                bad;
         private final long                   id;
-        private final ArrayDeque<ByteBuf>    compressed        = new ArrayDeque<>();
+        private final ArrayDeque<ByteBuf>    compressed = new ArrayDeque<>();
         private       DefaultLastHttpHeaders initial;
         private       TrailerHttpHeaders     trailers;
         private       CodingStream           stream;
         // The coding stream can finish at trailers before the terminal content arrives.
-        private       BodyMode               mode              = BodyMode.HEADERS;
+        private       BodyMode               mode       = BodyMode.HEADERS;
         private       boolean                closeDelimited;
-        private       long                   remaining         = -1;
-        private       int                    decodedChunkBytes = DecodingStream.CHUNK_BYTES;
+        private       long                   remaining  = -1;
+
+        private long exchangeId() {
+            // HTTP/3 has a separate pipeline per QUIC stream. Replies need no explicit stream ID.
+            return this.version.majorVersion() == 3 ? 0 : this.id;
+        }
 
         private Message(HttpObject start) {
             this.id = start.streamId();
@@ -614,7 +622,7 @@ final class HttpBodyCodingContext {
         private              ByteBuf              decoded;
         private              int                  decodedLimit;
 
-        private CodingStream(List<HttpBodyCoding> decodingOrder, int maxDecodedBytes, ByteBufAllocator allocator) {
+        private CodingStream(List<HttpBodyCoding> decodingOrder, long maxDecodedBytes, ByteBufAllocator allocator) {
             this.encoder = null;
             this.scratch = null;
             this.allocator = allocator;

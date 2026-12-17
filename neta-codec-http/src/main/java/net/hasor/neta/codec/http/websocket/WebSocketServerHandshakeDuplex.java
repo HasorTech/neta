@@ -459,7 +459,7 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
         state.path = request.uri();
         state.host = request.header(HttpHeaderNames.HOST);
         state.origin = request.header("origin");
-        state.protocols = request.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
+        state.protocols = request.subProtocols();
         state.extensions = request.header(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
         state.key = requestKey;
         state.key1 = requestKey1;
@@ -685,18 +685,21 @@ public class WebSocketServerHandshakeDuplex extends AbstractWebSocketHandshake {
     }
 
     private void validateNegotiatedHeaders(ServerHandshakeState state, HttpHeaders headers) {
+        List<String> offered = parseHeaderValues(state.protocols);
         String selectedProtocol = headers.getString(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
-        List<String> selectedProtocols = parseHeaderValues(selectedProtocol);
-        if (selectedProtocols.size() > 1) {
-            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket handshake failed: server selected more than one websocket sub-protocol.");
-        }
-
-        if (!selectedProtocols.isEmpty()) {
-            List<String> requestedProtocols = parseHeaderValues(state.protocols);
-            if (requestedProtocols.isEmpty() || !requestedProtocols.contains(selectedProtocols.get(0))) {
-                throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket handshake failed: server selected an unsupported websocket sub-protocol.");
+        if (selectedProtocol == null) {
+            // An explicit choice by the authorizer takes precedence over server preference.
+            for (String protocol : this.settings.subProtocols()) {
+                if (offered.contains(protocol)) {
+                    selectedProtocol = protocol;
+                    headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, protocol);
+                    break;
+                }
             }
+        } else if (headers.getValues(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL).size() != 1) {
+            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "Multiple WebSocket sub-protocols selected");
         }
+        validateSubProtocol(this.settings, offered, selectedProtocol);
 
         String negotiatedExtensions = headers.getString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
         String resolvedExtensions = this.resolveNegotiatedExtensions(state, negotiatedExtensions);

@@ -631,7 +631,7 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
 
     // Content coding
 
-    static HttpBodyCoding selectContentCoding(HttpHeaders headers) {
+    static HttpBodyCoding selectContentCoding(HttpHeaders headers, Set<HttpBodyCoding> enabled) {
         int gzip = -1;
         int deflate = -1;
         int wildcard = -1;
@@ -656,6 +656,12 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
 
         gzip = gzip < 0 ? wildcard : gzip;
         deflate = deflate < 0 ? wildcard : deflate;
+        if (!enabled.contains(HttpBodyCoding.GZIP)) {
+            gzip = 0;
+        }
+        if (!enabled.contains(HttpBodyCoding.DEFLATE)) {
+            deflate = 0;
+        }
         int best = Math.max(gzip, deflate);
         return best <= 0 || best < identity ? null : gzip >= deflate ? HttpBodyCoding.GZIP : HttpBodyCoding.DEFLATE;
     }

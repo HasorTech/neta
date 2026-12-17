@@ -197,6 +197,18 @@ public abstract class AbstractWebSocketHandshake implements ProtoDuplex<HttpObje
         }
     }
 
+    protected final void validateSubProtocol(WebSocketSettings settings, List<String> offered, String selected) {
+        if (selected == null) {
+            if (settings.subProtocolRequired()) {
+                throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "A WebSocket sub-protocol is required");
+            }
+            return;
+        }
+        if (!offered.contains(selected) || !settings.subProtocols().isEmpty() && !settings.subProtocols().contains(selected)) {
+            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "Unsupported WebSocket sub-protocol: " + selected);
+        }
+    }
+
     /** Allocation-free case-insensitive search used for HTTP token-style handshake headers. */
     protected final boolean containsHeaderValueIgnoreCase(String value, String expected) {
         if (value == null || expected == null) {

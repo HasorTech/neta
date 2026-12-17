@@ -229,6 +229,14 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
             }
         }
 
+        // A per-request offer can narrow the configured list on a multiplexed connection.
+        if (!this.settings.subProtocols().isEmpty() && HttpMessageParts.isHeaderSectionClosed(msg) && msg instanceof HttpHeaders headers && !headers.containsHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL) && state.requestParts.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL) == null) {
+            if (msg == DefaultLastHttpHeaders.EMPTY) {
+                headers = HttpObjectUtils.newLastHeaders();
+                msg = headers;
+            }
+            headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, String.join(", ", this.settings.subProtocols()));
+        }
         state.requestParts.appendBorrowedRequest(msg);
         boolean complete = state.requestParts.isComplete();
         if (!complete && this.isStreamHeaderOnlyRequestBoundary(msg, state.requestParts)) {
@@ -320,7 +328,7 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
         state.scheme = request.scheme();
         state.host = request.header(HttpHeaderNames.HOST);
         state.origin = request.header(HttpHeaderNames.ORIGIN);
-        state.protocols = request.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
+        state.protocols = request.subProtocols();
         state.extensions = request.header(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
 
         state.key = requestKey;
@@ -416,7 +424,8 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
             String subProtocol;
             try {
                 this.verifyUpgrade(state);
-                subProtocol = state.responseParts.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
+                subProtocol = state.responseParts.subProtocols();
+                validateSubProtocol(this.settings, parseHeaderValues(state.protocols), subProtocol);
             } catch (WebSocketHandshakeException e) {
                 logger.warn("Websocket client handshake protocol violation: " + e.getMessage());
                 this.resetHandshakeSession(state);
@@ -474,7 +483,7 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
                 throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket upgrade failed: expected a successful extended CONNECT response.");
             }
 
-            validateNegotiatedHeaders(state.protocols, state.extensions, response);
+            this.validateNegotiatedExtensions(state.extensions, response.header(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS));
             return;
         }
 
@@ -498,7 +507,7 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
                 throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket upgrade failed: Sec-WebSocket-Accept does not match the client handshake key.");
             }
 
-            validateNegotiatedHeaders(state.protocols, state.extensions, response);
+            this.validateNegotiatedExtensions(state.extensions, response.header(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS));
             return;
         }
 
@@ -538,14 +547,6 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
         return body == null || body.readableBytes() == 0;
     }
 
-    private void validateNegotiatedHeaders(String reqProtocols, String reqExtensions, HttpMessageParts response) {
-        String selectedProtocol = response.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL);
-        validateSelectedSubProtocol(reqProtocols, selectedProtocol);
-
-        String extStr = response.header(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
-        this.validateNegotiatedExtensions(reqExtensions, extStr);
-    }
-
     private void validateNegotiatedExtensions(String requestedExtensions, String negotiatedExtensions) {
         if (StringUtils.isBlank(negotiatedExtensions)) {
             return;
@@ -568,24 +569,6 @@ public class WebSocketClientHandshakeDuplex extends AbstractWebSocketHandshake {
 
             String requestedHeader = this.findSingleExtensionHeaderValue(requested, negotiatedItem.name(), "websocket upgrade failed: duplicated requested websocket extension: " + negotiatedItem.name());
             support.validateClientExtensions(this.codecVersion, requestedHeader, negotiatedItem.asHeaderValue());
-        }
-    }
-
-    private void validateSelectedSubProtocol(String reqProtocols, String selected) {
-        List<String> selectedValues = parseHeaderValues(selected);
-        if (selectedValues.isEmpty()) {
-            return;
-        }
-        if (selectedValues.size() != 1) {
-            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket upgrade failed: server selected more than one websocket sub-protocol.");
-        }
-
-        List<String> requestedValues = parseHeaderValues(reqProtocols);
-        if (requestedValues.isEmpty()) {
-            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket upgrade failed: server selected an unsolicited websocket sub-protocol.");
-        }
-        if (!requestedValues.contains(selectedValues.get(0))) {
-            throw new WebSocketHandshakeException(HttpStatus.BAD_REQUEST, "websocket upgrade failed: server selected an unsupported websocket sub-protocol.");
         }
     }
 

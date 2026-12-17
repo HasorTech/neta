@@ -31,12 +31,152 @@ import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.websocket.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(25)
 class HttpBootTest {
     private static final ProtoInitializer HTTP = ctx -> ctx.addLastDecoder("request", new HttpRequestAggregator(4096));
     private static final ProtoInitializer WS   = ctx -> ctx.addLast("messages", new WebSocketMessageDuplex());
+
+    @Test
+    void namedWebSocketApplicationsRequireAnAgreedProtocol() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().onWebSocket("chat", WS).onWebSocket("chat", WS));
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().onWebSocket("bad name", WS).build());
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.client().webSocket(ws -> ws.subProtocols("chat", "chat")));
+        assertThrows(IllegalArgumentException.class, () -> HttpBoot.server().webSocket(ws -> ws.subProtocols("other")).onWebSocket("chat", WS).build());
+
+        var server = HttpBoot.server().onWebSocket("chat", WS).build();
+        String upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        try (var manager = new NetManager()) {
+            int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, TcpProvider.newConfig()).getListenPort();
+            assertEquals(400, status(port, upgrade));
+            assertEquals(400, status(port, upgrade + "Sec-WebSocket-Protocol: CHAT\r\n"));
+            assertEquals(101, status(port, upgrade + "Sec-WebSocket-Protocol: other\r\nSec-WebSocket-Protocol: chat\r\n"));
+        }
+    }
+
+    @Test
+    void authorizerCanOverridePreferenceOnlyWithAnOfferedAndConfiguredProtocol() throws Exception {
+        var server = HttpBoot.server().webSocket(ws -> ws.subProtocols("chat", "mqtt").handshakeAuthorizer((ctx, request, reply) -> {
+            var headers = new DefaultHttpHeaders();
+            try {
+                headers.setHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, "mqtt");
+                reply.accept(headers);
+            } finally {
+                headers.release();
+            }
+        })).onWebSocket("mqtt", WS).onWebSocket("chat", WS).build();
+        try (var manager = new NetManager()) {
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, TcpProvider.newConfig());
+            var client = HttpBoot.client().onWebSocket("chat", WS).onWebSocket("mqtt", WS).build();
+            var channel = manager.connectSync(listener.getLocalAddr(), client, TcpProvider.newConfig());
+            var ready = new ArrayBlockingQueue<WebSocketHandshakeEvent>(1);
+            channel.subscribeEvent(p -> {
+                if (p.getEvent().getData() instanceof WebSocketHandshakeEvent event) {
+                    ready.add(event);
+                }
+            });
+            channel.sendData(WebSocketUtils.createHandshake(WebSocketVersion.V13, "ws://localhost/socket"));
+            var event = ready.poll(5, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertEquals("mqtt", event.subProtocol());
+
+            String upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+            assertEquals(400, status(listener.getListenPort(), upgrade + "Sec-WebSocket-Protocol: chat\r\n"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2, 3 })
+    void webSocketRoutesAreScopedToEachConnectionOrStream(int version) throws Exception {
+        var received = new ArrayBlockingQueue<String>(6);
+        var server = webSocketBoot(HttpBoot.server(), version).webSocket(ws -> ws.messageMode(true))//
+                .onWebSocket("chat", capture("chat", received))//
+                .onWebSocket("mqtt", capture("mqtt", received))//
+                .onWebSocket(capture("default", received)).build();
+        var client = webSocketBoot(HttpBoot.client(), version)//
+                .webSocket(ws -> ws.messageMode(true).subProtocols("mqtt", "chat"))//
+                .onWebSocket("mqtt", capture("client-mqtt", received))//
+                .onWebSocket("chat", capture("client-chat", received))//
+                .onWebSocket(capture("client-default", received)).build();
+
+        try (var service = new NetManager(); var caller = new NetManager()) {
+            var address = new InetSocketAddress("127.0.0.1", 0);
+            var quic = QuicProvider.newConfig();
+            quic.setTicketPolicy(QuicTicketPolicy.REJECT);
+            var listener = service.bind(address, server, version == 3 ? quic : TcpProvider.newConfig());
+            NetChannel connection = null;
+            var sockets = new NetChannel[3];
+            String[] protocols = { "chat", "mqtt", "default" };
+            for (int i = 0; i < protocols.length; i++) {
+                if (connection == null || version == 1) {
+                    connection = caller.connectSync(listener.getLocalAddr(), client, version == 3 ? QuicProvider.newConfig() : TcpProvider.newConfig());
+                    HttpBoot.whenProtocolReady(connection).get(5, TimeUnit.SECONDS);
+                }
+                var socket = version == 3 ? ((QuicChannel) connection).newBidiStreamSync() : connection;
+                sockets[i] = socket;
+                long id = 2L * i + 1;
+                var ready = new ArrayBlockingQueue<WebSocketHandshakeEvent>(1);
+                socket.subscribeEvent(p -> {
+                    if (p.getEvent().getData() instanceof WebSocketHandshakeEvent event && (version != 2 || event.streamId() == id)) {
+                        ready.add(event);
+                    }
+                });
+                String uri = "ws://localhost/socket";
+                FullHttpRequest request = switch (version) {
+                    case 2 -> WebSocketUtils.createHttp2Handshake(WebSocketVersion.V13, uri);
+                    case 3 -> WebSocketUtils.createHttp3Handshake(WebSocketVersion.V13, uri);
+                    default -> WebSocketUtils.createHandshake(WebSocketVersion.V13, uri);
+                };
+                if (version == 2) {
+                    request.streamId(id);
+                }
+                if (i > 0) {
+                    request.setHeader(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, i == 1 ? "mqtt" : "other");
+                }
+                socket.sendData(request);
+                var event = ready.poll(5, TimeUnit.SECONDS);
+                assertNotNull(event);
+                assertEquals(i == 2 ? null : protocols[i], event.subProtocol());
+            }
+
+            // Send in reverse order after all handshakes to catch connection-wide route state.
+            for (int i = protocols.length - 1; i >= 0; i--) {
+                var message = WebSocketUtils.binaryMessage(ByteBuf.wrap(new byte[] { 42 }));
+                if (version == 2) {
+                    message.streamId(2L * i + 1);
+                }
+                sockets[i].sendData(message);
+                assertEquals(protocols[i], received.poll(5, TimeUnit.SECONDS));
+                assertEquals("client-" + protocols[i], received.poll(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    private static HttpBoot.Builder<?> webSocketBoot(HttpBoot.Builder<?> boot, int version) {
+        return switch (version) {
+            case 2 -> boot.http2();
+            case 3 -> boot.http3();
+            default -> boot.http1();
+        };
+    }
+
+    private static ProtoInitializer capture(String name, ArrayBlockingQueue<String> received) {
+        return ctx -> ctx.addLastDecoder("capture", (ProtoHandler<WebSocketMessage, Object>) (context, source, target) -> {
+            while (source.hasMore()) {
+                var message = source.takeMessage();
+                received.add(name);
+                if (name.startsWith("client-")) {
+                    message.release();
+                } else {
+                    context.sendData(message);
+                }
+            }
+            return ProtoStatus.Next;
+        });
+    }
 
     @Test
     void rejectsInvalidCombinations() {
@@ -116,10 +256,10 @@ class HttpBootTest {
     @Test
     void http3WebSocketOnlySwitchesItsOwnRequestStream() throws Exception {
         var settings = Http3Settings.defaultLocalSettings(true).maxFieldSectionSize(16384);
-        var server = HttpBoot.server().http3(settings).webSocket(ws -> ws.messageMode(true)).onHttp(HTTP).onWebSocket(ctx -> {
+        var server = HttpBoot.server().http3(settings).compression().webSocket(ws -> ws.messageMode(true)).onHttp(HTTP).onWebSocket(ctx -> {
         }).build();
         settings.enableConnectProtocol(false);
-        var client = HttpBoot.client().http3(h3 -> h3.qpackBlockedStreams(0)).webSocket(ws -> ws.messageMode(true))//
+        var client = HttpBoot.client().http3(h3 -> h3.qpackBlockedStreams(0)).compression(HttpBodyCoding.DEFLATE).webSocket(ws -> ws.messageMode(true))//
                 .onHttp(ctx -> ctx.addLastDecoder("response", new HttpResponseAggregator(4096))).onWebSocket(ctx -> {
                 }).build();
 
@@ -130,7 +270,9 @@ class HttpBootTest {
                     stream.sendData(message);
                 } else if (payload.getData() instanceof FullHttpRequest request) {
                     try {
-                        stream.sendData(new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK));
+                        var body = request.getString("accept-encoding").getBytes(StandardCharsets.US_ASCII);
+                        var response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(body));
+                        stream.sendData(response.addHeader("content-length", Integer.toString(body.length)));
                     } finally {
                         request.release();
                     }
@@ -171,7 +313,8 @@ class HttpBootTest {
             http.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof FullHttpResponse response) {
                     try {
-                        replies.add(response.protocolVersion() + " " + response.status().code());
+                        replies.add(response.protocolVersion() + " " + response.status().code() + " " + response.getString("vary") + " " //
+                                + new String(response.content().asByteArray(), StandardCharsets.US_ASCII));
                     } finally {
                         response.release();
                     }
@@ -180,7 +323,7 @@ class HttpBootTest {
             var request = new DefaultFullHttpRequest(HttpVersion.HTTP_3_0, HttpMethod.GET, "/");
             request.scheme("http").setHeader(HttpHeaderNames.HOST, "localhost");
             http.sendData(request);
-            assertEquals("HTTP/3.0 200", replies.poll(5, TimeUnit.SECONDS));
+            assertEquals("HTTP/3.0 200 accept-encoding deflate", replies.poll(5, TimeUnit.SECONDS));
 
             socket.sendData(WebSocketUtils.textMessage(ByteBuf.wrap("ping".getBytes(StandardCharsets.UTF_8))));
             assertEquals("ping", replies.poll(5, TimeUnit.SECONDS));
@@ -300,24 +443,26 @@ class HttpBootTest {
         for (boolean upgrade : new boolean[] { true, false }) {
             var slots = new ProtoConfig();
             slots.setRcvSlotSize(1);
-            var server = HttpBoot.server().queues(slots).onHttp(HTTP);
+            var server = HttpBoot.server().compression().queues(slots).onHttp(HTTP);
             if (upgrade) {
                 server.http1(h -> h.h2c(true)).http2(s -> s.maxConcurrentStreams(7));
             }
-            var client = HttpBoot.client().http1(h -> h.h2c(true)).onHttp(ctx -> ctx.addLastDecoder("reply", new HttpResponseAggregator(4096))).build();
+            var client = HttpBoot.client().compression(HttpBodyCoding.GZIP).http1(h -> h.h2c(true)).onHttp(ctx -> ctx.addLastDecoder("reply", new HttpResponseAggregator(4096))).build();
             try (NetManager manager = new NetManager()) {
                 var received = new ArrayBlockingQueue<Long>(4);
+                var replies = new ArrayBlockingQueue<String>(1);
                 manager.subscribe(PlayLoad::isInbound, payload -> {
                     if (payload.getData() instanceof FullHttpRequest request) {
                         try {
                             received.add(request.streamId());
-                            var response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK);
-                            response.setHeader(HttpHeaderNames.CONTENT_LENGTH, "0");
+                            var response = new DefaultFullHttpResponse(request.protocolVersion(), HttpStatus.OK, ByteBuf.wrap(new byte[] { 42 }));
+                            response.setHeader(HttpHeaderNames.CONTENT_LENGTH, "1");
                             ((NetChannel) payload.getSource()).sendData(response.streamId(request.streamId()));
                         } finally {
                             request.release();
                         }
                     } else if (payload.getData() instanceof FullHttpResponse response) {
+                        replies.add(response.getString("vary") + " " + response.content().getByte(0));
                         received.add(response.streamId());
                         response.release();
                     }
@@ -343,6 +488,7 @@ class HttpBootTest {
                     assertEquals(1L, first);
                 }
                 assertEquals(first, received.poll(5, TimeUnit.SECONDS));
+                assertEquals("accept-encoding 42", replies.poll(5, TimeUnit.SECONDS));
                 assertTrue(received.isEmpty());
             }
         }
