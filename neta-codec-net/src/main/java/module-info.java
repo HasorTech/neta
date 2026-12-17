@@ -11,4 +11,6 @@ module net.hasor.neta.handler.codec {
     requires transitive net.hasor.neta;
 
     exports net.hasor.neta.codec.net.ntp;
+    exports net.hasor.neta.codec.net.mqtt;
+    exports net.hasor.neta.codec.net.mqtt.message;
 }

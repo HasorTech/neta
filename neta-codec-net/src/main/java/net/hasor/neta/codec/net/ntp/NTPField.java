@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.net.ntp;
 import net.hasor.cobble.ArrayUtils;
+
 /**
  * Represents an NTP Extension Field (NTPv4).
  * <p>

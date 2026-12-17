@@ -9,6 +9,7 @@ package net.hasor.neta.codec.net.ntp;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Queue;
+import java.util.function.Consumer;
 import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
@@ -19,30 +20,11 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class NTPCodecTest {
     @Test
     public void testNTPPacketEncoding() throws Throwable {
-        NetManager neta = new NetManager();
-
-        // Server: Receives ByteBuf (No Codec)
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-        }, VrtSoConfig.asServer());
-
-        // Client: Sends NTPPacket (With NTPEncoder)
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ctx.addLastEncoder(new NTPEncoder());
-        }, VrtSoConfig.asClient());
-
-        // Link
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-
-        // Capture received data
-        Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
-
-        // Prepare Data
         long refTs = System.currentTimeMillis();
         long origTs = System.currentTimeMillis() + 1000;
         long recvTs = System.currentTimeMillis() + 2000;
@@ -64,40 +46,33 @@ public class NTPCodecTest {
         packet.setTransmitTimestamp(transTs);
         packet.setAuthenticator(new byte[] { 1, 2, 3, 4 });
 
-        // Send
-        client.sendData(packet).get();
+        assertEncoded(packet, buf -> {
+            assert buf.readableBytes() >= 48;
 
-        // Verify
-        assert rcvData.size() == 1;
-        ByteBuf buf = (ByteBuf) rcvData.poll();
-        assert buf != null;
-        assert buf.readableBytes() >= 48;
+            // Verify Header
+            byte b0 = buf.readByte();
+            assert ((b0 >> 6) & 0x3) == 1; // LI
+            assert ((b0 >> 3) & 0x7) == 3; // VN
+            assert (b0 & 0x7) == 3;        // Mode (Client=3)
 
-        // Verify Header
-        byte b0 = buf.readByte();
-        assert ((b0 >> 6) & 0x3) == 1; // LI
-        assert ((b0 >> 3) & 0x7) == 3; // VN
-        assert (b0 & 0x7) == 3;        // Mode (Client=3)
+            assert buf.readByte() == 2;  // Stratum
+            assert buf.readByte() == 4;  // Poll
+            assert buf.readByte() == -6; // Precision
 
-        assert buf.readByte() == 2;  // Stratum
-        assert buf.readByte() == 4;  // Poll
-        assert buf.readByte() == -6; // Precision
+            assert buf.readInt32() == 100; // Root Delay
+            assert buf.readInt32() == 200; // Root Dispersion
+            assert buf.readInt32() == 0x12345678; // Reference ID
 
-        assert buf.readInt32() == 100; // Root Delay
-        assert buf.readInt32() == 200; // Root Dispersion
-        assert buf.readInt32() == 0x12345678; // Reference ID
+            assert buf.readInt64() == refTs; // Reference Timestamp
+            assert buf.readInt64() == origTs; // Originate Timestamp
+            assert buf.readInt64() == recvTs; // Receive Timestamp
+            assert buf.readInt64() == transTs; // Transmit Timestamp
 
-        assert buf.readInt64() == refTs; // Reference Timestamp
-        assert buf.readInt64() == origTs; // Originate Timestamp
-        assert buf.readInt64() == recvTs; // Receive Timestamp
-        assert buf.readInt64() == transTs; // Transmit Timestamp
-
-        // Verify Authenticator
-        byte[] auth = new byte[4];
-        buf.readBytes(auth);
-        assert Arrays.equals(new byte[] { 1, 2, 3, 4 }, auth);
-
-        neta.shutdown();
+            // Verify Authenticator
+            byte[] auth = new byte[4];
+            buf.readBytes(auth);
+            assert Arrays.equals(new byte[] { 1, 2, 3, 4 }, auth);
+        });
     }
 
     @Test
@@ -181,21 +156,6 @@ public class NTPCodecTest {
 
     @Test
     public void testNTPControlPacketEncoding() throws Throwable {
-        NetManager neta = new NetManager();
-
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-        }, VrtSoConfig.asServer());
-
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ctx.addLastEncoder(new NTPEncoder());
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-
-        Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
-
         NTPControlPacket packet = new NTPControlPacket();
         packet.setLeapIndicator((byte) 0);
         packet.setVersion((byte) 3);
@@ -212,38 +172,33 @@ public class NTPCodecTest {
         packet.setData(new byte[] { 0xA, 0xB, 0xC, 0xD });
         packet.setAuthenticator(new byte[] { 9, 8, 7 });
 
-        client.sendData(packet).get();
+        assertEncoded(packet, buf -> {
+            assert buf.readableBytes() >= 12;
 
-        assert rcvData.size() == 1;
-        ByteBuf buf = (ByteBuf) rcvData.poll();
-        assert buf != null;
-        assert buf.readableBytes() >= 12;
+            // Verify Header
+            byte b0 = buf.readByte();
+            assert ((b0 >> 6) & 0x3) == 0; // LI
+            assert ((b0 >> 3) & 0x7) == 3; // VN
+            assert (b0 & 0x7) == 6;        // Mode (Control=6)
 
-        // Verify Header
-        byte b0 = buf.readByte();
-        assert ((b0 >> 6) & 0x3) == 0; // LI
-        assert ((b0 >> 3) & 0x7) == 3; // VN
-        assert (b0 & 0x7) == 6;        // Mode (Control=6)
+            byte b1 = buf.readByte();
+            assert ((b1 >> 5) & 0x7) == 1; // REM
+            assert (b1 & 0x1F) == 2;       // Op
 
-        byte b1 = buf.readByte();
-        assert ((b1 >> 5) & 0x7) == 1; // REM
-        assert (b1 & 0x1F) == 2;       // Op
+            assert buf.readInt16() == 100; // Sequence
+            assert buf.readInt16() == 200; // Status
+            assert buf.readInt16() == 300; // Assoc ID
+            assert buf.readInt16() == 400; // Offset
+            assert buf.readInt16() == 4;   // Count
 
-        assert buf.readInt16() == 100; // Sequence
-        assert buf.readInt16() == 200; // Status
-        assert buf.readInt16() == 300; // Assoc ID
-        assert buf.readInt16() == 400; // Offset
-        assert buf.readInt16() == 4;   // Count
+            byte[] data = new byte[4];
+            buf.readBytes(data);
+            assert Arrays.equals(new byte[] { 0xA, 0xB, 0xC, 0xD }, data);
 
-        byte[] data = new byte[4];
-        buf.readBytes(data);
-        assert Arrays.equals(new byte[] { 0xA, 0xB, 0xC, 0xD }, data);
-
-        byte[] auth = new byte[3];
-        buf.readBytes(auth);
-        assert Arrays.equals(new byte[] { 9, 8, 7 }, auth);
-
-        neta.shutdown();
+            byte[] auth = new byte[3];
+            buf.readBytes(auth);
+            assert Arrays.equals(new byte[] { 9, 8, 7 }, auth);
+        });
     }
 
     @Test
@@ -401,21 +356,6 @@ public class NTPCodecTest {
 
     @Test
     public void testNTPv4ExtensionEncoding() throws Throwable {
-        NetManager neta = new NetManager();
-
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-        }, VrtSoConfig.asServer());
-
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ctx.addLastEncoder(new NTPEncoder());
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-
-        Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
-
         NTPPacket packet = new NTPPacket();
         packet.setVersion((byte) 4);
         packet.setNtpMode(NTPMode.CLIENT);
@@ -425,32 +365,26 @@ public class NTPCodecTest {
 
         packet.setAuthenticator(new byte[] { 9, 9, 9, 9 });
 
-        client.sendData(packet).get();
+        assertEncoded(packet, buf -> {
+            // Skip Header (48 bytes)
+            buf.skipReadableBytes(48);
 
-        assert rcvData.size() == 1;
-        ByteBuf buf = (ByteBuf) rcvData.poll();
-        assert buf != null;
+            // Verify Ext Field 1
+            assert buf.readInt16() == 1; // Type
+            assert buf.readInt16() == 8; // Length
+            byte[] val1 = new byte[4];
+            buf.readBytes(val1);
+            assert Arrays.equals(new byte[] { 1, 2, 3, 4 }, val1);
 
-        // Skip Header (48 bytes)
-        buf.skipReadableBytes(48);
+            // Verify Ext Field 2
+            assert buf.readInt16() == 2; // Type
+            assert buf.readInt16() == 4; // Length
 
-        // Verify Ext Field 1
-        assert buf.readInt16() == 1; // Type
-        assert buf.readInt16() == 8; // Length
-        byte[] val1 = new byte[4];
-        buf.readBytes(val1);
-        assert Arrays.equals(new byte[] { 1, 2, 3, 4 }, val1);
-
-        // Verify Ext Field 2
-        assert buf.readInt16() == 2; // Type
-        assert buf.readInt16() == 4; // Length
-
-        // Verify Authenticator
-        byte[] auth = new byte[4];
-        buf.readBytes(auth);
-        assert Arrays.equals(new byte[] { 9, 9, 9, 9 }, auth);
-
-        neta.shutdown();
+            // Verify Authenticator
+            byte[] auth = new byte[4];
+            buf.readBytes(auth);
+            assert Arrays.equals(new byte[] { 9, 9, 9, 9 }, auth);
+        });
     }
 
     @Test
@@ -508,31 +442,8 @@ public class NTPCodecTest {
         neta.shutdown();
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     public void testV3IgnoreExtensionFields() throws Throwable {
-        NetManager neta = new NetManager();
-
-        // Server: No Codec (Raw ByteBuf)
-        VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            // No decoder
-        }, VrtSoConfig.asServer());
-
-        // Client: NTPEncoder
-        VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ctx.addLastEncoder(new NTPEncoder());
-        }, VrtSoConfig.asClient());
-
-        VrtTransfer transfer = new VrtTransfer(neta);
-        transfer.linkTo(client, server, VrtTransfer.duplicate());
-
-        Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> {
-            ByteBuf b = (ByteBuf) d.getData();
-            // Copy buffer because it might be recycled
-            rcvData.offer(b.copy());
-        });
-
-        // Construct V3 Packet with Extension Field
         NTPPacket packet = new NTPPacket();
         packet.setVersion((byte) 3);
         packet.setNtpMode(NTPMode.CLIENT);
@@ -540,17 +451,31 @@ public class NTPCodecTest {
         NTPField ext = new NTPField((short) 1, new byte[] { 1, 2, 3, 4 });
         packet.addExtensionField(ext);
 
-        // Send
-        client.sendData(packet).get();
+        // NTPv3 ignores extension fields and writes only the 48-byte header.
+        assertEncoded(packet, buf -> assertEquals(48, buf.readableBytes()));
+    }
 
-        // Verify
-        Thread.sleep(100);
-        assert rcvData.size() == 1;
+    private static void assertEncoded(NTPMessage packet, Consumer<ByteBuf> verify) throws Exception {
+        try (NetManager neta = new NetManager()) {
+            var server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asServer());
+            var client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), ctx -> {
+                ctx.addLastEncoder(new NTPEncoder());
+            }, VrtSoConfig.asClient());
 
-        ByteBuf received = rcvData.poll();
-        // Should be exactly 48 bytes (header only), ignoring the 8 byte extension
-        assert received.readableBytes() == 48;
+            var transfer = new VrtTransfer(neta);
+            transfer.linkTo(client, server, VrtTransfer.duplicate());
 
-        neta.shutdown();
+            // The subscriber owns each copy delivered by the virtual link.
+            Queue<ByteBuf> received = new ArrayDeque<>();
+            server.subscribe(SubscribeMode.SYNC, payload -> received.add((ByteBuf) payload.getData()));
+            try {
+                client.sendData(packet).get();
+                assertEquals(1, received.size());
+                verify.accept(received.element());
+            } finally {
+                received.forEach(ByteBuf::release);
+            }
+        }
     }
 }
