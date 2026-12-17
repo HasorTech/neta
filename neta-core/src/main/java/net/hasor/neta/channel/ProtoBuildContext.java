@@ -6,24 +6,139 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel;
+import java.util.function.Consumer;
+import net.hasor.neta.channel.routing.*;
+
 /**
- * Protocol-composition API exposed by {@link ProtoContext} during the build phase.
- * <p>This interface is used to keep inserting duplexers or one-way handlers at the head or tail
- * of an already created build context.</p>
- * <p>Common usage patterns include:</p>
- * <ul>
- *   <li>Using {@code addFirst(...)} to add preprocessing handlers in front of the existing protocol stack.</li>
- *   <li>Using {@code addLast(...)} to add postprocessing handlers behind the existing protocol stack.</li>
- *   <li>Giving handlers stable names so they can be located by name later.</li>
- *   <li>Declaring the {@link ProtoConfig} used at the insertion point together with the handler.</li>
- * </ul>
- * <p>If you want to declare an entire new pipeline continuously from the perspective of type flow,
- * {@link ProtoBuilder} is more suitable. If you already have a build context and only want to add
- * handlers before or after the current position, this interface is more direct.</p>
+ * Configures one connection, route or partition during its {@link ProtoInitializer} callback.
+ * Start a typed chain with a {@code next*} method. Each node is installed immediately.
+ * The first duplexer supplies both message types. A decoder or encoder alone assumes the
+ * same wire type in both directions. For asymmetric endpoints or a different default
+ * configuration, use {@link #withConfig(ProtoConfig)} with explicit type arguments.
+ * <p>Use {@code addFirst} or {@code addLast} for individual insertions without chaining.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-29
  */
 public interface ProtoBuildContext extends ProtoContext {
+    /** Start a chain with the given node defaults. Other chains on this context are unaffected. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> withConfig(ProtoConfig config) {
+        return new ProtoBuilder<>(this, config);
+    }
+
+    /** Run another initializer on this context at the current position. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextInitializer(ProtoInitializer initializer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextInitializer(initializer);
+    }
+
+    /** Declare the types exposed to the next node by the initializer. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextInitializer(Class<IN> rcvDown, Class<OUT> sndUp, ProtoInitializer initializer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextInitializer(rcvDown, sndUp, initializer);
+    }
+
+    /** Append a duplexer and infer the types seen by the next node. */
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(ProtoDuplex<IN, RCV, SND, OUT> duplexer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(duplexer);
+    }
+
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(String name, ProtoDuplex<IN, RCV, SND, OUT> duplexer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(name, duplexer);
+    }
+
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(String name, ProtoConfig protoConf, ProtoDuplex<IN, RCV, SND, OUT> duplexer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(name, protoConf, duplexer);
+    }
+
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(ProtoHandler<IN, RCV> decoder, ProtoHandler<SND, OUT> encoder) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(decoder, encoder);
+    }
+
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(String name, ProtoHandler<IN, RCV> decoder, ProtoHandler<SND, OUT> encoder) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(name, decoder, encoder);
+    }
+
+    default <IN, RCV, SND, OUT> ProtoBuilder<RCV, SND> nextDuplex(String name, ProtoConfig protoConf, ProtoHandler<IN, RCV> decoder, ProtoHandler<SND, OUT> encoder) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextDuplex(name, protoConf, decoder, encoder);
+    }
+
+    /** Decode incoming messages and keep the incoming wire type for outbound data. */
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextDecoder(ProtoHandler<IN, OUT> decoder) {
+        return this.<IN, IN>withConfig(ProtoConfig.DEFAULT).nextDecoder(decoder);
+    }
+
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextDecoder(String name, ProtoHandler<IN, OUT> decoder) {
+        return this.<IN, IN>withConfig(ProtoConfig.DEFAULT).nextDecoder(name, decoder);
+    }
+
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextDecoder(String name, ProtoConfig protoConf, ProtoHandler<IN, OUT> decoder) {
+        return this.<IN, IN>withConfig(ProtoConfig.DEFAULT).nextDecoder(name, protoConf, decoder);
+    }
+
+    /** Encode outgoing messages and keep the outgoing wire type for inbound data. */
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextEncoder(ProtoHandler<IN, OUT> encoder) {
+        return this.<OUT, OUT>withConfig(ProtoConfig.DEFAULT).nextEncoder(encoder);
+    }
+
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextEncoder(String name, ProtoHandler<IN, OUT> encoder) {
+        return this.<OUT, OUT>withConfig(ProtoConfig.DEFAULT).nextEncoder(name, encoder);
+    }
+
+    default <IN, OUT> ProtoBuilder<OUT, IN> nextEncoder(String name, ProtoConfig protoConf, ProtoHandler<IN, OUT> encoder) {
+        return this.<OUT, OUT>withConfig(ProtoConfig.DEFAULT).nextEncoder(name, protoConf, encoder);
+    }
+
+    /** Select a branch once, starting with a branch name or a data selector. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsStatic(String name, String initialRoute, Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsStatic(name, initialRoute, branches);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsStatic(String name, ProtoConfig protoConf, String initialRoute,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsStatic(name, protoConf, initialRoute, branches);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsStatic(String name, ProtoRoutingDataSelector<IN, OUT> routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsStatic(name, routing, branches);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<IN, OUT> routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsStatic(name, protoConf, routing, branches);
+    }
+
+    /** Select a branch when an event arrives. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteByEvent(String name, ProtoRoutingEventSelector routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteByEvent(name, routing, branches);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteByEvent(String name, ProtoConfig protoConf, ProtoRoutingEventSelector routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteByEvent(name, protoConf, routing, branches);
+    }
+
+    /** Select a branch each time input is available. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<IN, OUT> routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsRealtime(name, routing, branches);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextRouteAsRealtime(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<IN, OUT> routing,//
+            Consumer<ProtoRoutingBuilder<IN, OUT>> branches) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextRouteAsRealtime(name, protoConf, routing, branches);
+    }
+
+    /** Create an independent pipeline for each partition key. */
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextPartition(String name, ProtoPartitionSelector routing,//
+            Consumer<ProtoPartitionBuilder<IN, OUT>> initializer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextPartition(name, routing, initializer);
+    }
+
+    default <IN, OUT> ProtoBuilder<IN, OUT> nextPartition(String name, ProtoConfig protoConf, ProtoPartitionSelector routing,//
+            Consumer<ProtoPartitionBuilder<IN, OUT>> initializer) {
+        return this.<IN, OUT>withConfig(ProtoConfig.DEFAULT).nextPartition(name, protoConf, routing, initializer);
+    }
+
     /**
      * Add a duplex pair to the pipeline head in encoder/decoder form.
      * @param decoder one-way decoder for inbound data

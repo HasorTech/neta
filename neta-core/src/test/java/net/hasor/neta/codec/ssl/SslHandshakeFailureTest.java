@@ -38,7 +38,7 @@ public class SslHandshakeFailureTest {
         return cases;
     }
 
-    private final String protocol;
+    private final String  protocol;
     private final boolean receive;
     private final boolean consume;
 
@@ -51,8 +51,7 @@ public class SslHandshakeFailureTest {
     @Test
     public void failureTravelsThroughItsErrorPipelineBeforeTerminalClose() throws Throwable {
         SslConfig client = SoSslUtils.sslConfig(protocol);
-        SslConfig server = SoSslUtils.sslConfig(receive
-                ? (StringUtils.equals(SslProtocol.TLS_v1_2, protocol) ? SslProtocol.TLS_v1_3 : SslProtocol.TLS_v1_2) : protocol);
+        SslConfig server = SoSslUtils.sslConfig(receive ? (StringUtils.equals(SslProtocol.TLS_v1_2, protocol) ? SslProtocol.TLS_v1_3 : SslProtocol.TLS_v1_2) : protocol);
         if (!receive) {
             client.setCiphers(new String[0]);
         }
@@ -70,8 +69,7 @@ public class SslHandshakeFailureTest {
             manager.connectSync(address, pipeline(client, !receive, events, errors, closed), transport);
 
             assertTrue(closed.await(5, TimeUnit.SECONDS), "failed TLS channel must close");
-            assertEquals(consume ? java.util.Arrays.asList("handler", "close")
-                    : java.util.Arrays.asList("handler", "subscriber", "close"), events);
+            assertEquals(consume ? java.util.Arrays.asList("handler", "close") : java.util.Arrays.asList("handler", "subscriber", "close"), events);
             assertEquals(consume ? 1 : 2, errors.size());
             for (Throwable error : errors) {
                 Throwable cause = error;
@@ -85,8 +83,7 @@ public class SslHandshakeFailureTest {
         }
     }
 
-    private ProtoInitializer pipeline(SslConfig config, boolean observed, List<String> events,
-            List<Throwable> errors, CountDownLatch closed) {
+    private ProtoInitializer pipeline(SslConfig config, boolean observed, List<String> events, List<Throwable> errors, CountDownLatch closed) {
         return stack -> {
             ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf> observer = new ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf>() {
                 @Override
@@ -104,8 +101,7 @@ public class SslHandshakeFailureTest {
                 }
 
                 @Override
-                public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp,
-                        ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+                public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
                     ProtoRcvQueue<ByteBuf> src = isRcv ? rcvUp : sndUp;
                     ProtoSndQueue<ByteBuf> dst = isRcv ? rcvDown : sndDown;
 

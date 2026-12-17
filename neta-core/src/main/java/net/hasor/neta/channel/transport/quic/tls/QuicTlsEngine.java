@@ -154,7 +154,7 @@ public class QuicTlsEngine {
     public static void checkSslConfig(SslCertConfig config) throws GeneralSecurityException {
         checkSslContext(config);
         String[] protocols = config == null ? null : config.getProtocols();
-        if (protocols != null && Arrays.stream(protocols).noneMatch(protocol -> StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol))) {
+        if (protocols != null && !StringUtils.equalsAnyIgnoreCase(SslProtocol.TLS_v1_3, protocols)) {
             throw new GeneralSecurityException("QUIC requires TLSv1.3 in the enabled TLS protocols");
         }
     }

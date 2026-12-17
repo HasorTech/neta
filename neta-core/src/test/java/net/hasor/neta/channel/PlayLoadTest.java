@@ -28,9 +28,7 @@ public class PlayLoadTest extends AbstractStackTest {
     public void playLoad_successfulMessage() throws Throwable {
         AtomicReference<PlayLoad> received = new AtomicReference<>();
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -59,9 +57,7 @@ public class PlayLoadTest extends AbstractStackTest {
     public void playLoad_errorMessage() throws Throwable {
         AtomicReference<PlayLoad> received = new AtomicReference<>();
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -94,9 +90,7 @@ public class PlayLoadTest extends AbstractStackTest {
     public void playLoad_ordering() throws Throwable {
         List<Object> messages = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -123,9 +117,7 @@ public class PlayLoadTest extends AbstractStackTest {
     public void playLoad_batchReceive() throws Throwable {
         List<Object> messages = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());

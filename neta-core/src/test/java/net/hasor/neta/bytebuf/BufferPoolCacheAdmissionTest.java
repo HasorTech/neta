@@ -9,7 +9,8 @@ import java.util.Collection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 @ParameterizedClass(name = "direct={0}, maxChunks={1}", quoteTextArguments = false, autoCloseArguments = false)
 @MethodSource("parameters")
@@ -18,9 +19,9 @@ public class BufferPoolCacheAdmissionTest {
         return Arrays.asList(new Object[][] { { false, 1 }, { true, 1 }, { false, -1 }, { true, -1 } });
     }
 
-    private final boolean direct;
+    private final boolean         direct;
     private final BufferAllocator allocator;
-    private final int maxChunks;
+    private final int             maxChunks;
 
     public BufferPoolCacheAdmissionTest(boolean direct, int maxChunks) {
         this.direct = direct;
@@ -56,11 +57,14 @@ public class BufferPoolCacheAdmissionTest {
         Buffer otherHalf = null;
         pool.recycleBuffer(small);
         try {
-            for (int i = 0; i < live.capacity(); i++) live.put(i, (byte) 73);
+            for (int i = 0; i < live.capacity(); i++)
+                live.put(i, (byte) 73);
             otherHalf = pool.requestBuffer(2048, this.allocator);
             assertEquals(this.direct, otherHalf.isDirect());
-            for (int i = 0; i < otherHalf.capacity(); i++) otherHalf.put(i, (byte) 37);
-            for (int i = 0; i < live.capacity(); i++) assertEquals(73, live.get(i), "live page overwritten");
+            for (int i = 0; i < otherHalf.capacity(); i++)
+                otherHalf.put(i, (byte) 37);
+            for (int i = 0; i < live.capacity(); i++)
+                assertEquals(73, live.get(i), "live page overwritten");
             assertEquals(4096, pool.getMemCapacity(), "free neighboring pages were not reused");
         } finally {
             if (otherHalf != null) {

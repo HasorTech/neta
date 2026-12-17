@@ -75,7 +75,7 @@ class SslHandle {
 
     private boolean isVersion13() {
         String protocol = this.sslContext.getProtocol();
-        return StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol) || StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_3, protocol);
+        return StringUtils.equalsAnyIgnoreCase(protocol, SslProtocol.TLS_v1_3, SslProtocol.DTLS_v1_3);
     }
 
     public SslHandle(long channelID, ProtoContext protoCtx, String stackName, SslContextBasic sslContext, SslEngineWrap engine) {

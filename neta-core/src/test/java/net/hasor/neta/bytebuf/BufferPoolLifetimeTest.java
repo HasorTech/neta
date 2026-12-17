@@ -4,11 +4,7 @@
  */
 package net.hasor.neta.bytebuf;
 import java.nio.ByteBuffer;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -83,7 +79,7 @@ public class BufferPoolLifetimeTest {
         Buffer buffer = pool.requestBuffer(8192, ByteBuffer::allocate);
 
         try {
-            assertTrue(buffer instanceof BufferTarget, "8192 bytes fit in four 4096-byte pages");
+            assertInstanceOf(BufferTarget.class, buffer, "8192 bytes fit in four 4096-byte pages");
             assertEquals(8192, buffer.capacity());
             assertEquals(16384, pool.getMemCapacity());
         } finally {

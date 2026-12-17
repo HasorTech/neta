@@ -13,8 +13,8 @@ import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufProxy;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class SoSndDataLifecycleTest {
     @Test

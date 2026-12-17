@@ -49,9 +49,7 @@ public class ChannelLifecycleCallbackTest extends AbstractStackTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", handler)                                              //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -74,9 +72,7 @@ public class ChannelLifecycleCallbackTest extends AbstractStackTest {
 
     @Test
     public void onCloseListener_notified() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -102,19 +98,17 @@ public class ChannelLifecycleCallbackTest extends AbstractStackTest {
     @Test
     public void virtualGracefulCloseCompletesLifecycleAsync() throws Throwable {
         AtomicBoolean lifecycleClosed = new AtomicBoolean();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
-                    @Override
-                    public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
-                        return ProtoStatus.Next;
-                    }
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+            @Override
+            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
+                return ProtoStatus.Next;
+            }
 
-                    @Override
-                    public void onClose(ProtoContext context) {
-                        lifecycleClosed.set(true);
-                    }
-                })//
-                .build();
+            @Override
+            public void onClose(ProtoContext context) {
+                lifecycleClosed.set(true);
+            }
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

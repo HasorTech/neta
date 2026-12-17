@@ -10,22 +10,17 @@ import java.util.Collection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @ParameterizedClass(name = "direct={0}, consumed={1}, order={2}", quoteTextArguments = false, autoCloseArguments = false)
 @MethodSource("parameters")
 public class PooledByteBufCompactionTest {
     public static Collection<Object[]> parameters() {
-        return Arrays.asList(new Object[][] {
-                {false, 20, ByteOrder.BIG_ENDIAN}, {false, 32, ByteOrder.BIG_ENDIAN},
-                {true, 20, ByteOrder.BIG_ENDIAN}, {true, 32, ByteOrder.BIG_ENDIAN},
-                {false, 20, ByteOrder.LITTLE_ENDIAN}, {false, 32, ByteOrder.LITTLE_ENDIAN},
-                {true, 20, ByteOrder.LITTLE_ENDIAN}, {true, 32, ByteOrder.LITTLE_ENDIAN}
-        });
+        return Arrays.asList(new Object[][] { { false, 20, ByteOrder.BIG_ENDIAN }, { false, 32, ByteOrder.BIG_ENDIAN }, { true, 20, ByteOrder.BIG_ENDIAN }, { true, 32, ByteOrder.BIG_ENDIAN }, { false, 20, ByteOrder.LITTLE_ENDIAN }, { false, 32, ByteOrder.LITTLE_ENDIAN }, { true, 20, ByteOrder.LITTLE_ENDIAN }, { true, 32, ByteOrder.LITTLE_ENDIAN } });
     }
 
-    private final boolean direct;
-    private final int consumed;
+    private final boolean   direct;
+    private final int       consumed;
     private final ByteOrder order;
 
     public PooledByteBufCompactionTest(boolean direct, int consumed, ByteOrder order) {

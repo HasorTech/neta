@@ -44,7 +44,8 @@ public class SctpListenTest extends AbstractSoTest {
         try (NetManager server = new NetManager(config); var peer = com.sun.nio.sctp.SctpChannel.open()) {
             SctpSoConfig sctp = SctpProvider.newConfig();
             sctp.setSwapRcvBuf(4);
-            NetListen listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), sctp);
+            NetListen listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, sctp);
             AtomicInteger fragments = new AtomicInteger();
             CompletableFuture<Boolean> complete = new CompletableFuture<>();
             CompletableFuture<byte[]> first = new CompletableFuture<>();
@@ -75,7 +76,8 @@ public class SctpListenTest extends AbstractSoTest {
         assumeTrue(checkSupport());
         var address = new InetSocketAddress("127.0.0.1", 0);
         try (NetManager server = new NetManager(globalConf())) {
-            NetListen listener = server.bind(address, ProtoHelper.standard().build(), SctpProvider.newConfig());
+            NetListen listener = server.bind(address, ctx -> {
+            }, SctpProvider.newConfig());
             InetSocketAddress bound = (InetSocketAddress) listener.getLocalAddr();
             assertEquals(address.getAddress(), bound.getAddress());
             assertTrue(bound.getPort() > 0);
@@ -96,11 +98,13 @@ public class SctpListenTest extends AbstractSoTest {
 
         // server
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, ProtoHelper.standard().build(), sctpConf);
+        NetListen listen = server.bind(address, ctx -> {
+        }, sctpConf);
 
         // client
         NetManager client = new NetManager(globalConf());
-        NetChannel clientChannel = client.connectSync(address, ProtoHelper.standard().build(), sctpConf);
+        NetChannel clientChannel = client.connectSync(address, ctx -> {
+        }, sctpConf);
 
         // wait connected
         listen.waitAnyAccept();
@@ -142,12 +146,15 @@ public class SctpListenTest extends AbstractSoTest {
 
         // server
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, ProtoHelper.standard().build(), sctpConf);
+        NetListen listen = server.bind(address, ctx -> {
+        }, sctpConf);
 
         // client 1 & 2
         NetManager client = new NetManager(globalConf());
-        NetChannel clientChannel1 = client.connectSync(address, ProtoHelper.standard().build(), sctpConf);
-        NetChannel clientChannel2 = client.connectSync(address, ProtoHelper.standard().build(), sctpConf);
+        NetChannel clientChannel1 = client.connectSync(address, ctx -> {
+        }, sctpConf);
+        NetChannel clientChannel2 = client.connectSync(address, ctx -> {
+        }, sctpConf);
 
         // wait connected
         listen.waitAnyAccept();

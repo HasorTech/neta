@@ -121,12 +121,12 @@ class QuicReceiveBackpressureInteropTest {
         AtomicReference<ProtoRcvQueue<QuicMessage>> pending = new AtomicReference<>();
         ProtoConfig limits = new ProtoConfig();
         limits.setRcvSlotSize(3);
-        ProtoInitializer pipeline = ProtoHelper.typed(QuicMessage.class, QuicMessage.class, limits).nextDecoder("forward", limits, (ProtoHandler<QuicMessage, QuicMessage>) (context, source, destination) -> {
+        ProtoInitializer pipeline = ctx -> ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
             while (source.hasMore() && destination.hasSlot()) {
                 destination.offerMessage(source.takeMessage());
             }
             return ProtoStatus.Next;
-        }).nextDecoder("hold", limits, (ProtoHandler<QuicMessage, QuicMessage>) (context, source, destination) -> {
+        }).<QuicMessage>nextDecoder("hold", (context, source, destination) -> {
             pending.set(source);
             if (source.queueSize() == limits.getRcvSlotSize()) {
                 filled.complete((NetChannel) context.getChannel());
@@ -143,7 +143,7 @@ class QuicReceiveBackpressureInteropTest {
                 error.complete(cause);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
         var manager = new NetManager();
         var sent = new CompletableFuture<Void>();
         try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var server = KwikEndpoints.server(socket, version)) {
@@ -202,12 +202,12 @@ class QuicReceiveBackpressureInteropTest {
         AtomicReference<ProtoRcvQueue<QuicMessage>> pending = new AtomicReference<>();
         ProtoConfig limits = new ProtoConfig();
         limits.setRcvSlotSize(3);
-        ProtoInitializer pipeline = ProtoHelper.typed(QuicMessage.class, QuicMessage.class, limits).nextDecoder("forward", limits, (ProtoHandler<QuicMessage, QuicMessage>) (context, source, destination) -> {
+        ProtoInitializer pipeline = ctx -> ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
             while (source.hasMore() && destination.hasSlot()) {
                 destination.offerMessage(source.takeMessage());
             }
             return ProtoStatus.Next;
-        }).nextDecoder("hold", limits, (ProtoHandler<QuicMessage, QuicMessage>) (context, source, destination) -> {
+        }).<QuicMessage>nextDecoder("hold", (context, source, destination) -> {
             pending.set(source);
             if (source.queueSize() == limits.getRcvSlotSize()) {
                 filled.complete((NetChannel) context.getChannel());
@@ -224,7 +224,7 @@ class QuicReceiveBackpressureInteropTest {
                 error.complete(cause);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
         var settings = KwikEndpoints.config(version, true).setStreamMode(QuicChannelMode.STREAM);
         var manager = new NetManager();
         var sender = Executors.newSingleThreadExecutor();

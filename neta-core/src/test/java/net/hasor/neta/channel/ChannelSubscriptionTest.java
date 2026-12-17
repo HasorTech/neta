@@ -20,9 +20,7 @@ public class ChannelSubscriptionTest extends AbstractStackTest {
         List<Object> ch1Messages = Collections.synchronizedList(new ArrayList<>());
         List<Object> ch2Messages = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch1 = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -52,9 +50,7 @@ public class ChannelSubscriptionTest extends AbstractStackTest {
     public void channelSubscribe_withPredicate() throws Throwable {
         List<Object> filtered = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -76,9 +72,7 @@ public class ChannelSubscriptionTest extends AbstractStackTest {
     public void unsubscribe_stopsReceiving() throws Throwable {
         List<Object> received = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
@@ -104,9 +98,7 @@ public class ChannelSubscriptionTest extends AbstractStackTest {
     public void globalSubscribe_receivesAllChannels() throws Throwable {
         List<Long> channelIds = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer init = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         neta.getContext().subscribe(p -> true, p -> channelIds.add(p.getSource().getChannelId()));

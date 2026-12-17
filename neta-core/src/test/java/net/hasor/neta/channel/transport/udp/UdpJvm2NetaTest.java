@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import org.junit.jupiter.api.Test;
 import static net.hasor.neta.channel.AbstractSoTest.*;
 
@@ -32,7 +34,7 @@ public class UdpJvm2NetaTest {
         AtomicBoolean udpRead = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicReference<ByteBuf> observed = new java.util.concurrent.atomic.AtomicReference<>();
 
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder((ProtoHandler<ByteBuf, String>) (context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<ByteBuf, String>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 ByteBuf data = src.takeMessage();
                 observed.set(data.retain());
@@ -46,7 +48,7 @@ public class UdpJvm2NetaTest {
                 }
             }
             return ProtoStatus.Next;
-        }).build();
+        });
 
         UdpSoConfig udpConf = udpConfig(128, 4096);
         udpConf.setSoReadTimeoutMs(-1);

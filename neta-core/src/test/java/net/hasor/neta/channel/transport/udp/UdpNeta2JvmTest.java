@@ -56,11 +56,11 @@ public class UdpNeta2JvmTest {
         UdpSoConfig udpConfig = UdpProvider.newConfig();
         udpConfig.setRcvPacketSize(4096);
         NetManager neta = new NetManager(new NetConfig());
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder((ProtoHandler<String, ByteBuf>) (context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<String, ByteBuf>nextEncoder((context, src, dst) -> {
             String data = src.takeMessage();
             dst.offerMessage(ByteBuf.wrap(data.getBytes()));
             return ProtoStatus.Next;
-        }).build();
+        });
         Future<NetChannel> future = neta.connectAsync(address, initializer, udpConfig);
         NetChannel channel = future.get();
         channel.sendData("Hello UDP");

@@ -48,12 +48,12 @@ class QuicCreditBackpressureInteropTest {
         CompletableFuture<Void> drained = new CompletableFuture<>();
         ProtoConfig limits = new ProtoConfig();
         limits.setRcvSlotSize(1);
-        ProtoInitializer pipeline = ProtoHelper.typed(QuicMessage.class, QuicMessage.class, limits).nextDecoder("forward", limits, (ProtoHandler<QuicMessage, QuicMessage>) (context, source, destination) -> {
+        ProtoInitializer pipeline = ctx -> ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
             while (source.hasMore() && destination.hasSlot()) {
                 destination.offerMessage(source.takeMessage());
             }
             return ProtoStatus.Next;
-        }).nextDecoder("hold", limits, new ProtoHandler<QuicMessage, QuicMessage>() {
+        }).nextDecoder("hold", new ProtoHandler<QuicMessage, QuicMessage>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<QuicMessage> source, ProtoSndQueue<QuicMessage> destination) {
                 pending.set(source);
@@ -82,7 +82,7 @@ class QuicCreditBackpressureInteropTest {
                 error.complete(failure);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         var config = KwikEndpoints.config(version, netaServer).setStreamMode(QuicChannelMode.STREAM);
         config.setTpInitialFrameMaxData(64);

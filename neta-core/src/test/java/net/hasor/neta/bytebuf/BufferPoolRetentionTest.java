@@ -3,13 +3,13 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.bytebuf;
-import net.hasor.cobble.StringUtils;
-import com.sun.management.HotSpotDiagnosticMXBean;
 import java.lang.management.BufferPoolMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import com.sun.management.HotSpotDiagnosticMXBean;
+import net.hasor.cobble.StringUtils;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -18,8 +18,7 @@ public class BufferPoolRetentionTest {
 
     @Test
     public void stripeCountFollowsHeapAndDirectBudgets() throws Exception {
-        long directLimit = Long.parseLong(ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
-                .getVMOption("MaxDirectMemorySize").getValue());
+        long directLimit = Long.parseLong(ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class).getVMOption("MaxDirectMemorySize").getValue());
         if (directLimit == 0) {
             directLimit = Runtime.getRuntime().maxMemory();
         }
@@ -80,10 +79,8 @@ public class BufferPoolRetentionTest {
         assertEquals(active, allocator.metric().totalActiveAllocations());
         assertEquals(activeBytes, allocator.metric().totalActiveBytes());
         long retained = pools.stream().mapToLong(BufferPool::getMemCapacity).sum();
-        long direct = ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class).stream()
-                .filter(bean -> StringUtils.equals(bean.getName(), "direct")).mapToLong(BufferPoolMXBean::getMemoryUsed).sum();
-        System.out.println((allocator.isDirect() ? "direct" : "heap") + ": stripes=" + pools.size()
-                + ", retained=" + retained + ", JVM direct bytes=" + direct + ", active allocation delta=0");
+        long direct = ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class).stream().filter(bean -> StringUtils.equals(bean.getName(), "direct")).mapToLong(BufferPoolMXBean::getMemoryUsed).sum();
+        System.out.println((allocator.isDirect() ? "direct" : "heap") + ": stripes=" + pools.size() + ", retained=" + retained + ", JVM direct bytes=" + direct + ", active allocation delta=0");
     }
 
     private static int threadCount() {

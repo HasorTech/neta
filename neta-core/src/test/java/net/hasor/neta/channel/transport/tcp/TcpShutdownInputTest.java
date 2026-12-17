@@ -36,7 +36,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
     public void rcvLocalShutdownInputTest_01() throws Throwable {
         AtomicBoolean rcvAnyThing = new AtomicBoolean();
         AtomicBoolean rcvError = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public void onActive(ProtoContext context) {
                 ((TcpChannel) context.getChannel()).shutdownInput();// shutdownInput with accept.
@@ -55,7 +55,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
                 rcvError.set(e instanceof SoInputCloseException);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         // start listen
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -96,7 +96,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
         CompletableFuture<TcpChannel> accepted = new CompletableFuture<>();
         CompletableFuture<Void> received = new CompletableFuture<>();
         byte[] beforeShutdown = new byte[64];
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public void onActive(ProtoContext context) {
                 accepted.complete((TcpChannel) context.getChannel());
@@ -126,7 +126,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
                 received.completeExceptionally(e);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager server = new NetManager(globalConf());
 
@@ -170,7 +170,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
     public void rcvLocalShutdownInputTest_03() throws Throwable {
         AtomicBoolean rcvAnyThing = new AtomicBoolean();
         AtomicBoolean rcvError = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextEncoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
                 while (rcvUp.hasMore()) {
@@ -191,7 +191,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
                 rcvError.set(e instanceof SoInputCloseException);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         // start listen
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -235,7 +235,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
     //        AtomicBoolean rcvAnyThing = new AtomicBoolean();
     //        AtomicBoolean rcvError = new AtomicBoolean(false);
     //        ProtoInitializer initializer = ctx -> {
-    //            return ProtoHelper.builder().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+    //            ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
     //                @Override
     //                public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown) {
     //                    if (rcvUp.hasMore()) rcvAnyThing.set(true);
@@ -247,7 +247,7 @@ public class TcpShutdownInputTest extends AbstractSoTest {
     //                    rcvError.set(e instanceof TcpInputCloseException);
     //                    return ProtoStatus.Next;
     //                }
-    //            }).build();
+    //            });
     //        };
     //
     //        // start listen
@@ -293,7 +293,8 @@ public class TcpShutdownInputTest extends AbstractSoTest {
         TcpSoConfig tcpConf = tcpConfig(8, 30);
 
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, ProtoHelper.standard().build(), tcpConf);
+        NetListen listen = server.bind(address, ctx -> {
+        }, tcpConf);
 
         // connect to server
         Socket client = new Socket("127.0.0.1", listen.getListenPort());

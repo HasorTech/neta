@@ -9,6 +9,7 @@ package net.hasor.neta.channel.pipeline;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -28,12 +29,7 @@ import org.junit.jupiter.api.Test;
  * @author test
  */
 public class ProtoPipelineTest extends AbstractStackTest {
-    private static final class InitSizeRecorder implements ProtoDuplex<Integer, Integer, Integer, Integer> {
-        private final List<String> sizes;
-
-        private InitSizeRecorder(List<String> sizes) {
-            this.sizes = sizes;
-        }
+    private record InitSizeRecorder(List<String> sizes) implements ProtoDuplex<Integer, Integer, Integer, Integer> {
 
         @Override
         public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
@@ -50,19 +46,9 @@ public class ProtoPipelineTest extends AbstractStackTest {
             return ProtoStatus.Next;
         }
 
-        public List<String> getSizes() {
-            return this.sizes;
-        }
-
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof InitSizeRecorder other
-                && java.util.Objects.equals(this.sizes, other.sizes);
-        }
-
-        @Override
-        public int hashCode() {
-            return java.util.Objects.hashCode(this.sizes);
+            return obj instanceof InitSizeRecorder other && Objects.equals(this.sizes, other.sizes);
         }
 
         @Override
@@ -78,11 +64,10 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("1", record, errors))                   //
-                .nextDecoder("L2", doNextHandler("2", record, errors))                   //
-                .nextDecoder("L3", doNextHandler("3", record, errors))                   //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doNextHandler("1", record, errors)) //
+                .nextDecoder("L2", doNextHandler("2", record, errors)) //
+                .nextDecoder("L3", doNextHandler("3", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -107,11 +92,10 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("1", record, errors))                   //
-                .nextDecoder("L2", doExitHandler("2", record, errors))                   //
-                .nextDecoder("L3", doNextHandler("3", record, errors))                   //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doNextHandler("1", record, errors)) //
+                .nextDecoder("L2", doExitHandler("2", record, errors)) //
+                .nextDecoder("L3", doNextHandler("3", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -137,10 +121,9 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doThrowHandler("1", record, errors))                  //
-                .nextDecoder("L2", doNextHandler("2", record, errors))                   //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doThrowHandler("1", record, errors)) //
+                .nextDecoder("L2", doNextHandler("2", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -164,10 +147,9 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doRetryHandler("1", record, errors, 3))               //
-                .nextDecoder("L2", doNextHandler("2", record, errors))                   //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doRetryHandler("1", record, errors, 3)) //
+                .nextDecoder("L2", doNextHandler("2", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -196,9 +178,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
         ProtoHandler<Integer, Integer> decoder = doNextHandler("dec", record, errors);
         ProtoHandler<Integer, Integer> encoder = doNextHandler("enc", record, errors);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDuplex("L1", ProtoConfig.DEFAULT, decoder, encoder)                 //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDuplex("L1", ProtoConfig.DEFAULT, decoder, encoder);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -234,9 +214,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDuplex("dup", duplexer)                                             //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDuplex("dup", duplexer);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -276,11 +254,10 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doThrowHandler("1", record, errors))                  //
-                .nextDecoder("L2", errExitHandler("2", record, errors))                  //
-                .nextDecoder("L3", errNextHandler("3", record, errors))                  //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doThrowHandler("1", record, errors)) //
+                .nextDecoder("L2", errExitHandler("2", record, errors)) //
+                .nextDecoder("L3", errNextHandler("3", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -306,11 +283,10 @@ public class ProtoPipelineTest extends AbstractStackTest {
         List<String> record = Collections.synchronizedList(new ArrayList<>());
         List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doThrowHandler("1", record, errors))                  //
-                .nextDecoder("L2", errThrowHandler("2", record, errors))                 //
-                .nextDecoder("L3", errNextHandler("3", record, errors))                  //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("L1", doThrowHandler("1", record, errors)) //
+                .nextDecoder("L2", errThrowHandler("2", record, errors)) //
+                .nextDecoder("L3", errNextHandler("3", record, errors));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -337,7 +313,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(2);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class, limitedConfig)  //
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>withConfig(limitedConfig) //
                 .nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
                     @Override
                     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
@@ -349,8 +325,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
                     public ProtoStatus onError(ProtoContext context, Throwable e, ProtoExceptionHolder eh) {
                         return ProtoStatus.Next;
                     }
-                })                                                                                       //
-                .build();
+                });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -373,9 +348,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
         limitedConfig.setRcvSlotSize(2);
         limitedConfig.setSndSlotSize(3);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class, limitedConfig)  //
-                .nextDuplex("L1", new InitSizeRecorder(sizes))                                          //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>withConfig(limitedConfig).nextDuplex("L1", new InitSizeRecorder(sizes));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -398,9 +371,7 @@ public class ProtoPipelineTest extends AbstractStackTest {
         nodeConfig.setRcvSlotSize(5);
         nodeConfig.setSndSlotSize(7);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class, builderConfig)  //
-                .nextDuplex("L1", nodeConfig, new InitSizeRecorder(sizes))                            //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>withConfig(builderConfig).nextDuplex("L1", nodeConfig, new InitSizeRecorder(sizes));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

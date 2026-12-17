@@ -85,9 +85,10 @@ public class SoSndTestResourcesTest {
 
     @Tag("test-fixture")
     static class CompletedAndFailedTasks {
-        static ByteBuf completedSource;
-        static ByteBuf failedSource;
-        @RegisterExtension final SoSndTestResources resources = new SoSndTestResources();
+        static ByteBuf            completedSource;
+        static ByteBuf            failedSource;
+        @RegisterExtension
+        final  SoSndTestResources resources = new SoSndTestResources();
 
         @Test
         public void completed() {
@@ -106,8 +107,9 @@ public class SoSndTestResourcesTest {
 
     @Tag("test-fixture")
     static class AbandonedTask {
-        static ByteBuf source;
-        @RegisterExtension final SoSndTestResources resources = new SoSndTestResources();
+        static ByteBuf            source;
+        @RegisterExtension
+        final  SoSndTestResources resources = new SoSndTestResources();
 
         @Test
         public void execute() {
@@ -118,9 +120,10 @@ public class SoSndTestResourcesTest {
 
     @Tag("test-fixture")
     static class FailingBody {
-        static AssertionError original;
-        static ByteBuf source;
-        @RegisterExtension final SoSndTestResources resources = new SoSndTestResources();
+        static AssertionError     original;
+        static ByteBuf            source;
+        @RegisterExtension
+        final  SoSndTestResources resources = new SoSndTestResources();
 
         @Test
         public void execute() {
@@ -133,8 +136,9 @@ public class SoSndTestResourcesTest {
 
     @Tag("test-fixture")
     static class ExtraReference {
-        static ByteBuf source;
-        @RegisterExtension final SoSndTestResources resources = new SoSndTestResources();
+        static ByteBuf            source;
+        @RegisterExtension
+        final  SoSndTestResources resources = new SoSndTestResources();
 
         @Test
         public void execute() {
@@ -147,9 +151,10 @@ public class SoSndTestResourcesTest {
 
     @Tag("test-fixture")
     static class FailingAbandonedTask {
-        static AssertionError original;
-        static ByteBuf source;
-        @RegisterExtension final SoSndTestResources resources = new SoSndTestResources();
+        static AssertionError     original;
+        static ByteBuf            source;
+        @RegisterExtension
+        final  SoSndTestResources resources = new SoSndTestResources();
 
         @Test
         public void execute() {

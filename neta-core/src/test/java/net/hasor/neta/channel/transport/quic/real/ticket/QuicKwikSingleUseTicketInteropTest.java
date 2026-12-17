@@ -371,10 +371,19 @@ class QuicKwikSingleUseTicketInteropTest {
                     }
                 }
                 if (earlyNumbers.size() == count) {
+                    // Kwik sets Requested at the end of sendEarlyData. A loopback reply arriving
+                    // earlier can set Accepted first, which the sending thread then overwrites.
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while (peer.getEarlyDataStatus() == QuicClientConnectionImpl.EarlyDataStatus.None && System.nanoTime() < deadline) {
+                        Thread.sleep(1);
+                    }
+                    assertEquals(QuicClientConnectionImpl.EarlyDataStatus.Requested, peer.getEarlyDataStatus());
+
                     ready.countDown();
                     assertTrue(ready.await(3, TimeUnit.SECONDS));
-                    for (var queued : pending)
+                    for (var queued : pending) {
                         socket.forward(queued);
+                    }
                     pending.clear();
                     socket.setDeferred(false);
                 }

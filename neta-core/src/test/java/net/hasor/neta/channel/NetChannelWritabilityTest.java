@@ -8,8 +8,8 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelWritabilityTest {
     @Test
@@ -30,22 +30,29 @@ public class NetChannelWritabilityTest {
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void gracefulCloseFailsWaitersBeforeDraining() throws Exception { verifyClose(0); }
+    public void gracefulCloseFailsWaitersBeforeDraining() throws Exception {
+        verifyClose(0);
+    }
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void forcedCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception { verifyClose(1); }
+    public void forcedCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception {
+        verifyClose(1);
+    }
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void transportCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception { verifyClose(2); }
+    public void transportCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception {
+        verifyClose(2);
+    }
 
     private void verifyClose(int mode) throws Exception {
         NetManager manager = new NetManager();
         SoSndData active = null;
 
         try {
-            NetChannel channel = manager.connectSync(new VrtSocketAddress(1), ctx -> { }, VrtSoConfig.asServer());
+            NetChannel channel = manager.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asServer());
             channel.setSendBufferWatermarks(0, 1);
             assertSame(channel, channel.whenWritable().getResult());
             synchronized (channel) {
@@ -66,8 +73,8 @@ public class NetChannelWritabilityTest {
             }
 
             assertTrue(waiting.isDone());
-            assertTrue(waiting.getCause() instanceof SoCloseException);
-            assertTrue(channel.whenWritable().getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, waiting.getCause());
+            assertInstanceOf(SoCloseException.class, channel.whenWritable().getCause());
             assertEquals(1, channel.getPendingSendBytes());
             assertFalse(channel.isWritable());
 

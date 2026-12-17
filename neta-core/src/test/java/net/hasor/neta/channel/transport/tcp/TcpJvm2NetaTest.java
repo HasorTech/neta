@@ -31,7 +31,7 @@ public class TcpJvm2NetaTest extends AbstractSoTest {
         ByteArrayOutputStream received = new ByteArrayOutputStream();
         Queue<ByteBuf> retained = new ConcurrentLinkedQueue<>();
         CompletableFuture<Void> inputFinished = new CompletableFuture<>();
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, String>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, String>() {
             private boolean inputEnded;
 
             @Override
@@ -66,7 +66,7 @@ public class TcpJvm2NetaTest extends AbstractSoTest {
                 inputFinished.completeExceptionally(error);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
         NetManager neta = new NetManager();
 
         try {

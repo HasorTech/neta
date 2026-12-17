@@ -11,7 +11,6 @@ import java.util.ArrayDeque;
 import java.util.Queue;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -26,7 +25,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -54,7 +52,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -82,7 +79,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -110,7 +106,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -141,7 +136,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -172,7 +166,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -203,7 +196,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -235,7 +227,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -267,7 +258,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
         NetManager neta = new NetManager();
         VrtTransfer transfer = null;
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -298,7 +288,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_littleEndian() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -322,7 +311,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_lengthField_1byte() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -346,7 +334,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_lengthField_3bytes() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -370,7 +357,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_lengthField_4bytes() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//
@@ -394,7 +380,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_lengthAdjustment_positive() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             // length field value = body length - 2, so lengthAdjustment = +2
@@ -419,7 +404,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_lengthAdjustment_negative() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             // length field includes header length, so lengthAdjustment = -2
@@ -444,7 +428,6 @@ public class LengthFieldFrameRoundTripTest extends LengthFieldFrameTestSupport {
     public void coder_zeroLengthBody() throws Throwable {
         NetManager neta = new NetManager();
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             LengthFieldBasedFrameHandler handler = new LengthFieldBasedFrameHandler(//

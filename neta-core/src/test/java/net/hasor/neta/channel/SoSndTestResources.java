@@ -13,9 +13,9 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 
 /** Checks fixture completion before fallback cleanup, retaining only observation references. */
 final class SoSndTestResources implements AfterEachCallback {
-    private final List<SoSndData> tasks = new ArrayList<>();
-    private final List<BasicFuture<NetChannel>> results = new ArrayList<>();
-    private final List<ByteBuf> observed = new ArrayList<>();
+    private final List<SoSndData>               tasks    = new ArrayList<>();
+    private final List<BasicFuture<NetChannel>> results  = new ArrayList<>();
+    private final List<ByteBuf>                 observed = new ArrayList<>();
 
     SoSndData create(long size, ByteBuf[] buffers) {
         BasicFuture<NetChannel> result = new BasicFuture<>();
@@ -36,24 +36,38 @@ final class SoSndTestResources implements AfterEachCallback {
     public void afterEach(ExtensionContext context) {
         List<Throwable> failures = new ArrayList<>();
         for (BasicFuture<NetChannel> result : this.results) {
-            try { Assertions.assertTrue(result.isDone(), "fixture abandoned an unfinished send"); }
-            catch (Throwable failure) { failures.add(failure); }
+            try {
+                Assertions.assertTrue(result.isDone(), "fixture abandoned an unfinished send");
+            } catch (Throwable failure) {
+                failures.add(failure);
+            }
         }
         for (ByteBuf buffer : this.observed) {
-            try { Assertions.assertEquals(1, buffer.refCnt(), "send retained a fixture-owned reference"); }
-            catch (Throwable failure) { failures.add(failure); }
+            try {
+                Assertions.assertEquals(1, buffer.refCnt(), "send retained a fixture-owned reference");
+            } catch (Throwable failure) {
+                failures.add(failure);
+            }
         }
         for (SoSndData task : this.tasks) {
-            try { task.failed(new SoUnfinishedSndException("test cleanup")); }
-            catch (Throwable failure) { failures.add(failure); }
+            try {
+                task.failed(new SoUnfinishedSndException("test cleanup"));
+            } catch (Throwable failure) {
+                failures.add(failure);
+            }
         }
         for (ByteBuf buffer : this.observed) {
-            try { buffer.release(); }
-            catch (Throwable failure) { failures.add(failure); }
+            try {
+                buffer.release();
+            } catch (Throwable failure) {
+                failures.add(failure);
+            }
         }
         this.tasks.clear();
         this.results.clear();
         this.observed.clear();
-        Assertions.assertAll(failures.stream().map(failure -> () -> { throw failure; }));
+        Assertions.assertAll(failures.stream().map(failure -> () -> {
+            throw failure;
+        }));
     }
 }

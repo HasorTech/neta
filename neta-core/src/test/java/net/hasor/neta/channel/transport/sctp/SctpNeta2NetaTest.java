@@ -21,17 +21,17 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 public class SctpNeta2NetaTest {
 
     private static ProtoInitializer messageStack(BlockingQueue<String> messages) {
-        return ProtoHelper.typed(SctpMessage.class, ByteBuf.class).nextDecoder((ProtoHandler<SctpMessage, ByteBuf>) (context, src, dst) -> {
+        return ctx -> ctx.<SctpMessage, ByteBuf>withConfig(ProtoConfig.DEFAULT).<ByteBuf>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 dst.offerMessage(src.takeMessage().getByteBuf());
             }
             return ProtoStatus.Next;
-        }).nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).nextDecoder((ProtoHandler<String, String>) (context, src, dst) -> {
+        }).nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).<String>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 messages.add(src.takeMessage());
             }
             return ProtoStatus.Next;
-        }).build();
+        });
     }
 
     private boolean checkSupport() {

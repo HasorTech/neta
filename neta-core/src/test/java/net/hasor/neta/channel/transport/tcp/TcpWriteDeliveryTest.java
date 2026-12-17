@@ -23,7 +23,8 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
     public void serverSayHelloTest_01() throws Throwable {
         byte[] greeting = "Hello from server.\n".getBytes(US_ASCII);
         try (NetManager server = new NetManager(globalConf())) {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), tcpConfig(2, 30));
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, tcpConfig(2, 30));
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 listen.waitAnyAccept();
                 listen.findChannel(2).sendData(greeting);
@@ -35,7 +36,7 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
     @Test
     public void serverSayHelloTest_02() throws Throwable {
         byte[] greeting = "Hello from server.\n".getBytes(US_ASCII);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public void onActive(ProtoContext context) throws Throwable {
                 context.sendData(ByteBuf.wrap(greeting));
@@ -45,7 +46,7 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         try (NetManager server = new NetManager(globalConf())) {
             NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, tcpConfig(2, 30));
@@ -58,12 +59,12 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
     @Test
     public void serverEchoTest() throws Throwable {
         byte[] request = "Hello from client.\n".getBytes(US_ASCII);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder((context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 context.sendData(src.takeMessage());
             }
             return ProtoStatus.Next;
-        }).build();
+        });
 
         try (NetManager server = new NetManager(new NetConfig())) {
             NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), initializer, TcpProvider.newConfig());
@@ -78,7 +79,8 @@ public class TcpWriteDeliveryTest extends AbstractSoTest {
     public void sendWaitFinishTest_01() throws Throwable {
         byte[] greeting = "Hello from server.\n".getBytes(US_ASCII);
         try (NetManager server = new NetManager(globalConf())) {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), tcpConfig(2, 32));
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, tcpConfig(2, 32));
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 listen.waitAnyAccept();
                 listen.findChannel(2).sendData(greeting).get(5, TimeUnit.SECONDS);

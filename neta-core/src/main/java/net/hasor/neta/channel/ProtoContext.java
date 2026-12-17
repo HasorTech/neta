@@ -111,7 +111,7 @@ public interface ProtoContext {
      * Send data downstream in the SND direction from the <b>current handler position</b>,
      * propagating in the <em>reverse</em> direction (tail → head, which is the encoding path).
      * <h3>Main pipeline</h3>
-     * The data is first delivered to the handler immediately before the caller in the SND chain,
+     * The data first enters the current handler in the SND chain,
      * then continues flowing toward the head until it reaches the network layer.
      * <pre>
      *   [A] ◀── [B*] ◀── [C]
@@ -119,7 +119,7 @@ public interface ProtoContext {
      *         sendData() starts here; data flows left: B → A → wire
      * </pre>
      * <h3>Branch pipeline</h3>
-     * In a branch context, the data first traverses the current branch SND chain, then returns to
+     * In a branch context, the data starts at the current handler, skips later handlers, then returns to
      * the parent pipeline and continues outward through the main-pipeline segment before the current
      * routing duplexer.
      * <pre>
@@ -129,7 +129,7 @@ public interface ProtoContext {
      *   sendData() path: C → B → A → wire
      * </pre>
      * <h3>Partition pipeline</h3>
-     * In a partition context, the data first traverses the current partition-instance SND chain,
+     * In a partition context, the data starts at the current handler of the partition instance,
      * then returns to the parent pipeline and continues outward through the main-pipeline segment
      * before the current partition duplexer.
      * <pre>
@@ -142,7 +142,7 @@ public interface ProtoContext {
      * blocking on {@code get()}; transport delivery can start only after the callback releases the
      * channel's pipeline lock.</p>
      * @param writeData application-level object to send; it must be compatible with the input type
-     * expected by the first SND handler
+     * expected by the current SND handler
      * <p>If the returned {@link Future} fails because an SND handler throws during this send
      * attempt, that failure describes only this attempt. As long as the channel remains open,
      * outbound messages still buffered in internal queues across the pipeline are retained, so

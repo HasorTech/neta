@@ -79,8 +79,7 @@ public class NetChannelEncoderCloseTest {
         if (StringUtils.equals(this.topology, "route") || StringUtils.equals(this.topology, "nested")) {
             ProtoInitializer child = initialize;
             initialize = ctx -> {
-                ProtoRoutingDuplex<ByteBuf, ByteBuf> route = new ProtoRoutingDuplex<>((ProtoRoutingDataSelector<ByteBuf, ByteBuf>)
-                        (context, src, dst) -> "one");
+                ProtoRoutingDuplex<ByteBuf, ByteBuf> route = new ProtoRoutingDuplex<>((ProtoRoutingDataSelector<ByteBuf, ByteBuf>) (context, src, dst) -> "one");
                 route.addBranch("one", child);
                 ctx.addLast("route", limits, route);
             };
@@ -97,10 +96,10 @@ public class NetChannelEncoderCloseTest {
             reply.accepted.get(3, TimeUnit.SECONDS);
 
             assertNotNull(reply.refused);
-            assertTrue(reply.refused.getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, reply.refused.getCause());
             assertEquals(1, reply.late.refCnt(), "rejected application data remains caller-owned");
             assertNotNull(reply.refusedEncoded);
-            assertTrue(reply.refusedEncoded.getCause() instanceof SoCloseException);
+            assertInstanceOf(SoCloseException.class, reply.refusedEncoded.getCause());
             assertEquals(0, reply.lateEncoded.refCnt());
 
             channel.close().get(3, TimeUnit.SECONDS);
@@ -122,13 +121,13 @@ public class NetChannelEncoderCloseTest {
     }
 
     private final class Reply implements ProtoHandler<ByteBuf, Object> {
-        private final ByteBuf body = ByteBuf.wrap("body".getBytes(StandardCharsets.US_ASCII));
-        private final ByteBuf late = ByteBuf.wrap(new byte[] { 1 });
-        private final ByteBuf lateEncoded = ByteBuf.wrap(new byte[] { 2 });
-        private boolean open = !StringUtils.equals(entry, "flush");
-        private Future<?> accepted;
-        private Future<?> refused;
-        private Future<?> refusedEncoded;
+        private final ByteBuf   body        = ByteBuf.wrap("body".getBytes(StandardCharsets.US_ASCII));
+        private final ByteBuf   late        = ByteBuf.wrap(new byte[] { 1 });
+        private final ByteBuf   lateEncoded = ByteBuf.wrap(new byte[] { 2 });
+        private       boolean   open        = !StringUtils.equals(entry, "flush");
+        private       Future<?> accepted;
+        private       Future<?> refused;
+        private       Future<?> refusedEncoded;
 
         @Override
         public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<Object> dst) {

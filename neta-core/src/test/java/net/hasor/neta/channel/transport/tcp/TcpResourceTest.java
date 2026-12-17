@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class TcpResourceTest {
     @Test
@@ -152,7 +152,7 @@ public class TcpResourceTest {
     }
 
     private static final class Endpoint implements AutoCloseable {
-        final NetManager manager;
+        final NetManager  manager;
         final TcpProvider provider;
 
         private Endpoint() throws Exception {

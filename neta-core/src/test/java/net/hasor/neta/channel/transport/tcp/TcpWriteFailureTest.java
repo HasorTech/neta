@@ -27,7 +27,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
     @Test
     public void sndTimeoutTest_01() throws Throwable {
         AtomicLong sndErrTime = new AtomicLong(0);
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextEncoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 dst.offerMessage(src);
@@ -41,7 +41,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         // start server
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -80,7 +80,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
     @Test
     public void sndTimeoutTest_02() throws Throwable {
         AtomicLong sndErrTime = new AtomicLong(0);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 dst.offerMessage(src);
@@ -94,7 +94,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         // start server
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -131,7 +131,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
     @Test
     public void sndThrowTest_01() throws Throwable {
         AtomicBoolean sndErr1 = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder("D0", new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("D0", new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 dst.offerMessage(src.takeMessage(Math.min(src.queueSize(), dst.slotSize())));
@@ -150,7 +150,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
                 }
                 throw new IllegalArgumentException(); //Additional exceptions,Cause connection closure.
             }
-        }).build();
+        });
 
         // start server
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -182,7 +182,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
     @Test
     public void sndThrow_sendDataFailsFutureWithoutForceClose() throws Throwable {
         AtomicBoolean sndErr1 = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder("L1", new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextEncoder("L1", new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 throw new IllegalStateException("L1 Throw");
@@ -193,7 +193,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
                 sndErr1.set(e instanceof IllegalStateException && StringUtils.equals("L1 Throw", e.getMessage()));
                 throw new IllegalArgumentException("L1 OnError Throw");
             }
-        }).build();
+        });
 
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(2, 30);
@@ -227,7 +227,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
     public void sndThrow_sendDataRetainsBufferedMessageForNextSend() throws Throwable {
         AtomicBoolean sndErr1 = new AtomicBoolean(false);
         AtomicInteger sendAttempt = new AtomicInteger(0);
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder("L1", new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextEncoder("L1", new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) {
                 if (sendAttempt.incrementAndGet() == 1) {
@@ -243,7 +243,7 @@ public class TcpWriteFailureTest extends AbstractSoTest {
                 sndErr1.set(e instanceof IllegalStateException && StringUtils.equals("L1 Throw", e.getMessage()));
                 throw new IllegalArgumentException("L1 OnError Throw");
             }
-        }).build();
+        });
 
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         TcpSoConfig tcpConf = tcpConfig(4, 30);

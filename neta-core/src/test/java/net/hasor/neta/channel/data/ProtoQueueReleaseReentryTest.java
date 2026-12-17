@@ -5,20 +5,20 @@
 package net.hasor.neta.channel.data;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.function.Release;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ParameterizedClass(name = "operation={0}", quoteTextArguments = false, autoCloseArguments = false)
 @MethodSource("operations")
 public class ProtoQueueReleaseReentryTest {
     public static Collection<Object[]> operations() {
-        return Arrays.asList(new Object[] { "main-skip" }, new Object[] { "main-clear" },
-                new Object[] { "view-skip" }, new Object[] { "view-discard" });
+        return Arrays.asList(new Object[] { "main-skip" }, new Object[] { "main-clear" }, new Object[] { "view-skip" }, new Object[] { "view-discard" });
     }
 
     private final String operation;
@@ -58,13 +58,14 @@ public class ProtoQueueReleaseReentryTest {
         AtomicInteger replacementReleases = new AtomicInteger();
         AtomicInteger callbackSlots = new AtomicInteger(-1);
         AtomicBoolean accepted = new AtomicBoolean();
-        queue.offerMessage((Release) () -> {
+        queue.offerMessage(() -> {
             releases.incrementAndGet();
             callbackSlots.set(queue.slotSize());
             queue.clearAndRelease();
-            accepted.set(queue.subQueue("stream").offerMessage((Release) replacementReleases::incrementAndGet));
+            accepted.set(queue.subQueue("stream").offerMessage(replacementReleases::incrementAndGet));
         });
-        for (int i = 1; i < count; i++) queue.offerMessage((Release) releases::incrementAndGet);
+        for (int i = 1; i < count; i++)
+            queue.offerMessage(releases::incrementAndGet);
         ProtoRcvQueueView<Release> view = null;
         if (this.operation.startsWith("view-")) {
             queue.drainToQueue("stream", count);
@@ -72,11 +73,20 @@ public class ProtoQueueReleaseReentryTest {
         }
         try {
             switch (this.operation) {
-                case "main-skip": queue.skipMessage(count); break;
-                case "main-clear": queue.clearAndRelease(); break;
-                case "view-skip": view.skipMessage(count); break;
-                case "view-discard": view.discard(); break;
-                default: throw new AssertionError(this.operation);
+                case "main-skip":
+                    queue.skipMessage(count);
+                    break;
+                case "main-clear":
+                    queue.clearAndRelease();
+                    break;
+                case "view-skip":
+                    view.skipMessage(count);
+                    break;
+                case "view-discard":
+                    view.discard();
+                    break;
+                default:
+                    throw new AssertionError(this.operation);
             }
             assertEquals(1, callbackSlots.get());
             assertTrue(accepted.get());
@@ -103,14 +113,13 @@ public class ProtoQueueReleaseReentryTest {
         AtomicInteger oldReleases = new AtomicInteger();
         AtomicInteger replacementReleases = new AtomicInteger();
         AtomicBoolean emptyDuringCallback = new AtomicBoolean();
-        queue.subQueue("first").offerMessage((Release) oldReleases::incrementAndGet);
-        queue.subQueue("second").offerMessage((Release) oldReleases::incrementAndGet);
+        queue.subQueue("first").offerMessage(oldReleases::incrementAndGet);
+        queue.subQueue("second").offerMessage(oldReleases::incrementAndGet);
         ProtoRcvQueueView<Release> oldFirst = queue.queueView("first");
         ProtoRcvQueueView<Release> oldSecond = queue.queueView("second");
-        queue.offerMessage((Release) () -> {
-            emptyDuringCallback.set(queue.slotSize() == 1 && queue.queueNames().isEmpty()
-                    && !oldFirst.hasMore() && !oldSecond.hasMore());
-            queue.subQueue("first").offerMessage((Release) replacementReleases::incrementAndGet);
+        queue.offerMessage(() -> {
+            emptyDuringCallback.set(queue.slotSize() == 1 && queue.queueNames().isEmpty() && !oldFirst.hasMore() && !oldSecond.hasMore());
+            queue.subQueue("first").offerMessage(replacementReleases::incrementAndGet);
             oldFirst.discard();
             oldSecond.discard();
         });
@@ -133,7 +142,7 @@ public class ProtoQueueReleaseReentryTest {
         AtomicInteger first = new AtomicInteger();
         AtomicInteger second = new AtomicInteger();
         AtomicInteger third = new AtomicInteger();
-        assertTrue(queue.offerMessage((Release) () -> {
+        assertTrue(queue.offerMessage(() -> {
             if (first.incrementAndGet() == 1) {
                 if (reentrant) {
                     queue.clearAndRelease();
@@ -143,8 +152,8 @@ public class ProtoQueueReleaseReentryTest {
                 }
             }
         }));
-        assertTrue(queue.offerMessage((Release) second::incrementAndGet));
-        assertTrue(queue.offerMessage((Release) third::incrementAndGet));
+        assertTrue(queue.offerMessage(second::incrementAndGet));
+        assertTrue(queue.offerMessage(third::incrementAndGet));
         ProtoRcvQueueView<Release> view = null;
         if (this.operation.startsWith("view-")) {
             queue.drainToQueue("stream", 1);
@@ -153,11 +162,20 @@ public class ProtoQueueReleaseReentryTest {
         Throwable failure = null;
         try {
             switch (this.operation) {
-                case "main-skip": queue.skipMessage(1); break;
-                case "main-clear": queue.clearAndRelease(); break;
-                case "view-skip": view.skipMessage(1); break;
-                case "view-discard": view.discard(); break;
-                default: throw new AssertionError(this.operation);
+                case "main-skip":
+                    queue.skipMessage(1);
+                    break;
+                case "main-clear":
+                    queue.clearAndRelease();
+                    break;
+                case "view-skip":
+                    view.skipMessage(1);
+                    break;
+                case "view-discard":
+                    view.discard();
+                    break;
+                default:
+                    throw new AssertionError(this.operation);
             }
         } catch (Throwable caught) {
             failure = caught;
@@ -176,7 +194,7 @@ public class ProtoQueueReleaseReentryTest {
         assertEquals(3, queue.slotSize());
         assertEquals(0, queue.queueSize());
         assertTrue(queue.queueNames().isEmpty());
-        assertTrue(queue.offerMessage((Release) third::incrementAndGet));
+        assertTrue(queue.offerMessage(third::incrementAndGet));
         if (view != null) {
             view.discard();
         }

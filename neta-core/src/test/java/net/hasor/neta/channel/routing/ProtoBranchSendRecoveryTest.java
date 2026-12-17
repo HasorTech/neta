@@ -66,7 +66,7 @@ public class ProtoBranchSendRecoveryTest {
 
         for (int i = 0; i < this.depth; i++) {
             ProtoInitializer child = initializer;
-            initializer = ctx -> ctx.addLast("route", limits, ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("one", child).build());
+            initializer = ctx -> ctx.<ByteBuf, ByteBuf>nextRouteAsStatic("route", limits, "one", routes -> routes.branchByInitializer("one", child));
         }
         NetManager manager = new NetManager();
         ByteBuf input = ByteBuf.wrap(new byte[] { 1 });

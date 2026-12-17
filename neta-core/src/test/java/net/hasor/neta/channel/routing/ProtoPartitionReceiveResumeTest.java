@@ -65,7 +65,13 @@ public class ProtoPartitionReceiveResumeTest {
                 return ProtoStatus.Next;
             }
         });
-        ProtoInitializer init = routing ? ctx -> ctx.addLast("route", parent, ProtoHelper.<Integer, Integer>typedRoutingAsDefault("leaf", leaf).build()) : ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", parent, (ctx, kind, value) -> defaultPartition ? PartitionKey.defaultKey() : PartitionKey.newKey(1), parts -> parts.byDefault(leaf).byInitializer(leaf)).build();
+        ProtoInitializer init = ctx -> {
+            if (routing) {
+                ctx.<Integer, Integer>nextRouteAsStatic("route", parent, "leaf", routes -> routes.branchByInitializer("leaf", leaf));
+            } else {
+                ctx.<Integer, Integer>nextPartition("parts", parent, (context, kind, value) -> defaultPartition ? PartitionKey.defaultKey() : PartitionKey.newKey(1), parts -> parts.byDefault(leaf).byInitializer(leaf));
+            }
+        };
         NetManager manager = new NetManager();
 
         try {
@@ -107,7 +113,7 @@ public class ProtoPartitionReceiveResumeTest {
             AtomicReference<ProtoContext> consumer = new AtomicReference<>();
             ProtoConfig one = new ProtoConfig();
             one.setRcvSlotSize(1);
-            ProtoInitializer init = ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (context, kind, value) -> PartitionKey.newKey(value.toString()), builder -> builder.byInitializer(ctx -> ctx.addLastDecoder("gate", new ProtoHandler<Integer, Integer>() {
+            ProtoInitializer gate = ctx -> ctx.nextDecoder("gate", new ProtoHandler<Integer, Integer>() {
                 @Override
                 public void onInit(String name, int size, ProtoContext context) {
                     partitions.add(context);
@@ -120,10 +126,11 @@ public class ProtoPartitionReceiveResumeTest {
                     }
                     return ProtoStatus.Next;
                 }
-            }))).build();
+            });
+            ProtoInitializer init = pipe -> pipe.<Integer, Integer>nextPartition("parts", (context, kind, value) -> PartitionKey.newKey(value.toString()), builder -> builder.byInitializer(gate));
             if (nested) {
                 ProtoInitializer leaf = init;
-                init = ctx -> ctx.addLast("route", ProtoHelper.<Integer, Integer>typedRoutingAsDefault("leaf", leaf).build());
+                init = ctx -> ctx.<Integer, Integer>nextRouteAsStatic("route", "leaf", routes -> routes.branchByInitializer("leaf", leaf));
             }
             ProtoInitializer upstream = init;
             NetManager manager = new NetManager();

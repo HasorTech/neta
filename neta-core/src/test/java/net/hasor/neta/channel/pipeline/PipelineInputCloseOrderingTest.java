@@ -224,7 +224,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
         AtomicInteger ended = new AtomicInteger();
         Finisher source = new Finisher();
 
-        try (Fixture fixture = new Fixture(ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("source", oneSlot(), source).nextDecoder("sink", oneSlot(), sink(values, ended)).build())) {
+        try (Fixture fixture = new Fixture(ctx -> ctx.nextDecoder("source", oneSlot(), source).nextDecoder("sink", oneSlot(), sink(values, ended)))) {
             fixture.receive(1, 2, 3);
             fixture.channel.notifyInputClosed();
 
@@ -241,7 +241,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
         List<Integer> values = new ArrayList<>();
         AtomicInteger ended = new AtomicInteger();
 
-        try (Fixture fixture = new Fixture(ProtoHelper.typed(Integer.class, Integer.class).nextDuplex("pair", source, encoder).nextDecoder("sink", oneSlot(), sink(values, ended)).build())) {
+        try (Fixture fixture = new Fixture(ctx -> ctx.nextDuplex("pair", source, encoder).nextDecoder("sink", oneSlot(), sink(values, ended)))) {
             fixture.channel.receiveData(7);
             fixture.channel.notifyInputClosed();
 

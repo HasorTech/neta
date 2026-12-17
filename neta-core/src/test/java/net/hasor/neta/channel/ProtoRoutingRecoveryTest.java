@@ -19,18 +19,18 @@ import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.MethodSource;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ParameterizedClass(name = "receive={0}, depth={1}", quoteTextArguments = false, autoCloseArguments = false)
 @MethodSource("parameters")
 public class ProtoRoutingRecoveryTest {
     public static Collection<Object[]> parameters() {
-        return Arrays.asList(new Object[] { true, 0 }, new Object[] { false, 0 }, new Object[] { true, 1 }, new Object[] { false, 1 },
-                new Object[] { true, 2 }, new Object[] { false, 2 });
+        return Arrays.asList(new Object[] { true, 0 }, new Object[] { false, 0 }, new Object[] { true, 1 }, new Object[] { false, 1 }, new Object[] { true, 2 }, new Object[] { false, 2 });
     }
 
     private final boolean receive;
-    private final int depth;
+    private final int     depth;
 
     public ProtoRoutingRecoveryTest(boolean receive, int depth) {
         this.receive = receive;
@@ -130,11 +130,14 @@ public class ProtoRoutingRecoveryTest {
             assertTrue(errors.isEmpty(), errors.toString());
             assertEquals(List.of(1, 2, 3, 4), output);
             assertEquals(0, input.refCnt());
-            for (ByteBuf bytes : received) assertEquals(1, bytes.refCnt(), "subscriber retained an inbound message");
+            for (ByteBuf bytes : received)
+                assertEquals(1, bytes.refCnt(), "subscriber retained an inbound message");
         } finally {
             manager.shutdown();
-            for (ByteBuf bytes : owned) bytes.release();
-            for (ByteBuf bytes : received) bytes.release();
+            for (ByteBuf bytes : owned)
+                bytes.release();
+            for (ByteBuf bytes : received)
+                bytes.release();
         }
     }
 

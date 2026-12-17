@@ -8,7 +8,8 @@ import java.nio.channels.DatagramChannel;
 import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.WriteRetryTestHelper;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class UdpAsyncChannelTest {
     @Test

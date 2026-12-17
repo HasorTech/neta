@@ -12,24 +12,57 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.routing.*;
 
 /**
- * API for assembling a protocol pipeline step by step.
- * <p>This interface describes pipeline state from the perspective of current inbound input type
- * {@code RCV_UP} and current outbound output type {@code SND_DOWN}. Each call to a {@code next*}
- * method appends a new handler to the tail of the current build chain and returns a new
- * {@link ProtoBuilder} view that describes the type changes after that node is added.</p>
- * <p>Common build patterns include:</p>
- * <ul>
- *   <li>Appending a complete duplexer through {@link #nextDuplex(ProtoDuplex)}.</li>
- *   <li>Adding a one-way handler, decoder or encoder, through {@link #nextDecoder(ProtoHandler)} or {@link #nextEncoder(ProtoHandler)}.</li>
- *   <li>Inserting a routing duplexer through {@code nextRouteAsStatic}, {@code nextRouteByEvent} or {@code nextRouteAsRealtime} and splitting later processing into multiple branch pipelines.</li>
- *   <li>Inserting a partition duplexer through {@link #nextPartition(String, ProtoPartitionSelector, Consumer)} to dispatch inbound data into different partition pipelines.</li>
- * </ul>
- * <p>After all steps are defined, call {@link #build()} to create the final {@link ProtoInitializer}.</p>
+ * Typed view of the tail of a pipeline being configured by a {@link ProtoInitializer}.
+ * Each call appends directly to the same {@link ProtoBuildContext}. The returned view
+ * describes the inbound and outbound types for the next node in the chain.
+ * @param <RCV_UP> messages received from the preceding node
+ * @param <SND_DOWN> messages sent to the preceding node
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-10-20
- * @see ProtoHelper
  */
-public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
+public final class ProtoBuilder<RCV_UP, SND_DOWN> {
+    private final ProtoBuildContext context;
+    private final ProtoConfig       defaultConf;
+
+    ProtoBuilder(ProtoBuildContext context, ProtoConfig defaultConf) {
+        this.context = context;
+        this.defaultConf = Objects.requireNonNull(defaultConf, "protoConf is null.");
+    }
+
+    // The builder only stores the context and configuration. Message types describe the
+    // current tail at compile time, so advancing the chain needs no new builder or handler.
+    @SuppressWarnings("unchecked")
+    private <IN, OUT> ProtoBuilder<IN, OUT> tail() {
+        return (ProtoBuilder<IN, OUT>) this;
+    }
+
+    /**
+     * Run the initializer at this position each time the pipeline is configured. It receives
+     * the same build context as the surrounding steps and controls its own node settings.
+     * Use this overload at the end of a chain or when the exposed message types stay the same.
+     * @param initializer pipeline fragment to install
+     * @return the builder with its current receive and send types
+     */
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextInitializer(ProtoInitializer initializer) {
+        Objects.requireNonNull(initializer, "initializer is null.").config(this.context);
+        return this;
+    }
+
+    /**
+     * Append an initializer that changes the message types seen by subsequent steps.
+     * The caller declares these types because {@link ProtoInitializer} carries no type information.
+     * @param rcvDown inbound type delivered to the next handler
+     * @param sndUp outbound type accepted from the next handler
+     * @param initializer pipeline fragment to install
+     * @return the builder with the declared receive and send types
+     */
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextInitializer(Class<RCV_DOWN> rcvDown, Class<SND_UP> sndUp, ProtoInitializer initializer) {
+        Objects.requireNonNull(rcvDown, "rcvDown is null.");
+        Objects.requireNonNull(sndUp, "sndUp is null.");
+        this.nextInitializer(initializer);
+        return this.tail();
+    }
+
     /**
      * Append a duplexer at the current build position, using the handler class name as the node
      * name.
@@ -41,8 +74,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> send input type before this duplexer processes outbound data
      * @return the next builder view after appending this duplexer
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer) {
-        return this.nextDuplex(duplexer.getClass().getSimpleName(), ProtoConfig.DEFAULT, duplexer);
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer) {
+        return this.nextDuplex(duplexer.getClass().getSimpleName(), this.defaultConf, duplexer);
     }
 
     /**
@@ -53,8 +86,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> send input type before this duplexer processes outbound data
      * @return the next builder view after appending this duplexer
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer) {
-        return this.nextDuplex(name, ProtoConfig.DEFAULT, duplexer);
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer) {
+        return this.nextDuplex(name, this.defaultConf, duplexer);
     }
 
     /**
@@ -66,7 +99,10 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> send input type before this duplexer processes outbound data
      * @return the next builder view after appending this duplexer
      */
-    <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoConfig protoConf, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer);
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoConfig protoConf, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> duplexer) {
+        this.context.addLast(name, protoConf, duplexer);
+        return this.tail();
+    }
 
     /**
      * Append a duplex step composed from a decoder and an encoder.
@@ -79,7 +115,7 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this step
      * @return the next builder view after appending this step
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder) {
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
         Objects.requireNonNull(encoder, "encoder is null.");
 
@@ -89,7 +125,7 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
         encName = StringUtils.isBlank(encName) ? Integer.toHexString(System.identityHashCode(encoder)) : encName;
 
         String name = String.format("%s/%s", decName, encName);
-        return this.nextDuplex(name, ProtoConfig.DEFAULT, decoder, encoder);
+        return this.nextDuplex(name, this.defaultConf, decoder, encoder);
     }
 
     /**
@@ -101,8 +137,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this step
      * @return the next builder view after appending this step
      */
-    default <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder) {
-        return this.nextDuplex(name, ProtoConfig.DEFAULT, decoder, encoder);
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder) {
+        return this.nextDuplex(name, this.defaultConf, decoder, encoder);
     }
 
     /**
@@ -115,7 +151,10 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this step
      * @return the next builder view after appending this step
      */
-    <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoConfig protoConf, ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder);
+    public <RCV_DOWN, SND_UP> ProtoBuilder<RCV_DOWN, SND_UP> nextDuplex(String name, ProtoConfig protoConf, ProtoHandler<RCV_UP, RCV_DOWN> decoder, ProtoHandler<SND_UP, SND_DOWN> encoder) {
+        this.context.addLast(name, protoConf, decoder, encoder);
+        return this.tail();
+    }
 
     /**
      * Append a decoder only on the receive direction while keeping the send-direction type
@@ -126,13 +165,13 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <RCV_DOWN> new receive output type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    default <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(ProtoHandler<RCV_UP, RCV_DOWN> decoder) {
+    public <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(ProtoHandler<RCV_UP, RCV_DOWN> decoder) {
         Objects.requireNonNull(decoder, "decoder is null.");
         String decName = decoder.getClass().getSimpleName();
         decName = StringUtils.isBlank(decName) ? "Unknown" : decName;
 
         String name = String.format("%s/--", decName);
-        return this.nextDecoder(name, ProtoConfig.DEFAULT, decoder);
+        return this.nextDecoder(name, this.defaultConf, decoder);
     }
 
     /**
@@ -143,8 +182,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <RCV_DOWN> new receive output type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    default <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(String name, ProtoHandler<RCV_UP, RCV_DOWN> decoder) {
-        return this.nextDecoder(name, ProtoConfig.DEFAULT, decoder);
+    public <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(String name, ProtoHandler<RCV_UP, RCV_DOWN> decoder) {
+        return this.nextDecoder(name, this.defaultConf, decoder);
     }
 
     /**
@@ -156,7 +195,10 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <RCV_DOWN> new receive output type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(String name, ProtoConfig protoConf, ProtoHandler<RCV_UP, RCV_DOWN> decoder);
+    public <RCV_DOWN> ProtoBuilder<RCV_DOWN, SND_DOWN> nextDecoder(String name, ProtoConfig protoConf, ProtoHandler<RCV_UP, RCV_DOWN> decoder) {
+        this.context.addLastDecoder(name, protoConf, decoder);
+        return this.tail();
+    }
 
     /**
      * Append an encoder only on the send direction while keeping the receive-direction type
@@ -167,13 +209,13 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    default <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(ProtoHandler<SND_UP, SND_DOWN> encoder) {
+    public <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(ProtoHandler<SND_UP, SND_DOWN> encoder) {
         Objects.requireNonNull(encoder, "encoder is null.");
         String decName = encoder.getClass().getSimpleName();
         decName = StringUtils.isBlank(decName) ? "Unknown" : decName;
 
         String name = String.format("--/%s", decName);
-        return this.nextEncoder(name, ProtoConfig.DEFAULT, encoder);
+        return this.nextEncoder(name, this.defaultConf, encoder);
     }
 
     /**
@@ -184,8 +226,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    default <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(String name, ProtoHandler<SND_UP, SND_DOWN> encoder) {
-        return this.nextEncoder(name, ProtoConfig.DEFAULT, encoder);
+    public <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(String name, ProtoHandler<SND_UP, SND_DOWN> encoder) {
+        return this.nextEncoder(name, this.defaultConf, encoder);
     }
 
     /**
@@ -197,15 +239,18 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param <SND_UP> new send input type after appending this handler
      * @return the next builder view after appending this one-way handler
      */
-    <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(String name, ProtoConfig protoConf, ProtoHandler<SND_UP, SND_DOWN> encoder);
+    public <SND_UP> ProtoBuilder<RCV_UP, SND_UP> nextEncoder(String name, ProtoConfig protoConf, ProtoHandler<SND_UP, SND_DOWN> encoder) {
+        this.context.addLastEncoder(name, protoConf, encoder);
+        return this.tail();
+    }
 
     /** Select the initial branch at activation. The control handle can switch it later. */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
-        return this.nextRouteAsStatic(name, initialRouteSelector(initialRoute), branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteAsStatic(name, this.defaultConf, initialRouteSelector(initialRoute), branches);
     }
 
     /** Select the initial branch at activation with an explicit node configuration. */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, String initialRoute, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
         return this.nextRouteAsStatic(name, protoConf, initialRouteSelector(initialRoute), branches);
     }
 
@@ -229,8 +274,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
-        return this.nextRouteAsStatic(name, ProtoConfig.DEFAULT, routing, branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteAsStatic(name, this.defaultConf, routing, branches);
     }
 
     /**
@@ -247,7 +292,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsStatic(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(ProtoRoutingMode.STATIC, routing), branches);
+    }
 
     /**
      * Append a routing duplexer using static event routing with an explicit name.
@@ -262,8 +309,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
-        return this.nextRouteByEvent(name, ProtoConfig.DEFAULT, routing, branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteByEvent(name, this.defaultConf, routing, branches);
     }
 
     /**
@@ -280,7 +327,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoConfig protoConf, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteByEvent(String name, ProtoConfig protoConf, ProtoRoutingEventSelector routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(routing), branches);
+    }
 
     /**
      * Append a routing duplexer using realtime data routing with an explicit name.
@@ -294,8 +343,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
-        return this.nextRouteAsRealtime(name, ProtoConfig.DEFAULT, routing, branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.nextRouteAsRealtime(name, this.defaultConf, routing, branches);
     }
 
     /**
@@ -311,7 +360,9 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param branches callback used to declare branch pipelines
      * @return the next builder view after appending this routing node
      */
-    ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextRouteAsRealtime(String name, ProtoConfig protoConf, ProtoRoutingDataSelector<RCV_UP, SND_DOWN> routing, Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        return this.appendRoute(name, protoConf, new ProtoRoutingDuplex<>(ProtoRoutingMode.REALTIME, routing), branches);
+    }
 
     /**
      * Append a partition duplexer using partition routing with an explicit name.
@@ -328,8 +379,8 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param initializer callback used to declare the internal partition pipeline
      * @return the builder view after appending this partition node
      */
-    default ProtoBuilder<RCV_UP, SND_DOWN> nextPartition(String name, ProtoPartitionSelector routing, Consumer<ProtoPartitionBuilder<RCV_UP, SND_DOWN>> initializer) {
-        return this.nextPartition(name, ProtoConfig.DEFAULT, routing, initializer);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextPartition(String name, ProtoPartitionSelector routing, Consumer<ProtoPartitionBuilder<RCV_UP, SND_DOWN>> initializer) {
+        return this.nextPartition(name, this.defaultConf, routing, initializer);
     }
 
     /**
@@ -348,5 +399,89 @@ public interface ProtoBuilder<RCV_UP, SND_DOWN> extends ProtoBuild {
      * @param initializer callback used to declare the internal partition pipeline
      * @return the builder view after appending this partition node
      */
-    ProtoBuilder<RCV_UP, SND_DOWN> nextPartition(String name, ProtoConfig protoConf, ProtoPartitionSelector routing, Consumer<ProtoPartitionBuilder<RCV_UP, SND_DOWN>> initializer);
+    public ProtoBuilder<RCV_UP, SND_DOWN> nextPartition(String name, ProtoConfig protoConf, ProtoPartitionSelector routing, Consumer<ProtoPartitionBuilder<RCV_UP, SND_DOWN>> initializer) {
+        Objects.requireNonNull(name, "name is null.");
+        Objects.requireNonNull(protoConf, "protoConf is null.");
+        var partition = new PartitionBuilder<RCV_UP, SND_DOWN>(routing);
+        initializer.accept(partition);
+        this.context.addLast(name, protoConf, partition.build());
+        return this;
+    }
+
+    private ProtoBuilder<RCV_UP, SND_DOWN> appendRoute(String name, ProtoConfig protoConf, ProtoRoutingDuplex<RCV_UP, SND_DOWN> duplexer,//
+            Consumer<ProtoRoutingBuilder<RCV_UP, SND_DOWN>> branches) {
+        Objects.requireNonNull(name, "name is null.");
+        Objects.requireNonNull(protoConf, "protoConf is null.");
+        branches.accept(new RoutingBuilder<>(this.defaultConf, duplexer));
+        this.context.addLast(name, protoConf, duplexer);
+        return this;
+    }
+
+    private record RoutingBuilder<IN, OUT>(ProtoConfig defaultConf, ProtoRoutingDuplex<IN, OUT> duplexer) implements ProtoRoutingBuilder<IN, OUT> {
+
+        @Override
+        public ProtoRoutingBuilder<IN, OUT> branchByInitializer(String name, ProtoInitializer initializer) {
+            this.duplexer.addBranch(name, initializer);
+            return this;
+        }
+
+        @Override
+        public ProtoRoutingControl control() {
+            return this.duplexer.getControl();
+        }
+
+        @Override
+        public ProtoRoutingBuilder<IN, OUT> branch(String name, Consumer<ProtoBuilder<IN, OUT>> branchBuilder) {
+            Objects.requireNonNull(branchBuilder, "branchBuilder is null.");
+
+            // A route receives its own build context once its parent pipeline is initialized.
+            ProtoConfig config = this.defaultConf;
+            return this.branchByInitializer(name, ctx -> branchBuilder.accept(ctx.withConfig(config)));
+        }
+
+        @Override
+        public ProtoDuplex<IN, ?, ?, OUT> build() {
+            return this.duplexer;
+        }
+    }
+
+    private static final class PartitionBuilder<IN, OUT> implements ProtoPartitionBuilder<IN, OUT> {
+        private final ProtoPartitionDuplex<IN, OUT> duplexer;
+        private       ProtoPartitionPolicy          policy;
+        private       ProtoInitializer              partitionInitializer;
+        private       ProtoInitializer              defaultInitializer;
+
+        private PartitionBuilder(ProtoPartitionSelector selector) {
+            this.duplexer = new ProtoPartitionDuplex<>(selector);
+        }
+
+        @Override
+        public ProtoPartitionBuilder<IN, OUT> policy(ProtoPartitionPolicy policy) {
+            this.policy = Objects.requireNonNull(policy, "policy is null.");
+            return this;
+        }
+
+        @Override
+        public ProtoPartitionBuilder<IN, OUT> byInitializer(ProtoInitializer initializer) {
+            this.partitionInitializer = Objects.requireNonNull(initializer, "initializer is null.");
+            return this;
+        }
+
+        @Override
+        public ProtoPartitionBuilder<IN, OUT> byDefault(ProtoInitializer initializer) {
+            this.defaultInitializer = Objects.requireNonNull(initializer, "initializer is null.");
+            return this;
+        }
+
+        @Override
+        public ProtoPartitionControl control() {
+            return this.duplexer.getControl();
+        }
+
+        @Override
+        public ProtoDuplex<IN, IN, OUT, OUT> build() {
+            this.duplexer.configDuplexer(this.policy, this.partitionInitializer, this.defaultInitializer);
+            return this.duplexer;
+        }
+    }
 }

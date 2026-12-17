@@ -39,7 +39,7 @@ class UdtShapedPathInteropTest {
         try {
             var received = new ByteArrayOutputStream(size);
             var response = new CompletableFuture<byte[]>();
-            ProtoInitializer pipeline = ProtoHelper.standard().nextDecoder((ctx, src, dst) -> {
+            ProtoInitializer pipeline = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
                 while (src.hasMore()) {
                     ByteBuf part = src.takeMessage();
                     try {
@@ -51,7 +51,7 @@ class UdtShapedPathInteropTest {
                 if (received.size() >= size)
                     response.complete(received.toByteArray());
                 return ProtoStatus.Next;
-            }).build();
+            });
 
             NetChannel channel;
             var config = new UdtSoConfig();

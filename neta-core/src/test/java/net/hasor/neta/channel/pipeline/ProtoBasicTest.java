@@ -11,7 +11,6 @@ import java.io.PrintStream;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.AbstractStackTest;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -26,9 +25,7 @@ import org.junit.jupiter.api.Test;
 public class ProtoBasicTest extends AbstractStackTest {
     @Test
     public void nextTest_0() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", new TransparentProtoHandler<>())                     //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new TransparentProtoHandler<Integer>());
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

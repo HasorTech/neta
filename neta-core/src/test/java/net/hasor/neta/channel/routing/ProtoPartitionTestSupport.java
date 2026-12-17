@@ -8,6 +8,7 @@
 package net.hasor.neta.channel.routing;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -52,15 +53,13 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ManagedPartitionChannel other
-                && java.util.Objects.equals(this.manager, other.manager)
-                && java.util.Objects.equals(this.channel, other.channel);
+            return obj instanceof ManagedPartitionChannel other && Objects.equals(this.manager, other.manager) && Objects.equals(this.channel, other.channel);
         }
 
         @Override
         public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.manager);
-            hash = 31 * hash + java.util.Objects.hashCode(this.channel);
+            int hash = Objects.hashCode(this.manager);
+            hash = 31 * hash + Objects.hashCode(this.channel);
             return hash;
         }
 
@@ -218,13 +217,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof EventRecordHandler other
-                && java.util.Objects.equals(this.eventTrace, other.eventTrace);
+            return obj instanceof EventRecordHandler other && Objects.equals(this.eventTrace, other.eventTrace);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.eventTrace);
+            return Objects.hashCode(this.eventTrace);
         }
 
         @Override
@@ -268,13 +266,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof UnmatchedMessagesRecordHandler other
-                && java.util.Objects.equals(this.droppedTrace, other.droppedTrace);
+            return obj instanceof UnmatchedMessagesRecordHandler other && Objects.equals(this.droppedTrace, other.droppedTrace);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.droppedTrace);
+            return Objects.hashCode(this.droppedTrace);
         }
 
         @Override
@@ -284,7 +281,7 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
     }
 
     static final class UnmatchedEventSnapshot {
-        private final PartitionKey partitionKey;
+        private final PartitionKey           partitionKey;
         private final List<PartitionMessage> messages;
 
         UnmatchedEventSnapshot(PartitionKey partitionKey, List<PartitionMessage> messages) {
@@ -302,15 +299,13 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof UnmatchedEventSnapshot other
-                && java.util.Objects.equals(this.partitionKey, other.partitionKey)
-                && java.util.Objects.equals(this.messages, other.messages);
+            return obj instanceof UnmatchedEventSnapshot other && Objects.equals(this.partitionKey, other.partitionKey) && Objects.equals(this.messages, other.messages);
         }
 
         @Override
         public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.partitionKey);
-            hash = 31 * hash + java.util.Objects.hashCode(this.messages);
+            int hash = Objects.hashCode(this.partitionKey);
+            hash = 31 * hash + Objects.hashCode(this.messages);
             return hash;
         }
 
@@ -362,13 +357,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ByteBufUnmatchedRecordHandler other
-                && java.util.Objects.equals(this.observedBuffers, other.observedBuffers);
+            return obj instanceof ByteBufUnmatchedRecordHandler other && Objects.equals(this.observedBuffers, other.observedBuffers);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.observedBuffers);
+            return Objects.hashCode(this.observedBuffers);
         }
 
         @Override
@@ -431,13 +425,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof DownstreamCollectHandler other
-                && java.util.Objects.equals(this.downstream, other.downstream);
+            return obj instanceof DownstreamCollectHandler other && Objects.equals(this.downstream, other.downstream);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.downstream);
+            return Objects.hashCode(this.downstream);
         }
 
         @Override
@@ -466,13 +459,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof BatchRecordHandler other
-                && java.util.Objects.equals(this.batchSizes, other.batchSizes);
+            return obj instanceof BatchRecordHandler other && Objects.equals(this.batchSizes, other.batchSizes);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.batchSizes);
+            return Objects.hashCode(this.batchSizes);
         }
 
         @Override
@@ -501,13 +493,12 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof CountingHandler other
-                && java.util.Objects.equals(this.branchCalls, other.branchCalls);
+            return obj instanceof CountingHandler other && Objects.equals(this.branchCalls, other.branchCalls);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.branchCalls);
+            return Objects.hashCode(this.branchCalls);
         }
 
         @Override
@@ -517,8 +508,8 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
     }
 
     static final class PartitionMessage {
-        private final int partitionId;
-        private final String body;
+        private final int     partitionId;
+        private final String  body;
         private final boolean terminal;
 
         PartitionMessage(int partitionId, String body, boolean terminal) {
@@ -541,16 +532,13 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof PartitionMessage other
-                && this.partitionId == other.partitionId
-                && java.util.Objects.equals(this.body, other.body)
-                && this.terminal == other.terminal;
+            return obj instanceof PartitionMessage other && this.partitionId == other.partitionId && Objects.equals(this.body, other.body) && this.terminal == other.terminal;
         }
 
         @Override
         public int hashCode() {
             int hash = Integer.hashCode(this.partitionId);
-            hash = 31 * hash + java.util.Objects.hashCode(this.body);
+            hash = 31 * hash + Objects.hashCode(this.body);
             hash = 31 * hash + Boolean.hashCode(this.terminal);
             return hash;
         }

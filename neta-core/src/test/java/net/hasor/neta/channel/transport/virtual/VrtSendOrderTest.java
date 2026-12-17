@@ -14,10 +14,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.ObjectUtils;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class VrtSendOrderTest {
     @Test
@@ -55,7 +57,7 @@ public class VrtSendOrderTest {
                     lockedDelivery.compareAndSet(false, Thread.holdsLock(server));
                     VrtTransfer.direct().doTransfer(src, dst);
                 });
-                client.sendData(new Object[] {"first", "second"}).get(3, TimeUnit.SECONDS);
+                client.sendData(new Object[] { "first", "second" }).get(3, TimeUnit.SECONDS);
 
                 assertEquals(Arrays.asList("first", "second", "third"), received);
                 assertFalse(lockedDelivery.get(), "transport callbacks must not hold the sending pipeline lock");

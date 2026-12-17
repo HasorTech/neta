@@ -449,17 +449,15 @@ class ProtoContextService implements ProtoBuildContext {
         if (netChannel.rejectsPipelineOutput(true)) {
             return Futures.buildFailed(new SoCloseException("the channel is closed."));
         }
+        // A branch handler can emit its own control messages. Starting at the tail
+        // would feed them to application codecs installed after the sender.
+        String current = this.statusCurrent.safeStackName();
         if (this.parentCtx != null) {
-            // in sub pipline, need pop to up parent pipline.
-            return this.sendWithinBranch(null, new Object[] { writeData });
+            return this.sendWithinBranch(current, new Object[] { writeData });
+        } else if (this.isRcv() || this.isSnd()) {
+            return this.continueCurrentFrame(netChannel, current, new Object[] { writeData });
         } else {
-            // in main pipline, need pop to up parent pipline.
-            String current = this.statusCurrent.safeStackName();
-            if (this.isRcv() || this.isSnd()) {
-                return this.continueCurrentFrame(netChannel, current, new Object[] { writeData });
-            } else {
-                return netChannel.sendData(writeData, current);
-            }
+            return netChannel.sendData(writeData, current);
         }
     }
 

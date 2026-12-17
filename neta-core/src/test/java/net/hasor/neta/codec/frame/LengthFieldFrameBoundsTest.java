@@ -11,7 +11,6 @@ import java.util.ArrayDeque;
 import java.util.Queue;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -29,7 +28,6 @@ public class LengthFieldFrameBoundsTest extends LengthFieldFrameTestSupport {
 
         try {
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-                ProtoHelper.standard().config(ctx);
             }, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
                 // frameMaxSize = 5
@@ -66,7 +64,6 @@ public class LengthFieldFrameBoundsTest extends LengthFieldFrameTestSupport {
 
         try {
             VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
-                ProtoHelper.standard().config(ctx);
             }, VrtSoConfig.asServer());
             VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
                 // lengthAdjustment = -100, making effective length negative

@@ -9,7 +9,6 @@ package net.hasor.neta.codec.frame;
 import java.util.ArrayDeque;
 import java.util.Queue;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -26,7 +25,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -68,7 +66,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -110,7 +107,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -145,7 +141,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -191,7 +186,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -236,7 +230,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -273,7 +266,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -306,7 +298,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -353,7 +344,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         // transfer channel
@@ -394,7 +384,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         VrtTransfer transfer = new VrtTransfer(neta);
@@ -419,7 +408,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         VrtTransfer transfer = new VrtTransfer(neta);
@@ -444,7 +432,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         VrtTransfer transfer = new VrtTransfer(neta);
@@ -464,7 +451,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         VrtTransfer transfer = new VrtTransfer(neta);
@@ -488,7 +474,6 @@ public class LimitFrameDecoderTest extends LimitFrameTestSupport {
             ctx.addLastDecoder("", handler);
         }, VrtSoConfig.asServer());
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
-            ProtoHelper.standard().config(ctx);
         }, VrtSoConfig.asClient());
 
         VrtTransfer transfer = new VrtTransfer(neta);

@@ -80,7 +80,7 @@ public class PipelineLifecycleOrderTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("handler", handler).build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("handler", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -125,7 +125,7 @@ public class PipelineLifecycleOrderTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("handler", handler).build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("handler", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -189,7 +189,7 @@ public class PipelineLifecycleOrderTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("handler", handler).build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("handler", handler);
 
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
 
@@ -290,7 +290,7 @@ public class PipelineLifecycleOrderTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("handler", handler).build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("handler", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -313,7 +313,10 @@ public class PipelineLifecycleOrderTest {
         List<String> order = Collections.synchronizedList(new ArrayList<>());
         CountDownLatch closeLatch = new CountDownLatch(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("A", makeLifecycleHandler("A", order, closeLatch)).nextDecoder("B", makeLifecycleHandler("B", order, closeLatch)).nextDecoder("C", makeLifecycleHandler("C", order, closeLatch)).build();
+        ProtoInitializer initializer = ctx -> ctx //
+                .nextDecoder("A", makeLifecycleHandler("A", order, closeLatch)) //
+                .nextDecoder("B", makeLifecycleHandler("B", order, closeLatch)) //
+                .nextDecoder("C", makeLifecycleHandler("C", order, closeLatch));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

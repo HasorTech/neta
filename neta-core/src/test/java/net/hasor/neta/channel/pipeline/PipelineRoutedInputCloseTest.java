@@ -22,10 +22,10 @@ public class PipelineRoutedInputCloseTest extends PipelineInputCloseTestSupport 
         AtomicInteger ended = new AtomicInteger();
         Finisher active = new Finisher();
         Finisher unused = new Finisher();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", (ctx, src, dst) -> src.hasMore() ? "used" : null, routes -> {
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>nextRouteAsStatic("route", (context, src, dst) -> src.hasMore() ? "used" : null, routes -> {
             routes.branch("used", branch -> branch.nextDecoder("finish", oneSlot(), active));
             routes.branch("unused", branch -> branch.nextDecoder("unused", unused));
-        }).nextDecoder("sink", oneSlot(), sink(values, ended)).build();
+        }).nextDecoder("sink", oneSlot(), sink(values, ended));
 
         try (Fixture fixture = new Fixture(initializer)) {
             fixture.receive(1, 2, 3);
@@ -42,7 +42,9 @@ public class PipelineRoutedInputCloseTest extends PipelineInputCloseTestSupport 
     public void partitionDrainsEveryActiveInputBeforeParentEof() throws Throwable {
         List<Integer> values = new ArrayList<>();
         AtomicInteger ended = new AtomicInteger();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (ctx, kind, value) -> PartitionKey.newKey(String.valueOf((Integer) value % 2)), parts -> parts.byInitializer(ctx -> ctx.addLastDecoder("finish", oneSlot(), new Finisher()))).nextDecoder("sink", oneSlot(), sink(values, ended)).build();
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>nextPartition("parts", (context, kind, value) -> PartitionKey.newKey(String.valueOf((Integer) value % 2)), parts -> {
+            parts.byInitializer(part -> part.nextDecoder("finish", oneSlot(), new Finisher()));
+        }).nextDecoder("sink", oneSlot(), sink(values, ended));
 
         try (Fixture fixture = new Fixture(initializer)) {
             fixture.receive(1, 2, 3, 4);
@@ -82,7 +84,17 @@ public class PipelineRoutedInputCloseTest extends PipelineInputCloseTestSupport 
                     return ProtoStatus.Abort;
                 }
             };
-            ProtoInitializer initializer = partition ? ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (ctx, kind, value) -> PartitionKey.newKey("part"), parts -> parts.byInitializer(ctx -> ctx.addLastDecoder("abort", abort))).build() : ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("route", "used", routes -> routes.branch("used", branch -> branch.nextDecoder("abort", abort))).build();
+            ProtoInitializer initializer = ctx -> {
+                if (partition) {
+                    ctx.nextPartition("parts", (context, kind, value) -> PartitionKey.newKey("part"), parts -> {
+                        parts.byInitializer(part -> part.nextDecoder("abort", abort));
+                    });
+                } else {
+                    ctx.<Integer, Integer>nextRouteAsStatic("route", "used", routes -> {
+                        routes.branch("used", branch -> branch.nextDecoder("abort", abort));
+                    });
+                }
+            };
 
             try (Fixture fixture = new Fixture(initializer)) {
                 fixture.receive(1);

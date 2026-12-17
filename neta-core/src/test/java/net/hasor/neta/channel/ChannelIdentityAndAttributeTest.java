@@ -16,9 +16,7 @@ import org.junit.jupiter.api.Test;
 public class ChannelIdentityAndAttributeTest extends AbstractStackTest {
     @Test
     public void setAttribute_getAttribute() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -36,9 +34,7 @@ public class ChannelIdentityAndAttributeTest extends AbstractStackTest {
 
     @Test
     public void setAttribute_overwrite() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -55,9 +51,7 @@ public class ChannelIdentityAndAttributeTest extends AbstractStackTest {
 
     @Test
     public void channelId_unique() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch1 = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -73,9 +67,7 @@ public class ChannelIdentityAndAttributeTest extends AbstractStackTest {
 
     @Test
     public void channelAddresses() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(42), initializer, VrtSoConfig.asServer());
@@ -89,9 +81,7 @@ public class ChannelIdentityAndAttributeTest extends AbstractStackTest {
 
     @Test
     public void serverMode() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()))//
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", doNextHandler("a", new ArrayList<>(), new ArrayList<>()));
 
         NetManager neta = new NetManager();
         VrtChannel ch = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

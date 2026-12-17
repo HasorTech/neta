@@ -43,7 +43,7 @@ public class ChannelRemoteCloseEventTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("handler", handler).build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("handler", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

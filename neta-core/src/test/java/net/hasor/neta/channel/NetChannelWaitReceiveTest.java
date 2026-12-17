@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelWaitReceiveTest {
-    private NetManager neta;
-    private NetChannel channel;
+    private       NetManager   neta;
+    private       NetChannel   channel;
     private final List<Waiter> waiters = new ArrayList<>();
 
     @BeforeEach
@@ -61,30 +61,30 @@ public class NetChannelWaitReceiveTest {
             this.channel.readTimeoutSyncObj.notifyAll();
         }
 
-        assertTrue(waiter.result.get(3, TimeUnit.SECONDS) instanceof SoReadTimeoutException);
+        assertInstanceOf(SoReadTimeoutException.class, waiter.result.get(3, TimeUnit.SECONDS));
         assertTrue(waiter.elapsed >= TimeUnit.MILLISECONDS.toNanos(200));
     }
 
     @Test
     public void subMillisecondDeadlineDoesNotWaitForever() throws Exception {
         Waiter waiter = start(100, TimeUnit.MICROSECONDS);
-        assertTrue(waiter.result.get(3, TimeUnit.SECONDS) instanceof SoReadTimeoutException);
+        assertInstanceOf(SoReadTimeoutException.class, waiter.result.get(3, TimeUnit.SECONDS));
         assertTrue(waiter.elapsed >= TimeUnit.MICROSECONDS.toNanos(100));
     }
 
     @Test
     public void zeroTimeoutDoesNotWaitForever() throws Exception {
-        assertTrue(start(0, TimeUnit.SECONDS).result.get(3, TimeUnit.SECONDS) instanceof SoReadTimeoutException);
+        assertInstanceOf(SoReadTimeoutException.class, start(0, TimeUnit.SECONDS).result.get(3, TimeUnit.SECONDS));
     }
 
     @Test
     public void negativeTimeoutIsRejectedBeforeConversion() throws Exception {
-        assertTrue(start(-1, TimeUnit.NANOSECONDS).result.get(3, TimeUnit.SECONDS) instanceof IllegalArgumentException);
+        assertInstanceOf(IllegalArgumentException.class, start(-1, TimeUnit.NANOSECONDS).result.get(3, TimeUnit.SECONDS));
     }
 
     @Test
     public void nullUnitIsRejected() throws Exception {
-        assertTrue(start(1, null).result.get(3, TimeUnit.SECONDS) instanceof NullPointerException);
+        assertInstanceOf(NullPointerException.class, start(1, null).result.get(3, TimeUnit.SECONDS));
     }
 
     @Test
@@ -93,7 +93,7 @@ public class NetChannelWaitReceiveTest {
             Waiter waiter = start(3, TimeUnit.SECONDS);
             awaitWaiting(waiter, i + 1);
         }
-        this.channel.notifyRcv(new Object[]{"data"});
+        this.channel.notifyRcv(new Object[] { "data" });
         for (Waiter waiter : this.waiters) {
             assertNull(waiter.result.get(3, TimeUnit.SECONDS));
         }
@@ -111,7 +111,7 @@ public class NetChannelWaitReceiveTest {
     public void receiveBeforeRegistrationDoesNotSatisfyNextWait() throws Throwable {
         this.channel.notifyRcvSingle("old data");
         Waiter waiter = start(50, TimeUnit.MILLISECONDS);
-        assertTrue(waiter.result.get(3, TimeUnit.SECONDS) instanceof SoReadTimeoutException);
+        assertInstanceOf(SoReadTimeoutException.class, waiter.result.get(3, TimeUnit.SECONDS));
         assertTrue(waiter.elapsed >= TimeUnit.MILLISECONDS.toNanos(50));
     }
 
@@ -120,7 +120,7 @@ public class NetChannelWaitReceiveTest {
         Waiter waiter = start(3, TimeUnit.SECONDS);
         awaitWaiting(waiter, 1);
         waiter.thread.interrupt();
-        assertTrue(waiter.result.get(3, TimeUnit.SECONDS) instanceof InterruptedException);
+        assertInstanceOf(InterruptedException.class, waiter.result.get(3, TimeUnit.SECONDS));
     }
 
     private Waiter start(int timeout, TimeUnit unit) {
@@ -148,8 +148,8 @@ public class NetChannelWaitReceiveTest {
 
     private final class Waiter {
         private final CompletableFuture<Throwable> result = new CompletableFuture<>();
-        private final Thread thread;
-        private long elapsed;
+        private final Thread                       thread;
+        private       long                         elapsed;
 
         private Waiter(int timeout, TimeUnit unit) {
             this.thread = new Thread(() -> {

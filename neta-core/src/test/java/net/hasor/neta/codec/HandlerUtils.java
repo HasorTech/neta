@@ -12,7 +12,10 @@ import java.util.List;
 import net.hasor.cobble.CollectionUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.ProtoHandler;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 
@@ -101,10 +104,6 @@ public class HandlerUtils {
         //  Net      SSL     Message
         // Bytes -> Bytes -> String
         // Bytes <- Bytes <- String
-        return ProtoHelper.typed(ByteBuf.class, ByteBuf.class)
-                // bytes <-> String
-                .nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1)
-                // create Stack
-                .nextDecoder(last).build();
+        return ctx -> ctx.nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).nextDecoder(last);
     }
 }

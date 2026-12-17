@@ -15,10 +15,10 @@ package net.hasor.neta.channel;
  * <p>Implementations typically add decoders, encoders, and application handlers to the
  * {@link ProtoBuildContext} pipeline:</p>
  * <pre>
- * manager.bind(address, ctx -&gt; {               // &lt;-- ProtoInitializer
- *     ctx.addLastDecoder("frame",  new LineBasedFrameHandler(4096, false));
- *     ctx.addLastDecoder("string", new StringDecoder(StandardCharsets.UTF_8));
- *     ctx.addLast("app",   new MyAppHandler());
+ * manager.bind(address, ctx -&gt; {
+ *     ctx.nextDecoder("frame", new LineBasedFrameHandler(4096))
+ *        .nextDuplex("text", new StringDuplex(StandardCharsets.UTF_8))
+ *        .nextDecoder("app", new MyAppHandler());
  * }, TcpProvider.newConfig());
  * </pre>
  * <p><b>Design principle:</b> this callback is the boundary where pipeline structure is declared.
@@ -30,7 +30,6 @@ package net.hasor.neta.channel;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  * @see ProtoBuildContext
- * @see ProtoHelper
  */
 @FunctionalInterface
 public interface ProtoInitializer {

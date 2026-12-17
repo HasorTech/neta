@@ -24,7 +24,7 @@ public class VrtChannelDirectTest {
 
     @Test
     public void receiveDataAndReturning_echo() throws Throwable {
-        ProtoInitializer proto = ProtoHelper.typed(String.class, String.class).nextDecoder(new ProtoHandler<String, String>() {
+        ProtoInitializer proto = ctx -> ctx.nextDecoder(new ProtoHandler<String, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<String> src, ProtoSndQueue<String> dst) {
                 while (src.hasMore()) {
@@ -32,7 +32,7 @@ public class VrtChannelDirectTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
 
@@ -54,7 +54,7 @@ public class VrtChannelDirectTest {
 
     @Test
     public void receiveDataAndReturning_noOutput() throws Throwable {
-        ProtoInitializer proto = ProtoHelper.typed(String.class, String.class).nextDecoder(new ProtoHandler<String, String>() {
+        ProtoInitializer proto = ctx -> ctx.nextDecoder(new ProtoHandler<String, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<String> src, ProtoSndQueue<String> dst) {
                 while (src.hasMore()) {
@@ -62,7 +62,7 @@ public class VrtChannelDirectTest {
                 }
                 return ProtoStatus.Stop;
             }
-        }).build();
+        });
         NetManager neta = new NetManager();
 
         try {
@@ -77,7 +77,8 @@ public class VrtChannelDirectTest {
 
     @Test
     public void sendDataAndReturning_passthrough() throws Throwable {
-        ProtoInitializer proto = ProtoHelper.typed(String.class, String.class).build();
+        ProtoInitializer proto = ctx -> {
+        };
         NetManager neta = new NetManager();
 
         try {
@@ -97,7 +98,7 @@ public class VrtChannelDirectTest {
 
     @Test
     public void sendDataAndReturning_duplex() throws Throwable {
-        ProtoInitializer proto = ProtoHelper.typed(String.class, String.class).nextDuplex(new net.hasor.neta.channel.ProtoDuplex<String, String, String, String>() {
+        ProtoInitializer proto = ctx -> ctx.nextDuplex(new net.hasor.neta.channel.ProtoDuplex<String, String, String, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, boolean isRcv, //
                     ProtoRcvQueue<String> rcvUp, ProtoSndQueue<String> rcvDown,//
@@ -109,7 +110,7 @@ public class VrtChannelDirectTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
 

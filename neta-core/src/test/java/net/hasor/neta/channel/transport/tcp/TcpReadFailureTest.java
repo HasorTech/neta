@@ -22,7 +22,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
     @Test
     public void rcvThrowTest_01() throws Throwable {
         AtomicBoolean rcvErr1 = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder("L1", new ProtoHandler<ByteBuf, String>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<ByteBuf, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<String> dst) throws Throwable {
                 throw new IllegalStateException("L1 Throw");
@@ -40,7 +40,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
                 } //exception is handled
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         // start server
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
@@ -71,7 +71,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
     @Test
     public void rcvThrowTest_02() throws Throwable {
         AtomicBoolean rcvErr1 = new AtomicBoolean(false);
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder("L1", new ProtoHandler<ByteBuf, String>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<ByteBuf, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<String> dst) {
                 throw new IllegalStateException("L1 Throw");
@@ -89,7 +89,7 @@ public class TcpReadFailureTest extends TcpReadTestSupport {
                 }
                 throw new IllegalArgumentException(); //Additional exceptions,Cause connection closure.
             }
-        }).build();
+        });
 
         // start server
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);

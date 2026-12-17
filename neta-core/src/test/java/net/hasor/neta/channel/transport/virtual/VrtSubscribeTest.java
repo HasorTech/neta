@@ -104,7 +104,8 @@ public class VrtSubscribeTest {
         AtomicInteger closed = new AtomicInteger();
 
         try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asDefault());
             channel.receiveData((net.hasor.cobble.function.Release) released::incrementAndGet);
             channel.receiveData((java.io.Closeable) closed::incrementAndGet);
             channel.closeNow();
@@ -124,7 +125,8 @@ public class VrtSubscribeTest {
         input.markWriter();
         CompletableFuture<Void> drained = new CompletableFuture<>();
         try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asDefault());
             channel.subscribe(PlayLoad::isInbound, SubscribeMode.ASYNC, payload -> {
                 if (payload.getData() instanceof ByteBuf) {
                     ((ByteBuf) payload.getData()).release();
@@ -157,7 +159,8 @@ public class VrtSubscribeTest {
         input.writeBytes(new byte[] { 1, 2, 3 });
         input.markWriter();
         try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asDefault());
             subscriptions.accept(channel);
 
             input.retain();
@@ -181,7 +184,8 @@ public class VrtSubscribeTest {
 
     @Test
     public void direct() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.standard().build();
+        ProtoInitializer initializer = ctx -> {
+        };
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -199,10 +203,10 @@ public class VrtSubscribeTest {
 
     @Test
     public void convert() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.object().nextEncoder((context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.nextEncoder((context, src, dst) -> {
             dst.offerMessage("Data: " + src.takeMessage());
             return ProtoStatus.Next;
-        }).build();
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());

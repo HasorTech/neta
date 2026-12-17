@@ -1043,9 +1043,19 @@ public class QuicKeyDiscardTest {
         try (Endpoint endpoint = new Endpoint(false, true, true)) {
             endpoint.serverReceivesClientHello();
             assertTrue(endpoint.deliverHandshake(QuicControlFrames.buildCryptoFrame(0, endpoint.peerTls.clientHandshakeFlight()), 0));
-            while (endpoint.poll(5) != null) {
-            }
+
             ZeroWriteChannel udp = (ZeroWriteChannel) endpoint.local;
+            byte[][] keys = QuicCrypto.derivePacketKeys(endpoint.peerTls.getServerAppTrafficSecret(), QuicVersion.V1);
+            // Pacing may defer HANDSHAKE_DONE. If sent, account for it explicitly before
+            // blocking writes so a delayed handshake packet cannot be mistaken for CLOSE.
+            if (udp.applicationWriteAttempts > 0) {
+                byte[] wire = endpoint.poll(1000, data -> (data[0] & 0x80) == 0);
+                assertNotNull(wire);
+                var done = QuicPacket.decryptShortHeaderPacket(wire, 0, wire.length, endpoint.handshake.getRemoteCid().length, keys[0], keys[1], keys[2], 0);
+                assertNotNull(done);
+                assertEquals(QuicFrameType.HANDSHAKE_DONE, done.payload[0]);
+            }
+
             QuicSoConfig config = new QuicSoConfig();
             config.setSslConfig(QuicTlsTestSupport.serverConfig());
             SocketAddress peerAddress = endpoint.peer.getLocalAddress();
@@ -1065,7 +1075,6 @@ public class QuicKeyDiscardTest {
                 assertTrue(connection.handleTerminalDatagram(peerAddress, 400));
                 byte[] wire = endpoint.poll(100);
                 assertNotNull(wire, "the server keeps the protected close for the next datagram");
-                byte[][] keys = QuicCrypto.derivePacketKeys(endpoint.peerTls.getServerAppTrafficSecret(), QuicVersion.V1);
                 QuicPacket.ParsedPacket close = QuicPacket.decryptShortHeaderPacket(wire, 0, wire.length, endpoint.handshake.getRemoteCid().length, keys[0], keys[1], keys[2], 0);
                 assertNotNull(close);
                 assertEquals(QuicFrameType.CONNECTION_CLOSE, close.payload[0]);

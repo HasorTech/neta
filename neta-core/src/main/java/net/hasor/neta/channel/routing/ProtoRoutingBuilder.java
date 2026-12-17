@@ -7,12 +7,15 @@
  */
 package net.hasor.neta.channel.routing;
 import java.util.function.Consumer;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.ProtoBuilder;
+import net.hasor.neta.channel.ProtoDuplex;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoRoutingDuplex;
 
 /**
  * Builder for routing branches.
  * <p>It registers multiple named branches into the same {@link ProtoRoutingDuplex}. Each branch
- * forms an independent sub-pipeline. The branches share the same {@link ProtoContext}, and the
+ * forms an independent sub-pipeline. Each branch has its own context, and the
  * routing selector decides at runtime which branch should receive the current data or event.</p>
  * <p>This builder only handles branch definitions. Any further fluent composition on the parent
  * protocol stack is still completed by the outer {@link ProtoBuilder}.</p>
@@ -34,7 +37,8 @@ public interface ProtoRoutingBuilder<RCV_UP, SND_DOWN> {
     ProtoRoutingBuilder<RCV_UP, SND_DOWN> branchByInitializer(String name, ProtoInitializer initializer);
 
     /**
-     * Register a named branch using a branch-local {@link ProtoBuilder} DSL.
+     * Register a named branch. The callback runs when the router initializes the branch
+     * context, before branch activation. It inherits the parent chain's default configuration.
      * @param name branch name used to match runtime routing results
      * @param branchBuilder branch-internal sub-pipeline construction logic
      * @return current routing builder

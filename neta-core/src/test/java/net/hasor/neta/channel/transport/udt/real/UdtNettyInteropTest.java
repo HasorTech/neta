@@ -88,7 +88,7 @@ class UdtNettyInteropTest {
                 ctx.close();
             }
         };
-        var initializer = ProtoHelper.object().nextDecoder((ctx, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 Object message = src.takeMessage();
                 ByteBuf body = messageMode ? ((UdtMessage) message).getByteBuf() : (ByteBuf) message;
@@ -101,7 +101,7 @@ class UdtNettyInteropTest {
                 }
             }
             return ProtoStatus.Next;
-        }).build();
+        });
 
         var group = new NioEventLoopGroup(1, new DefaultThreadFactory("netty-udt-peer"), messageMode ? NioUdtProvider.MESSAGE_PROVIDER : NioUdtProvider.BYTE_PROVIDER);
         var manager = new NetManager(new NetConfig());

@@ -310,68 +310,68 @@ public final class KwikFixtureServer implements ServerConnector, Context {
     private record ZeroLengthConfig(ServerConnectionConfig delegate) implements ServerConnectionConfig {
 
         @Override
-            public int connectionIdLength() {
-                return 0;
-            }
-
-            @Override
-            public ServerConnectionConfig merge(ApplicationProtocolSettings protocol) {
-                return new ZeroLengthConfig(this.delegate.merge(protocol));
-            }
-
-            @Override
-            public int maxIdleTimeout() {
-                return this.delegate.maxIdleTimeout();
-            }
-
-            @Override
-            public int maxOpenPeerInitiatedUnidirectionalStreams() {
-                return this.delegate.maxOpenPeerInitiatedUnidirectionalStreams();
-            }
-
-            @Override
-            public long maxTotalPeerInitiatedUnidirectionalStreams() {
-                return this.delegate.maxTotalPeerInitiatedUnidirectionalStreams();
-            }
-
-            @Override
-            public int maxOpenPeerInitiatedBidirectionalStreams() {
-                return this.delegate.maxOpenPeerInitiatedBidirectionalStreams();
-            }
-
-            @Override
-            public long maxTotalPeerInitiatedBidirectionalStreams() {
-                return this.delegate.maxTotalPeerInitiatedBidirectionalStreams();
-            }
-
-            @Override
-            public long maxConnectionBufferSize() {
-                return this.delegate.maxConnectionBufferSize();
-            }
-
-            @Override
-            public long maxUnidirectionalStreamBufferSize() {
-                return this.delegate.maxUnidirectionalStreamBufferSize();
-            }
-
-            @Override
-            public long maxBidirectionalStreamBufferSize() {
-                return this.delegate.maxBidirectionalStreamBufferSize();
-            }
-
-            @Override
-            public boolean useStrictSmallestAllowedMaximumDatagramSize() {
-                return this.delegate.useStrictSmallestAllowedMaximumDatagramSize();
-            }
-
-            @Override
-            public RetryRequired retryRequired() {
-                return this.delegate.retryRequired();
-            }
-
-            @Override
-            public int initialRtt() {
-                return this.delegate.initialRtt();
-            }
+        public int connectionIdLength() {
+            return 0;
         }
+
+        @Override
+        public ServerConnectionConfig merge(ApplicationProtocolSettings protocol) {
+            return new ZeroLengthConfig(this.delegate.merge(protocol));
+        }
+
+        @Override
+        public int maxIdleTimeout() {
+            return this.delegate.maxIdleTimeout();
+        }
+
+        @Override
+        public int maxOpenPeerInitiatedUnidirectionalStreams() {
+            return this.delegate.maxOpenPeerInitiatedUnidirectionalStreams();
+        }
+
+        @Override
+        public long maxTotalPeerInitiatedUnidirectionalStreams() {
+            return this.delegate.maxTotalPeerInitiatedUnidirectionalStreams();
+        }
+
+        @Override
+        public int maxOpenPeerInitiatedBidirectionalStreams() {
+            return this.delegate.maxOpenPeerInitiatedBidirectionalStreams();
+        }
+
+        @Override
+        public long maxTotalPeerInitiatedBidirectionalStreams() {
+            return this.delegate.maxTotalPeerInitiatedBidirectionalStreams();
+        }
+
+        @Override
+        public long maxConnectionBufferSize() {
+            return this.delegate.maxConnectionBufferSize();
+        }
+
+        @Override
+        public long maxUnidirectionalStreamBufferSize() {
+            return this.delegate.maxUnidirectionalStreamBufferSize();
+        }
+
+        @Override
+        public long maxBidirectionalStreamBufferSize() {
+            return this.delegate.maxBidirectionalStreamBufferSize();
+        }
+
+        @Override
+        public boolean useStrictSmallestAllowedMaximumDatagramSize() {
+            return this.delegate.useStrictSmallestAllowedMaximumDatagramSize();
+        }
+
+        @Override
+        public RetryRequired retryRequired() {
+            return this.delegate.retryRequired();
+        }
+
+        @Override
+        public int initialRtt() {
+            return this.delegate.initialRtt();
+        }
+    }
 }

@@ -217,7 +217,7 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
             }
         };
 
-        try (Fixture fixture = new Fixture(ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("partial", truncated).nextDecoder("sink", sink(new ArrayList<>(), ended)).build())) {
+        try (Fixture fixture = new Fixture(ctx -> ctx.nextDecoder("partial", truncated).nextDecoder("sink", sink(new ArrayList<>(), ended)))) {
             fixture.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
             fixture.channel.receiveData(1);
             fixture.channel.notifyInputClosed();

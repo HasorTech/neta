@@ -34,7 +34,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
 
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        NetListen listen = server.bind(address, ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<ByteBuf> src, ProtoSndQueue<ByteBuf> dst) throws Throwable {
                 while (src.hasMore()) {
@@ -43,7 +43,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
                 }
                 return ProtoStatus.Next;
             }
-        }).build(), tcpConf);
+        }), tcpConf);
 
         // client: send data to server
         Socket client = new Socket("127.0.0.1", listen.getListenPort());
@@ -108,7 +108,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
         };
 
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().nextDecoder(receiver).build(), tcpConf);
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> ctx.nextDecoder(receiver), tcpConf);
             try (Socket client = new Socket("127.0.0.1", listen.getListenPort())) {
                 client.getOutputStream().write(new byte[] { 1, 2, 3, 4, 5, 6 });
                 client.getOutputStream().flush();
@@ -141,12 +141,12 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
         ProtoConfig protoConf = new ProtoConfig();
         protoConf.setRcvSlotSize(3);
 
-        ProtoInitializer initializer = ProtoHelper.standard(protoConf).nextDecoder("L1", protoConf, (ProtoHandler<ByteBuf, ByteBuf>) (context, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = ctx -> ctx.<ByteBuf, ByteBuf>withConfig(protoConf).<ByteBuf>nextDecoder("L1", (context, rcvUp, rcvDown) -> {
             while (rcvUp.hasMore() && rcvDown.hasSlot()) {
                 rcvDown.offerMessage(rcvUp.takeMessage());
             }
             return ProtoStatus.Next;
-        }).nextDecoder("L2", protoConf, (ProtoHandler<ByteBuf, ByteBuf>) (context, rcvUp, rcvDown) -> {
+        }).<ByteBuf>nextDecoder("L2", (context, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == protoConf.getRcvSlotSize()) {
                 filled.complete((NetChannel) context.getChannel());
             }
@@ -162,7 +162,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
                 error.complete(e);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         TcpSoConfig config = TcpProvider.newConfig();
         config.setSwapRcvBuf(1);
@@ -203,7 +203,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
         AtomicInteger receivedBytes = new AtomicInteger();
         Queue<ByteBuf> retained = new ConcurrentLinkedQueue<>();
         CompletableFuture<Void> inputFinished = new CompletableFuture<>();
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             private boolean inputEnded;
 
             @Override
@@ -239,7 +239,7 @@ public class TcpReadDeliveryTest extends TcpReadTestSupport {
                 inputFinished.completeExceptionally(error);
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
         NetManager server = new NetManager(globalConf());
 
         try {

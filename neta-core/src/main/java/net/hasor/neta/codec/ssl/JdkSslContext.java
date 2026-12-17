@@ -185,15 +185,6 @@ public class JdkSslContext extends SslContextBasic {
         }
     }
 
-    private static boolean isTlsV13Supported(String[] protocols) {
-        for (String protocol : protocols) {
-            if (StringUtils.equalsIgnoreCase(SslProtocol.TLS_v1_3, protocol)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static String[] filterCipherSuites(Iterable<String> ciphers, String[] defaultCiphers, Set<String> supportedCiphers) {
         Objects.requireNonNull(defaultCiphers, "defaultCiphers");
         Objects.requireNonNull(supportedCiphers, "supportedCiphers");
@@ -278,10 +269,10 @@ public class JdkSslContext extends SslContextBasic {
 
         // Ciphers
         String[] ciphers = this.sslConfig.getCiphers();
-        if (Arrays.stream(protocols).anyMatch(protocol -> StringUtils.equalsIgnoreCase(SslProtocol.DTLS_v1_3, protocol))) {
+        if (StringUtils.equalsAnyIgnoreCase(SslProtocol.DTLS_v1_3, protocols)) {
             // DTLS 1.3 uses the configured provider's TLS 1.3 cipher suites.
             ciphers = ciphers == null ? sslEngine.getEnabledCipherSuites() : ciphers;
-        } else if (isTlsV13Supported(protocols)) {
+        } else if (StringUtils.equalsAnyIgnoreCase(SslProtocol.TLS_v1_3, protocols)) {
             ciphers = (ciphers == null) ? DEFAULT_CIPHERS : ciphers;
             ciphers = filterCipherSuites(Arrays.asList(ciphers), DEFAULT_CIPHERS, SUPPORTED_CIPHERS);
         } else {

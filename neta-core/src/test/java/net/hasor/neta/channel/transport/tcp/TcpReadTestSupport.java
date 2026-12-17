@@ -20,7 +20,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
         int timeoutMs = configured ? 100 : 500;
         CompletableFuture<NetChannel> accepted = new CompletableFuture<>();
         CompletableFuture<Long> timedOut = new CompletableFuture<>();
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public void onActive(ProtoContext context) {
                 accepted.complete((NetChannel) context.getChannel());
@@ -40,7 +40,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         TcpSoConfig config = TcpProvider.newConfig();
         if (configured) {
@@ -72,7 +72,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
         int timeoutMs = configured ? 100 : 500;
         CompletableFuture<NetChannel> accepted = new CompletableFuture<>();
         CompletableFuture<Void> notified = new CompletableFuture<>();
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder(new ProtoHandler<ByteBuf, ByteBuf>() {
             @Override
             public void onActive(ProtoContext context) {
                 accepted.complete((NetChannel) context.getChannel());
@@ -93,7 +93,7 @@ abstract class TcpReadTestSupport extends AbstractSoTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         TcpSoConfig config = TcpProvider.newConfig();
         if (configured) {

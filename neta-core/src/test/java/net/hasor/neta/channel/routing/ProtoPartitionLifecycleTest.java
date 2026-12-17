@@ -9,7 +9,6 @@ package net.hasor.neta.channel.routing;
 import java.util.List;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.ProtoContext;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoPartitionDuplex;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -51,10 +50,10 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldIsolateStateAndExposeLifecycleControl() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(1, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(1, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -90,10 +89,10 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldFreezeNewCreationAndResumeLater() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(2, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(2, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -123,10 +122,10 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldRequestCloseAndCommitOnNextOwnerRound() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(20, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(20, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -153,10 +152,10 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldRequestCloseAllAndCommitOnNextOwnerRound() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(21, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(21, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             managed.getChannel().receiveData(new PartitionMessage(1, "A", false));

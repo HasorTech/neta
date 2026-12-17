@@ -39,9 +39,7 @@ public class PipelineContextAttributeTest extends AbstractStackTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", handler)                                              //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
@@ -70,9 +68,7 @@ public class PipelineContextAttributeTest extends AbstractStackTest {
             }
         };
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)  //
-                .nextDecoder("L1", handler)                                              //
-                .build();
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", handler);
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());

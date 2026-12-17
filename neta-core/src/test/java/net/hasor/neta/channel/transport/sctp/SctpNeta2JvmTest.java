@@ -74,11 +74,11 @@ public class SctpNeta2JvmTest {
         // Neta Client
         SctpSoConfig sctpConfig = new SctpSoConfig();
         NetManager neta = new NetManager(new NetConfig());
-        ProtoInitializer initializer = ProtoHelper.standard().nextEncoder((ProtoHandler<String, ByteBuf>) (context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<String, ByteBuf>nextEncoder((context, src, dst) -> {
             String data = src.takeMessage();
             dst.offerMessage(ByteBuf.wrap(data.getBytes()));
             return ProtoStatus.Next;
-        }).build();
+        });
 
         Future<NetChannel> future = neta.connectAsync(address, initializer, sctpConfig);
         NetChannel channel = future.get();

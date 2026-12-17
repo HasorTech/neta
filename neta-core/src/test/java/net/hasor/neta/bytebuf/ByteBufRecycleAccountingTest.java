@@ -3,15 +3,11 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.bytebuf;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import net.hasor.cobble.ref.RecycleObjectPool;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ByteBufRecycleAccountingTest {
     @Test
@@ -31,7 +27,9 @@ public class ByteBufRecycleAccountingTest {
         ByteBufAllocatorMetric newMetric = differentAllocator ? new ByteBufAllocatorMetric() : oldMetric;
 
         // A shared pool makes the released instance available to another thread immediately.
-        RecycleObjectPool<RecyclingBuffer> pool = new RecycleObjectPool<>(RecyclingBuffer::new, buffer -> {}, buffer -> {}, 0, 1);
+        RecycleObjectPool<RecyclingBuffer> pool = new RecycleObjectPool<>(RecyclingBuffer::new, buffer -> {
+        }, buffer -> {
+        }, 0, 1);
         CountDownLatch published = new CountDownLatch(1);
         CountDownLatch finishRelease = new CountDownLatch(1);
         ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -44,7 +42,9 @@ public class ByteBufRecycleAccountingTest {
         });
         RecyclingBuffer reused = null;
         try {
-            Future<?> releasing = worker.submit(() -> { first.release(); });
+            Future<?> releasing = worker.submit(() -> {
+                first.release();
+            });
             assertTrue(published.await(3, TimeUnit.SECONDS), "release did not publish the buffer");
             reused = pool.get();
             assertSame(first, reused, "exercise reuse of the same instance");

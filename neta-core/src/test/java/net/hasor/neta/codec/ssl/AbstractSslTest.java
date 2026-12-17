@@ -28,13 +28,7 @@ public class AbstractSslTest {
         //  Net      SSL     Message
         // Bytes -> Bytes -> String
         // Bytes <- Bytes <- String
-        return ProtoHelper.standard()
-                // SSL
-                .nextDuplex("SSL", new SslDuplex(sslConf))
-                // bytes <-> String
-                .nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1)
-                // create Stack
-                .build();
+        return ctx -> ctx.nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
     }
 
     /**

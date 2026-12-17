@@ -30,8 +30,8 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         List<String> evenEncLog = new ArrayList<>(), evenEncErr = new ArrayList<>();
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -39,13 +39,13 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                     Integer data = rcvUp.peekMessage();
                     return (data != null && data % 2 == 0) ? "even" : "odd";
                 }, r -> {
-                    r.branch("even", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("evenDec",//
+                    r.branch("even", branch -> branch.nextDuplex("evenDec",//
                             doNextHandler("Even", evenDecLog, evenDecErr),//
                             doNextHandler("Even", evenEncLog, evenEncErr)));
-                    r.branch("odd", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("oddDec",//
+                    r.branch("odd", branch -> branch.nextDuplex("oddDec",//
                             doNextHandler("Odd", oddDecLog, oddDecErr),//
                             doNextHandler("Odd", oddEncLog, oddEncErr)));
-                }).build();
+                });
 
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -71,8 +71,8 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         List<String> evenEncLog = new ArrayList<>(), evenEncErr = new ArrayList<>();
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -80,13 +80,13 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                     Integer data = rcvUp.peekMessage();
                     return (data != null && data % 2 == 0) ? "even" : "odd";
                 }, r -> {
-                    r.branch("even", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("evenDec",//
+                    r.branch("even", branch -> branch.nextDuplex("evenDec",//
                             doNextHandler("Even", evenDecLog, evenDecErr),//
                             doNextHandler("Even", evenEncLog, evenEncErr)));
-                    r.branch("odd", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("oddDec",//
+                    r.branch("odd", branch -> branch.nextDuplex("oddDec",//
                             doNextHandler("Odd", oddDecLog, oddDecErr),//
                             doNextHandler("Odd", oddEncLog, oddEncErr)));
-                }).build();
+                });
 
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -112,17 +112,17 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         List<String> evenEncLog = new ArrayList<>(), evenEncErr = new ArrayList<>();
         List<String> oddDecLog = new ArrayList<>(), oddDecErr = new ArrayList<>();
         List<String> oddEncLog = new ArrayList<>(), oddEncErr = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
                     return null;
                 }, r -> {
-                    r.branch("even", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("evenDec",//
+                    r.branch("even", branch -> branch.nextDuplex("evenDec",//
                             doNextHandler("Even", evenDecLog, evenDecErr),//
                             doNextHandler("Even", evenEncLog, evenEncErr)));
-                    r.branch("odd", (ProtoBuilder<Integer, Integer> branch) -> branch.nextDuplex("oddDec",//
+                    r.branch("odd", branch -> branch.nextDuplex("oddDec",//
                             doNextHandler("Odd", oddDecLog, oddDecErr),//
                             doNextHandler("Odd", oddEncLog, oddEncErr)));
-                }).build();
+                });
 
         //
         NetManager neta = new NetManager();
@@ -146,8 +146,8 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
             List<String> smallDecLog, List<String> smallDecErr, List<String> smallEncLog, List<String> smallEncErr,//
             List<String> largeDecLog, List<String> largeDecErr, List<String> largeEncLog, List<String> largeEncErr,//
             List<String> nonPosDecLog, List<String> nonPosDecErr, List<String> nonPosEncLog, List<String> nonPosEncErr) throws IOException {
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class)//
-                .nextRouteAsStatic("L1", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<Integer, Integer>nextRouteAsStatic("L1", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -164,18 +164,18 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                             Integer v = rcvUp.peekMessage();
                             return (v != null && v < 10) ? "small" : "large";
                         }, r2 -> {
-                            r2.branch("small", (ProtoBuilder<Integer, Integer> sc) -> sc.nextDuplex("smallH",//
+                            r2.branch("small", sc -> sc.nextDuplex("smallH",//
                                     doNextHandler("Small", smallDecLog, smallDecErr),//
                                     doNextHandler("Small", smallEncLog, smallEncErr)));
-                            r2.branch("large", (ProtoBuilder<Integer, Integer> lc) -> lc.nextDuplex("largeH",//
+                            r2.branch("large", lc -> lc.nextDuplex("largeH",//
                                     doNextHandler("Large", largeDecLog, largeDecErr),//
                                     doNextHandler("Large", largeEncLog, largeEncErr)));
                         });
                     });
-                    r.branch("nonPos", (ProtoBuilder<Integer, Integer> nonPos) -> nonPos.nextDuplex("nonPosH",//
+                    r.branch("nonPos", nonPos -> nonPos.nextDuplex("nonPosH",//
                             doNextHandler("NonPos", nonPosDecLog, nonPosDecErr),//
                             doNextHandler("NonPos", nonPosEncLog, nonPosEncErr)));
-                }).build();
+                });
         return (VrtChannel) netManager.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
     }
 

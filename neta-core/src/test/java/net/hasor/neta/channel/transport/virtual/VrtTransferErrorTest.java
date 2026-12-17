@@ -9,7 +9,6 @@ package net.hasor.neta.channel.transport.virtual;
 import java.net.SocketException;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import org.junit.jupiter.api.Test;
 
@@ -20,7 +19,8 @@ import org.junit.jupiter.api.Test;
 public class VrtTransferErrorTest {
     @Test
     public void error1() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.standard().build();
+        ProtoInitializer initializer = ctx -> {
+        };
 
         // server and client
         NetManager neta = new NetManager();
@@ -43,7 +43,8 @@ public class VrtTransferErrorTest {
 
     @Test
     public void error2() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.standard().build();
+        ProtoInitializer initializer = ctx -> {
+        };
 
         // server and client
         NetManager neta1 = new NetManager();
@@ -65,7 +66,8 @@ public class VrtTransferErrorTest {
 
     @Test
     public void error2_1() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.standard().build();
+        ProtoInitializer initializer = ctx -> {
+        };
 
         // server and client
         NetManager neta1 = new NetManager();
@@ -87,7 +89,8 @@ public class VrtTransferErrorTest {
 
     @Test
     public void error3() throws Throwable {
-        ProtoInitializer initializer = ProtoHelper.standard().build();
+        ProtoInitializer initializer = ctx -> {
+        };
 
         // server and client
         NetManager neta = new NetManager();

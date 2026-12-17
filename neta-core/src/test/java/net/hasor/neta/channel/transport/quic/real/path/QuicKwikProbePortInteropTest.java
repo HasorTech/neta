@@ -313,23 +313,23 @@ class QuicKwikProbePortInteropTest {
     private record Observation(byte[] data, byte[] cid, int size) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Observation other && Objects.equals(this.data, other.data) && Objects.equals(this.cid, other.cid) && this.size == other.size;
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Objects.hashCode(this.data);
-                hash = 31 * hash + Objects.hashCode(this.cid);
-                hash = 31 * hash + Integer.hashCode(this.size);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Observation[data=" + this.data + ", cid=" + this.cid + ", size=" + this.size + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Observation other && Objects.equals(this.data, other.data) && Objects.equals(this.cid, other.cid) && this.size == other.size;
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hashCode(this.data);
+            hash = 31 * hash + Objects.hashCode(this.cid);
+            hash = 31 * hash + Integer.hashCode(this.size);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Observation[data=" + this.data + ", cid=" + this.cid + ", size=" + this.size + "]";
+        }
+    }
 
     private static final class ProbeTrace extends KwikApplicationPacketTrace {
         final    LinkedBlockingQueue<QuicPacket> challenge = new LinkedBlockingQueue<>();

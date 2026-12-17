@@ -189,7 +189,9 @@ public class ProtoContextSendFailureTest {
         if (remaining == 0) {
             leaf.config(ctx);
         } else {
-            ctx.addLast("route", ProtoHelper.<ByteBuf, ByteBuf>typedRoutingAsDefault("selected", branch -> configure(branch, remaining - 1, leaf)).build());
+            ctx.nextRouteAsStatic("route", "selected", routes -> {
+                routes.branchByInitializer("selected", branch -> configure(branch, remaining - 1, leaf));
+            });
         }
     }
 }

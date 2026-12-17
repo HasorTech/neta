@@ -135,7 +135,7 @@ class TcpConnectCompletionHandler implements CompletionHandler<Void, SoContextSe
     }
 
     private void failConnection(Throwable e, SoContextService context) {
-        logger.error("ERROR: Connect failed, " + e.getMessage());
+        logger.error("ERROR: Connect failed remote=" + this.asyncChannel.getRemoteAddress() + ", cause=" + e);
         SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
         try {
             if (this.channel != null && context.findChannel(this.channel.getChannelId()) == this.channel) {

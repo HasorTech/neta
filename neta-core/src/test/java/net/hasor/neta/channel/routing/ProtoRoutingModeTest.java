@@ -21,8 +21,8 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
     @Test
     public void staticMode_initialRouteKeepsPipelineTypes() throws Throwable {
         List<String> received = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(String.class, String.class)//
-                .nextRouteAsStatic("router", new ProtoConfig(), "B", routes -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<String, String>nextRouteAsStatic("router", new ProtoConfig(), "B", routes -> {
                     routes.branch("A", b -> b.nextDecoder("tag", tag("A")));
                     routes.branch("B", b -> b.nextDecoder("tag", tag("B")));
                 }).nextDecoder("collect", (ctx, source, target) -> {
@@ -30,7 +30,7 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
                         received.add(source.takeMessage());
                     }
                     return ProtoStatus.Next;
-                }).build();
+                });
 
         try (NetManager neta = new NetManager()) {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -40,9 +40,13 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
     }
 
     @Test
-    public void staticMode_rejectsBlankInitialRoute() {
-        Assertions.assertThrows(IllegalArgumentException.class, () -> ProtoHelper.standard().nextRouteAsStatic("router", " ", routes -> {
-        }));
+    public void staticMode_rejectsBlankInitialRoute() throws Exception {
+        try (NetManager neta = new NetManager()) {
+            neta.connectSync(new VrtSocketAddress(1), ctx -> {
+                Assertions.assertThrows(IllegalArgumentException.class, () -> ctx.nextRouteAsStatic("router", " ", routes -> {
+                }));
+            }, new VrtSoConfig());
+        }
     }
 
     @ParameterizedTest
@@ -51,8 +55,8 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
         ProtoConfig downstream = new ProtoConfig();
         downstream.setRcvSlotSize(slots);
         List<String> received = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(String.class, String.class)//
-                .nextRouteAsRealtime("router", (ctx, input, output) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<String, String>nextRouteAsRealtime("router", (ctx, input, output) -> {
                     return input.hasMore() ? input.peekMessage().substring(0, 1) : null;
                 }, routes -> {
                     routes.branch("A", b -> b.nextDecoder("tag", tag("A")));
@@ -62,7 +66,7 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
                         received.add(source.takeMessage());
                     }
                     return ProtoStatus.Next;
-                }).build();
+                });
 
         try (NetManager neta = new NetManager()) {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -83,9 +87,8 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
     @Test
     public void realtimeMode_recomputeRouteForEveryInboundMessage() throws Throwable {
         RecordHandler.reset();
-        ProtoInitializer initializer = ProtoHelper   //
-                .typed(Integer.class, Integer.class) //
-                .nextRouteAsRealtime("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe//
+                .<Integer, Integer>nextRouteAsRealtime("router", (ctx, rcvUp, rcvDown) -> {
                     if (rcvUp.queueSize() == 0) {
                         return null;
                     }
@@ -93,9 +96,9 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
                     Integer value = rcvUp.peekMessage();
                     return value != null && value % 2 == 0 ? "even" : "odd";
                 }, router -> {
-                    router.branch("even", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("even", new RecordHandler("even")));
-                    router.branch("odd", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("odd", new RecordHandler("odd")));
-                }).build();
+                    router.branch("even", c -> c.nextDecoder("even", new RecordHandler("even")));
+                    router.branch("odd", c -> c.nextDecoder("odd", new RecordHandler("odd")));
+                });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();

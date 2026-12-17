@@ -22,8 +22,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         ProtoConfig single = new ProtoConfig();
         single.setRcvSlotSize(1);
         List<Integer> received = new ArrayList<>();
-        ProtoInitializer initializer = ctx -> {
-            var routes = ProtoHelper.<Integer, Integer>typedRoutingAsStatic((context, input, output) -> "alpha");
+        ProtoInitializer initializer = ctx -> ctx.<Integer, Integer>nextRouteAsStatic("router", "alpha", routes -> {
             var control = routes.control();
             routes.branchByInitializer("alpha", branch -> {
                 branch.addLastDecoder("forward", single, (ProtoHandler<Integer, Integer>) (context, src, dst) -> {
@@ -46,8 +45,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
                 }
                 return ProtoStatus.Next;
             }));
-            ctx.addLast("router", routes.build());
-        };
+        });
 
         try (NetManager manager = new NetManager()) {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
@@ -62,11 +60,11 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", stepLog)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", stepLog)));
+            r.branch("beta", c -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
@@ -93,11 +91,11 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", true, stepLog)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new SeedSwitchHandler(routingControl, "beta", true, stepLog)));
+            r.branch("beta", c -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
@@ -121,15 +119,15 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
     public void switchRouteWithSeedMultipleTimes_shouldExposeOnlyLastSeed() throws Throwable {
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> {
+            r.branch("alpha", c -> c.nextDecoder("alpha", onNextValue(() -> {
                 routingControl.switchRoute("beta", 1010);
                 routingControl.switchRoute("gamma", 2020);
             })));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
-            r.branch("gamma", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("gamma", new SeedAwareHandler(routingControl, stepLog, "gamma")));
-        }).build();
+            r.branch("beta", c -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
+            r.branch("gamma", c -> c.nextDecoder("gamma", new SeedAwareHandler(routingControl, stepLog, "gamma")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
@@ -145,15 +143,15 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         List<String> stepLog = new ArrayList<>();
         List<Object> received = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> {
+            r.branch("alpha", c -> c.nextDecoder("alpha", onNextValue(() -> {
                 routingControl.switchRouteNextTick("beta", 1010);
                 routingControl.switchRouteNextTick("gamma", 2020);
             })));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
-            r.branch("gamma", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("gamma", new SeedAwareHandler(routingControl, stepLog, "gamma")));
-        }).build();
+            r.branch("beta", c -> c.nextDecoder("beta", new SeedAwareHandler(routingControl, stepLog)));
+            r.branch("gamma", c -> c.nextDecoder("gamma", new SeedAwareHandler(routingControl, stepLog, "gamma")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
@@ -178,15 +176,15 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         ByteBuf seedB = ByteBuf.wrap(new byte[] { 2 });
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seedA))));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", onNextValue(() -> {
+            r.branch("alpha", c -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seedA))));
+            r.branch("beta", c -> c.nextDecoder("beta", onNextValue(() -> {
                 stepLog.add("beta-override-old=" + routingControl.hasSeed());
                 routingControl.switchRouteNextTick("gamma", seedB);
             })));
-            r.branch("gamma", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("gamma", new ByteBufSeedObserveHandler(routingControl, stepLog)));
-        }).build();
+            r.branch("gamma", c -> c.nextDecoder("gamma", new ByteBufSeedObserveHandler(routingControl, stepLog)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -215,11 +213,11 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         ByteBuf seed = ByteBuf.wrap(new byte[] { 7 });
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seed))));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SeedRemoveHandler(routingControl, stepLog)));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", onNextValue(() -> routingControl.switchRouteNextTick("beta", seed))));
+            r.branch("beta", c -> c.nextDecoder("beta", new SeedRemoveHandler(routingControl, stepLog)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 

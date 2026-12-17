@@ -12,12 +12,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
+import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
-import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelLateReceiveTest {
     @Test
@@ -47,8 +47,8 @@ public class NetChannelLateReceiveTest {
         AtomicInteger delivered = new AtomicInteger();
 
         try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1),
-                    ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
+            }, VrtSoConfig.asDefault());
             channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> delivered.incrementAndGet());
             SoContextService context = (SoContextService) channel.getContext();
             Object[] inputs = { input, null, (net.hasor.cobble.function.Release) () -> {
@@ -71,7 +71,9 @@ public class NetChannelLateReceiveTest {
             assertEquals(0, delivered.get());
             assertArrayEquals(new byte[] { 1, 2, 3 }, input.asByteArray());
         } finally {
-            try { manager.shutdown(); } finally {
+            try {
+                manager.shutdown();
+            } finally {
                 if (input.refCnt() == 2) {
                     input.release();
                 }
@@ -114,14 +116,13 @@ public class NetChannelLateReceiveTest {
         Thread receiver = null;
 
         try {
-            NetChannel channel = manager.connectSync(new VrtSocketAddress(1), ctx ->
-                    ctx.addLastDecoder("partial-message", (context, src, dst) -> {
-                        if (src.hasMore()) {
-                            invocations.incrementAndGet();
-                            pending.set(src);
-                        }
-                        return ProtoStatus.Stop;
-                    }), VrtSoConfig.asDefault());
+            NetChannel channel = manager.connectSync(new VrtSocketAddress(1), ctx -> ctx.addLastDecoder("partial-message", (context, src, dst) -> {
+                if (src.hasMore()) {
+                    invocations.incrementAndGet();
+                    pending.set(src);
+                }
+                return ProtoStatus.Stop;
+            }), VrtSoConfig.asDefault());
             input.retain();
             CompletableFuture<Void> completed = new CompletableFuture<>();
             receiver = new Thread(() -> {
@@ -132,7 +133,9 @@ public class NetChannelLateReceiveTest {
                         channel.notifyRcvSingle(input);
                     }
                     completed.complete(null);
-                } catch (Throwable failure) { completed.completeExceptionally(failure); }
+                } catch (Throwable failure) {
+                    completed.completeExceptionally(failure);
+                }
             }, "late-channel-receive");
             synchronized (channel) {
                 if (waiting) {
@@ -142,8 +145,7 @@ public class NetChannelLateReceiveTest {
 
                     while (System.nanoTime() < deadline) {
                         ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(receiver.getId());
-                        if (info != null && info.getThreadState() == Thread.State.BLOCKED
-                                && info.getLockOwnerId() == Thread.currentThread().getId()) {
+                        if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockOwnerId() == Thread.currentThread().getId()) {
                             blocked = true;
                             break;
                         }
@@ -167,7 +169,9 @@ public class NetChannelLateReceiveTest {
             if (receiver != null && receiver.isAlive()) {
                 receiver.join(3000);
             }
-            try { manager.shutdown(); } finally {
+            try {
+                manager.shutdown();
+            } finally {
                 // Preserve leak-free negative runs when the closed decoder still accepts input.
                 ProtoRcvQueue<?> queue = pending.get();
                 if (queue != null) {

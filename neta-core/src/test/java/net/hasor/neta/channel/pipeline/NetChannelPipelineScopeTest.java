@@ -30,7 +30,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         AtomicBoolean inSubscribeSelf = new AtomicBoolean(false);
         CountDownLatch subscribeLatch = new CountDownLatch(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
                 NetChannel channel = (NetChannel) context.getChannel();
@@ -39,7 +39,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
                 dst.offerMessage(src.takeMessage(src.queueSize()));
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(11), initializer, VrtSoConfig.asServer());
@@ -65,13 +65,13 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         CountDownLatch subscribeLatch = new CountDownLatch(1);
         AtomicReference<Throwable> sendCause = new AtomicReference<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
                 dst.offerMessage(src.takeMessage(src.queueSize()));
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(111), initializer, VrtSoConfig.asServer());
@@ -94,13 +94,13 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         CountDownLatch subscribeLatch = new CountDownLatch(1);
         AtomicReference<Throwable> sendCause = new AtomicReference<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
                 dst.offerMessage(src.takeMessage(src.queueSize()));
                 return ProtoStatus.Next;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1111), initializer, VrtSoConfig.asServer());
@@ -124,7 +124,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         CountDownLatch handlerLatch = new CountDownLatch(1);
         AtomicReference<Throwable> sendCause = new AtomicReference<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
                 NetChannel channel = (NetChannel) context.getChannel();
@@ -134,7 +134,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
                 handlerLatch.countDown();
                 return ProtoStatus.Stop;
             }
-        }).build();
+        });
 
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(12), initializer, VrtSoConfig.asServer());
@@ -159,9 +159,11 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         AtomicReference<String> received = new AtomicReference<>();
 
         NetManager neta = new NetManager();
-        VrtChannel target = (VrtChannel) neta.connectSync(new VrtSocketAddress(21), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+        VrtChannel target = (VrtChannel) neta.connectSync(new VrtSocketAddress(21), ctx -> {
+        }, VrtSoConfig.asDefault());
 
-        VrtChannel targetPeer = (VrtChannel) neta.connectSync(new VrtSocketAddress(21), ProtoHelper.standard().build(), VrtSoConfig.asDefault());
+        VrtChannel targetPeer = (VrtChannel) neta.connectSync(new VrtSocketAddress(21), ctx -> {
+        }, VrtSoConfig.asDefault());
         targetPeer.subscribe(PlayLoad::isInbound, data -> {
             received.set((String) data.getData());
             receiveLatch.countDown();
@@ -170,7 +172,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(target, targetPeer, VrtTransfer.direct());
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
+        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
                 NetChannel channel = (NetChannel) context.getChannel();
@@ -185,7 +187,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
                 handlerLatch.countDown();
                 return ProtoStatus.Stop;
             }
-        }).build();
+        });
 
         VrtChannel source = (VrtChannel) neta.connectSync(new VrtSocketAddress(22), initializer, VrtSoConfig.asServer());
         source.receiveData(1);

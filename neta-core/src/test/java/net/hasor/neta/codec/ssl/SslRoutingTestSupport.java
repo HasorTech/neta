@@ -26,35 +26,34 @@ abstract class SslRoutingTestSupport extends AbstractSslTest {
 
     //  Helper: Port unification pipeline (TLS vs plaintext detection)
     static ProtoInitializer createPortUnificationStack(SslConfig sslConf) {
-        return ProtoHelper.standard()//
-                .nextRouteAsStatic("router", (context, rcvUp, rcvDown) -> {
-                    // rcvUp is null during onActive (connection init) — no data yet, defer routing
-                    if (rcvUp.queueSize() == 0) {
-                        return null;
-                    }
+        return ctx -> ctx.<ByteBuf, ByteBuf>nextRouteAsStatic("router", (context, rcvUp, rcvDown) -> {
+            // Wait for the first bytes before selecting TLS or plaintext.
+            if (rcvUp.queueSize() == 0) {
+                return null;
+            }
 
-                    ByteBuf data = rcvUp.peekMessage();
-                    if (data != null && data.readableBytes() > 0) {
-                        byte firstByte = data.getByte(data.readerIndex());
-                        return (firstByte == 0x16) ? "tls" : "plain";
-                    }
+            ByteBuf data = rcvUp.peekMessage();
+            if (data != null && data.readableBytes() > 0) {
+                byte firstByte = data.getByte(data.readerIndex());
+                return (firstByte == 0x16) ? "tls" : "plain";
+            }
 
-                    return null; // not enough data
-                }, r -> {
-                    // TLS branch: SSL decryption → string codec
-                    r.branch("tls", (ProtoBuilder<ByteBuf, ByteBuf> branch) -> {
-                        branch.nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("string", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
-                    });
-                    // Plaintext branch: direct string codec
-                    r.branch("plain", (ProtoBuilder<ByteBuf, ByteBuf> branch) -> {
-                        branch.nextDuplex("string", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
-                    });
-                }).build();
+            return null; // not enough data
+        }, r -> {
+            // TLS branch: SSL decryption → string codec
+            r.branch("tls", branch -> {
+                branch.nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("string", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
+            });
+            // Plaintext branch: direct string codec
+            r.branch("plain", branch -> {
+                branch.nextDuplex("string", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
+            });
+        });
     }
 
     //  Helper: Plain text pipeline (no SSL)
     static ProtoInitializer createPlainTextStack() {
-        return ProtoHelper.standard().nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1).build();
+        return ctx -> ctx.nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
     }
 
     //  Helper: ALPN-based routing after SSL

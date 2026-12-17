@@ -11,7 +11,7 @@ import java.util.concurrent.TimeoutException;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
+import net.hasor.neta.channel.ProtoInitializer;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -34,7 +34,8 @@ class UdtHandshakeTest {
         var neta = new NetManager(new NetConfig());
         var loopback = new InetSocketAddress("127.0.0.1", 0);
         try (var client = new DatagramSocket(loopback); var otherPort = new DatagramSocket(loopback)) {
-            var listener = neta.bind(loopback, ProtoHelper.standard().build(), new UdtSoConfig());
+            var listener = neta.bind(loopback, ctx -> {
+            }, new UdtSoConfig());
             var accepted = new CompletableFuture<Void>();
             listener.onAccept(channel -> accepted.complete(null));
             client.setSoTimeout(2000);
@@ -73,7 +74,8 @@ class UdtHandshakeTest {
         var manager = new NetManager(new NetConfig());
         var loopback = new InetSocketAddress("127.0.0.1", 0);
         try (var socket = new DatagramSocket(loopback)) {
-            var listener = manager.bind(loopback, ProtoHelper.standard().build(), new UdtSoConfig());
+            var listener = manager.bind(loopback, ctx -> {
+            }, new UdtSoConfig());
             var accepted = new CompletableFuture<Void>();
             listener.onAccept(channel -> accepted.complete(null));
             socket.setSoTimeout(300);
@@ -112,7 +114,8 @@ class UdtHandshakeTest {
         }
 
         try (var manager = new NetManager()) {
-            var pipeline = ProtoHelper.standard().build();
+            ProtoInitializer pipeline = ctx -> {
+            };
             var first = manager.connectAsync(right.getRendezvousAddress(), pipeline, left);
             // Leave the peer port unbound for the initial request and its first retry.
             assertThrows(TimeoutException.class, () -> first.get(400, TimeUnit.MILLISECONDS));
@@ -138,7 +141,8 @@ class UdtHandshakeTest {
             var config = new UdtSoConfig();
             config.setRendezvousAddress(address);
             correct.setSoTimeout(2000);
-            var opening = manager.connectAsync(correct.getLocalSocketAddress(), ProtoHelper.standard().build(), config);
+            var opening = manager.connectAsync(correct.getLocalSocketAddress(), ctx -> {
+            }, config);
             var packet = new DatagramPacket(new byte[64], 64);
             correct.receive(packet);
             var initial = UdtHandshake.decode(ByteBuffer.wrap(packet.getData(), 0, packet.getLength()));
@@ -171,7 +175,8 @@ class UdtHandshakeTest {
         var loopback = new InetSocketAddress("127.0.0.1", 0);
         try (var peer = new DatagramSocket(loopback)) {
             peer.setSoTimeout(2000);
-            var listener = manager.bind(loopback, ProtoHelper.standard().build(), new UdtSoConfig());
+            var listener = manager.bind(loopback, ctx -> {
+            }, new UdtSoConfig());
             var accepted = new CompletableFuture<NetChannel>();
             listener.onAccept(channel -> accepted.complete((NetChannel) channel));
             send(peer, listener.getLocalAddr(), new UdtHandshake(0, 27, 123, 1400, 128, UdtHandshake.REQUEST, 0));
@@ -209,7 +214,8 @@ class UdtHandshakeTest {
         try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
             var config = new UdtSoConfig();
             config.setConnectTimeoutMs(300);
-            var future = neta.connectAsync(socket.getLocalSocketAddress(), ProtoHelper.standard().build(), config);
+            var future = neta.connectAsync(socket.getLocalSocketAddress(), ctx -> {
+            }, config);
             assertThrows(ExecutionException.class, () -> future.get(4, TimeUnit.SECONDS));
         } finally {
             neta.shutdown();

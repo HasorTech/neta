@@ -21,22 +21,22 @@ public final class ClientAuthTimeline {
     private record Event(long time, String message) {
 
         @Override
-            public boolean equals(Object obj) {
-                return obj instanceof Event other && this.time == other.time && Objects.equals(this.message, other.message);
-            }
-
-            @Override
-            public int hashCode() {
-                int hash = Long.hashCode(this.time);
-                hash = 31 * hash + Objects.hashCode(this.message);
-                return hash;
-            }
-
-            @Override
-            public String toString() {
-                return "Event[time=" + this.time + ", message=" + this.message + "]";
-            }
+        public boolean equals(Object obj) {
+            return obj instanceof Event other && this.time == other.time && Objects.equals(this.message, other.message);
         }
+
+        @Override
+        public int hashCode() {
+            int hash = Long.hashCode(this.time);
+            hash = 31 * hash + Objects.hashCode(this.message);
+            return hash;
+        }
+
+        @Override
+        public String toString() {
+            return "Event[time=" + this.time + ", message=" + this.message + "]";
+        }
+    }
 
     private final Map<Integer, ArrayDeque<Event>> events = new HashMap<>();
 

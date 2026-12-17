@@ -13,16 +13,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelReceiveAdmissionTest {
     @Test
-    public void rejectedSingleInputIsReleased() throws Throwable { verifyReceive(0); }
+    public void rejectedSingleInputIsReleased() throws Throwable {
+        verifyReceive(0);
+    }
 
     @Test
-    public void rejectedBatchIsReleasedAtomically() throws Throwable { verifyReceive(1); }
+    public void rejectedBatchIsReleasedAtomically() throws Throwable {
+        verifyReceive(1);
+    }
 
     @Test
-    public void rejectedDirectInputIsReleased() throws Throwable { verifyReceive(2); }
+    public void rejectedDirectInputIsReleased() throws Throwable {
+        verifyReceive(2);
+    }
 
     @Test
-    public void rejectedVirtualInputIsReleasedBeforeClose() throws Throwable { verifyReceive(3); }
+    public void rejectedVirtualInputIsReleasedBeforeClose() throws Throwable {
+        verifyReceive(3);
+    }
 
     private void verifyReceive(int mode) throws Throwable {
         NetManager manager = new NetManager();
@@ -45,7 +53,7 @@ public class NetChannelReceiveAdmissionTest {
                         channel.notifyRcvSingle(rejected);
                     } else if (mode == 1) {
                         second.retain();
-                        ((NetChannel) channel).notifyRcv(new Object[] { rejected, second });
+                        channel.notifyRcv(new Object[] { rejected, second });
                     } else {
                         channel.receiveDataAndReturning(rejected);
                     }
@@ -65,7 +73,9 @@ public class NetChannelReceiveAdmissionTest {
             assertEquals(1, queued.refCnt());
             assertArrayEquals(new byte[] { 2 }, rejected.asByteArray());
         } finally {
-            try { manager.shutdown(); } finally {
+            try {
+                manager.shutdown();
+            } finally {
                 releaseRemaining(queued);
                 releaseRemaining(rejected);
                 releaseRemaining(second);
@@ -82,17 +92,18 @@ public class NetChannelReceiveAdmissionTest {
             VrtChannel channel = stalledChannel(manager, new AtomicInteger(), false);
             channel.receiveData("held");
             try {
-                ((NetChannel) channel).notifyRcv(new Object[] {
-                        (net.hasor.cobble.function.Release) () -> {
-                            released.incrementAndGet();
-                            throw new IllegalStateException("cleanup failure");
-                        }, null, (java.io.Closeable) closed::incrementAndGet });
+                channel.notifyRcv(new Object[] { (net.hasor.cobble.function.Release) () -> {
+                    released.incrementAndGet();
+                    throw new IllegalStateException("cleanup failure");
+                }, null, (java.io.Closeable) closed::incrementAndGet });
                 fail("full receive queue accepted another batch");
             } catch (ProtoFullException expected) {
                 assertEquals(1, released.get());
                 assertEquals(1, closed.get());
             }
-        } finally { manager.shutdown(); }
+        } finally {
+            manager.shutdown();
+        }
     }
 
     @Test
@@ -116,7 +127,9 @@ public class NetChannelReceiveAdmissionTest {
             assertEquals(1, queued.refCnt());
             assertArrayEquals(new byte[] { 2 }, rejected.asByteArray());
         } finally {
-            try { manager.shutdown(); } finally {
+            try {
+                manager.shutdown();
+            } finally {
                 releaseRemaining(queued);
                 releaseRemaining(rejected);
             }
@@ -129,14 +142,13 @@ public class NetChannelReceiveAdmissionTest {
         ByteBuf input = ByteBuf.wrap(new byte[] { 1 });
         input.retain();
         try {
-            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx ->
-                    ctx.addLastDecoder("consume-then-fail", (context, src, dst) -> {
-                        if (src.hasMore()) {
-                            ((ByteBuf) src.takeMessage()).release();
-                            throw new ProtoFullException("decoder failure after consumption");
-                        }
-                        return ProtoStatus.Next;
-                    }), VrtSoConfig.asDefault());
+            VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> ctx.addLastDecoder("consume-then-fail", (context, src, dst) -> {
+                if (src.hasMore()) {
+                    ((ByteBuf) src.takeMessage()).release();
+                    throw new ProtoFullException("decoder failure after consumption");
+                }
+                return ProtoStatus.Next;
+            }), VrtSoConfig.asDefault());
 
             channel.receiveData(input);
             channel.closeNow();
@@ -144,7 +156,11 @@ public class NetChannelReceiveAdmissionTest {
             assertEquals(1, input.refCnt());
             assertArrayEquals(new byte[] { 1 }, input.asByteArray());
         } finally {
-            try { manager.shutdown(); } finally { releaseRemaining(input); }
+            try {
+                manager.shutdown();
+            } finally {
+                releaseRemaining(input);
+            }
         }
     }
 

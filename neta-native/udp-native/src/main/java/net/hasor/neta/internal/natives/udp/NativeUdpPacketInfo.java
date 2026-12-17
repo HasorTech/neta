@@ -69,8 +69,7 @@ public final class NativeUdpPacketInfo {
             }
             Endpoint source = forSend(this.locals, local);
             Endpoint target = forSend(this.peers, remote);
-            sent = sendPacket0(this.handle, data, bytes, offset, data.remaining(), source.ipv6, source.ipv4OrScope,
-                    target.ipv6, target.ipv4OrScope, remote.getPort());
+            sent = sendPacket0(this.handle, data, bytes, offset, data.remaining(), source.ipv6, source.ipv4OrScope, target.ipv6, target.ipv4OrScope, remote.getPort());
         }
         data.position(position + sent);
         return sent;
@@ -91,8 +90,7 @@ public final class NativeUdpPacketInfo {
             }
         }
 
-        InetAddress ip = size == 16 ? Inet6Address.getByAddress(null, address, scope) : InetAddress.getByAddress(new byte[] {
-                (byte) (ipv4 >>> 24), (byte) (ipv4 >>> 16), (byte) (ipv4 >>> 8), (byte) ipv4 });
+        InetAddress ip = size == 16 ? Inet6Address.getByAddress(null, address, scope) : InetAddress.getByAddress(new byte[] { (byte) (ipv4 >>> 24), (byte) (ipv4 >>> 16), (byte) (ipv4 >>> 8), (byte) ipv4 });
         Endpoint entry = new Endpoint(new InetSocketAddress(ip, port));
         cache[index] = entry;
         return entry;

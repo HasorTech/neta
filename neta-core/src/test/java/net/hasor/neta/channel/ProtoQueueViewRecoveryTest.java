@@ -5,6 +5,7 @@
 package net.hasor.neta.channel;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.data.ProtoRcvQueueView;
 import net.hasor.neta.channel.data.ProtoSndQueueView;
@@ -17,8 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @MethodSource("operations")
 public class ProtoQueueViewRecoveryTest {
     public static Collection<Object[]> operations() {
-        return Arrays.asList(new Object[] { "take" }, new Object[] { "takeBatch" }, new Object[] { "takeArray" },
-                new Object[] { "skip" }, new Object[] { "discard" }, new Object[] { "discardName" }, new Object[] { "discardSendView" });
+        return Arrays.asList(new Object[] { "take" }, new Object[] { "takeBatch" }, new Object[] { "takeArray" }, new Object[] { "skip" }, new Object[] { "discard" }, new Object[] { "discardName" }, new Object[] { "discardSendView" });
     }
 
     private final String operation;
@@ -43,7 +43,7 @@ public class ProtoQueueViewRecoveryTest {
                 assertEquals(1, view.takeMessage());
                 break;
             case "takeBatch":
-                assertEquals(Arrays.asList(1), view.takeMessage(1));
+                assertEquals(List.of(1), view.takeMessage(1));
                 break;
             case "takeArray":
                 assertArrayEquals(new Object[] { 1 }, view.takeMessageToArray(1));

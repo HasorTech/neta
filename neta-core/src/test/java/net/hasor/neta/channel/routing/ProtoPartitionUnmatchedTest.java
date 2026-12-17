@@ -23,9 +23,9 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
             List<String> downstream = new ArrayList<>();
             ProtoConfig singleSlot = new ProtoConfig();
             singleSlot.setRcvSlotSize(1);
-            ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class) //
-                    .nextPartition("partition", selector, parts -> parts.byInitializer(ctx -> ctx.addLast("pass", new EventEchoHandler()))) //
-                    .nextDecoder("consumer", singleSlot, new DownstreamCollectHandler(downstream)).build();
+            ProtoInitializer initializer = pipe -> pipe//
+                    .<PartitionMessage, PartitionMessage>nextPartition("partition", selector, parts -> parts.byInitializer(ctx -> ctx.addLast("pass", new EventEchoHandler()))) //
+                    .nextDecoder("consumer", singleSlot, new DownstreamCollectHandler(downstream));
 
             ManagedPartitionChannel managed = openChannel(22, initializer);
             try {
@@ -42,13 +42,13 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldIgnoreUnmatchedMessagesAndOnlyCallPolicyOnFirstCreation() throws Throwable {
         final int[] policyCalls = { 0 };
         final int[] branchCalls = { 0 };
-        ManagedPartitionChannel managed = openChannel(3, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(3, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             partition.policy((context, control, triggerKind, partitionKey, trigger) -> {
                 policyCalls[0]++;
                 return ProtoPartitionPolicy.ReceivePolicy.Accept;
             });
             partition.byInitializer(ctx -> ctx.addLastDecoder("counter", new CountingHandler(branchCalls)));
-        }).build());
+        }));
 
         try {
             managed.getChannel().receiveData(new PartitionMessage(0, "IGNORED", false));
@@ -66,11 +66,11 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldRouteUnmatchedMessagesIntoDefaultPartition() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(10, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(10, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
             partition.byDefault(ctx -> ctx.addLastDecoder("default-collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -92,10 +92,10 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
 
     @Test
     public void partitionPipelineShouldRouteUnmatchedEventsIntoDefaultPartition() throws Throwable {
-        ManagedPartitionChannel managed = openChannel(11, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(11, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
             partition.byInitializer(ctx -> ctx.addLast("event-echo", new EventEchoHandler()));
             partition.byDefault(ctx -> ctx.addLast("default-event", new EventEchoHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -133,7 +133,9 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(4);
 
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()))).nextDecoder("downstream", limitedConfig, new DownstreamCollectHandler(downstream)).build();
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            partition.byInitializer(ctx -> ctx.nextDecoder("collector", new CollectingHandler()));
+        }).nextDecoder("downstream", limitedConfig, new DownstreamCollectHandler(downstream));
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(13), initializer, new VrtSoConfig());
         channel.receiveData(new PartitionMessage(0, "P", false), new PartitionMessage(0, "T", true));
@@ -150,12 +152,12 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(4);
 
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
             partition.byDefault(ctx -> {
             });
-        }).nextDecoder("downstream", limitedConfig, new DownstreamCollectHandler(downstream)).build();
+        }).nextDecoder("downstream", limitedConfig, new DownstreamCollectHandler(downstream));
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(14), initializer, new VrtSoConfig());
         channel.receiveData(new PartitionMessage(0, "P", false), new PartitionMessage(0, "T", true));
@@ -171,12 +173,12 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldPassThroughUnmatchedEventsWhenDefaultPartitionInitializerIsEmpty() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
         List<Integer> eventTrace = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
             partition.byDefault(ctx -> {
             });
-        }).nextDecoder("event-record", new EventRecordHandler(eventTrace)).build();
+        }).nextDecoder("event-record", new EventRecordHandler(eventTrace));
 
         ManagedPartitionChannel managed = openChannel(15, initializer);
 
@@ -196,10 +198,10 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldEmitUnmatchedMessagesEventWhenNewPartitionIsLocked() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
         final List<UnmatchedEventSnapshot> droppedTrace = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextDecoder("unmatched-record", new UnmatchedMessagesRecordHandler(droppedTrace)).build();
+        }).nextDecoder("unmatched-record", new UnmatchedMessagesRecordHandler(droppedTrace));
 
         ManagedPartitionChannel managed = openChannel(17, initializer);
 
@@ -223,11 +225,11 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldEmitUnmatchedMessagesEventWhenDefaultPartitionIsLocked() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
         final List<UnmatchedEventSnapshot> droppedTrace = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new DefaultAwareMessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
             partition.byDefault(ctx -> ctx.addLastDecoder("default-collector", new CollectingHandler()));
-        }).nextDecoder("unmatched-record", new UnmatchedMessagesRecordHandler(droppedTrace)).build();
+        }).nextDecoder("unmatched-record", new UnmatchedMessagesRecordHandler(droppedTrace));
 
         ManagedPartitionChannel managed = openChannel(18, initializer);
 
@@ -250,7 +252,7 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldReleaseByteBufAfterUnmatchedEventCallbackReturns() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
         final List<ByteBuf> observedBuffers = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(ByteBuf.class, ByteBuf.class).nextPartition("partition", new ProtoPartitionSelector() {
+        ProtoInitializer initializer = pipe -> pipe.<ByteBuf, ByteBuf>nextPartition("partition", new ProtoPartitionSelector() {
             @Override
             public PartitionKey route(ProtoContext context, PartitionDataKind kind, Object data) {
                 if (kind != PartitionDataKind.Message || !(data instanceof ByteBuf)) {
@@ -261,7 +263,7 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
         }, partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new ByteBufPassThroughHandler()));
-        }).nextDecoder("unmatched-record", new ByteBufUnmatchedRecordHandler(observedBuffers)).build();
+        }).nextDecoder("unmatched-record", new ByteBufUnmatchedRecordHandler(observedBuffers));
 
         ManagedPartitionChannel managed = openChannel(19, initializer);
         ByteBuf buffer = ByteBuf.wrap(new byte[] { 1, 2, 3 });

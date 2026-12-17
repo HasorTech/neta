@@ -71,9 +71,10 @@ public class ByteBufTestResourcesTest {
 
     @Tag("test-fixture")
     static class FailingBody {
-        private static AssertionError original;
-        private static ByteBuf owned;
-        @RegisterExtension final ByteBufTestResources resources = new ByteBufTestResources();
+        private static AssertionError       original;
+        private static ByteBuf              owned;
+        @RegisterExtension
+        final          ByteBufTestResources resources = new ByteBufTestResources();
 
         FailingBody() {
             original = new AssertionError("body failed");
@@ -88,8 +89,9 @@ public class ByteBufTestResourcesTest {
 
     @Tag("test-fixture")
     static class ExtraReference {
-        private static ByteBuf observer;
-        @RegisterExtension final ByteBufTestResources resources = new ByteBufTestResources();
+        private static ByteBuf              observer;
+        @RegisterExtension
+        final          ByteBufTestResources resources = new ByteBufTestResources();
 
         @Test
         void execute() {
@@ -99,7 +101,8 @@ public class ByteBufTestResourcesTest {
 
     @Tag("test-fixture")
     static class PrematureRelease {
-        @RegisterExtension final ByteBufTestResources resources = new ByteBufTestResources();
+        @RegisterExtension
+        final ByteBufTestResources resources = new ByteBufTestResources();
 
         @Test
         void execute() {
@@ -109,8 +112,9 @@ public class ByteBufTestResourcesTest {
 
     @Tag("test-fixture")
     static class UnregisteredAllocation {
-        private static ByteBuf unowned;
-        @RegisterExtension final ByteBufTestResources resources = new ByteBufTestResources();
+        private static ByteBuf              unowned;
+        @RegisterExtension
+        final          ByteBufTestResources resources = new ByteBufTestResources();
 
         @Test
         void execute() {
@@ -120,9 +124,15 @@ public class ByteBufTestResourcesTest {
 
     @Tag("test-fixture")
     static class EarlierExtensionFailure {
-        private static AssertionError original;
-        @Order(1) @RegisterExtension final BeforeEachCallback earlier = context -> { throw original; };
-        @Order(2) @RegisterExtension final ByteBufTestResources resources = new ByteBufTestResources();
+        private static AssertionError       original;
+        @Order(1)
+        @RegisterExtension
+        final          BeforeEachCallback   earlier   = context -> {
+            throw original;
+        };
+        @Order(2)
+        @RegisterExtension
+        final          ByteBufTestResources resources = new ByteBufTestResources();
 
         EarlierExtensionFailure() {
             original = new AssertionError("earlier extension failed");

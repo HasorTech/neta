@@ -50,7 +50,8 @@ public class VrtTransferTest {
     @ValueSource(strings = { "source", "target", "transfer" })
     public void closingAnIncompleteBatchReleasesItsCopy(String endpoint) throws Exception {
         try (NetManager neta = new NetManager()) {
-            ProtoInitializer initializer = ProtoHelper.standard().build();
+            ProtoInitializer initializer = ctx -> {
+            };
             VrtChannel from = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asClient());
             VrtChannel to = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
             VrtTransfer transfer = new VrtTransfer(neta);
@@ -79,7 +80,8 @@ public class VrtTransferTest {
         NetConfig config = new NetConfig();
         config.setTaskThreads(1);
         try (NetManager neta = new NetManager(config)) {
-            ProtoInitializer initializer = ProtoHelper.standard().build();
+            ProtoInitializer initializer = ctx -> {
+            };
             VrtChannel from = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asClient());
             VrtChannel to = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
             VrtTransfer transfer = new VrtTransfer(neta, true);
@@ -112,7 +114,8 @@ public class VrtTransferTest {
     @Test
     public void closeDuringConversionDefersCleanupAndDiscardsUndeliveredOutput() throws Exception {
         try (NetManager neta = new NetManager()) {
-            ProtoInitializer initializer = ProtoHelper.standard().build();
+            ProtoInitializer initializer = ctx -> {
+            };
             VrtChannel from = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asClient());
             VrtChannel to = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
             VrtTransfer transfer = new VrtTransfer(neta);
@@ -146,7 +149,8 @@ public class VrtTransferTest {
     @Test
     public void closeFromDeliveryStopsForwardingAndRejectsNewLinks() throws Exception {
         try (NetManager neta = new NetManager()) {
-            ProtoInitializer initializer = ProtoHelper.standard().build();
+            ProtoInitializer initializer = ctx -> {
+            };
             VrtChannel from = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asClient());
             VrtChannel to = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
             VrtTransfer transfer = new VrtTransfer(neta);
@@ -168,7 +172,7 @@ public class VrtTransferTest {
 
     @Test
     public void echoTest_1() throws Throwable {
-        ProtoInitializer serverProto = ProtoHelper.typed(String.class, String.class).nextDecoder(new ProtoHandler<String, String>() {
+        ProtoInitializer serverProto = ctx -> ctx.nextDecoder(new ProtoHandler<String, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<String> src, ProtoSndQueue<String> dst) {
                 while (src.hasMore()) {
@@ -176,8 +180,9 @@ public class VrtTransferTest {
                 }
                 return ProtoStatus.Stop;
             }
-        }).build();
-        ProtoInitializer clientProto = ProtoHelper.standard().build();
+        });
+        ProtoInitializer clientProto = ctx -> {
+        };
 
         // server and client
         NetManager neta = new NetManager();
@@ -201,7 +206,7 @@ public class VrtTransferTest {
 
     @Test
     public void echoTest_2() throws Throwable {
-        ProtoInitializer serverProto = ProtoHelper.typed(String.class, String.class).nextDuplex(new ProtoDuplex<String, String, String, String>() {
+        ProtoInitializer serverProto = ctx -> ctx.nextDuplex(new ProtoDuplex<String, String, String, String>() {
             @Override
             public ProtoStatus onMessage(ProtoContext context, boolean isRcv,  //
                     ProtoRcvQueue<String> rcvUp, ProtoSndQueue<String> rcvDown,//
@@ -213,8 +218,9 @@ public class VrtTransferTest {
                 }
                 return ProtoStatus.Next;
             }
-        }).build();
-        ProtoInitializer clientProto = ProtoHelper.standard().build();
+        });
+        ProtoInitializer clientProto = ctx -> {
+        };
 
         // server and client
         NetManager neta = new NetManager();

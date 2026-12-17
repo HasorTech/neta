@@ -10,7 +10,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetConfig;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.udt.UdtSoConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -86,7 +89,7 @@ class UdtRendezvousInteropTest {
     private void verifyExchange(NetManager manager, int relayPort, Process peer, InetSocketAddress netaAddress) throws Exception {
         var received = new ByteArrayOutputStream();
         var response = new CompletableFuture<byte[]>();
-        ProtoInitializer pipeline = ProtoHelper.standard().nextDecoder((ctx, src, dst) -> {
+        ProtoInitializer pipeline = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 ByteBuf buf = src.takeMessage();
                 try {
@@ -98,7 +101,7 @@ class UdtRendezvousInteropTest {
             if (received.size() >= 32768)
                 response.complete(received.toByteArray());
             return ProtoStatus.Next;
-        }).build();
+        });
         var config = new UdtSoConfig();
         config.setRendezvousAddress(netaAddress);
         var session = manager.connectAsync(new InetSocketAddress(netaAddress.getAddress(), relayPort), pipeline, config).get(8, TimeUnit.SECONDS);

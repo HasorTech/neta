@@ -12,9 +12,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.ResourcesUtils;
-import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoHandler;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.codec.LimitFrameHandler;
 
@@ -61,26 +59,14 @@ public class SoSslUtils {
         //  Net      SSL     Message
         // Bytes -> Bytes -> String
         // Bytes <- Bytes <- String
-        return ProtoHelper.standard()
-                // SSL
-                .nextDuplex("SSL", new SslDuplex(sslConf))
-                // bytes <-> String
-                .nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1)
-                // create Stack
-                .build();
+        return ctx -> ctx.nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1);
     }
 
     public static ProtoInitializer udpSslSocketProtoStack(SslConfig sslConf, ProtoHandler<String, String> last) {
         //  Net      SSL     Message
         // Bytes -> Bytes -> String
         // Bytes <- Bytes <- String
-        return ProtoHelper.typed(ByteBuf.class, ByteBuf.class)
-                // SSL
-                .nextDuplex("SSL", new SslDuplex(sslConf))
-                // bytes <-> String
-                .nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1)
-                // create Stack
-                .nextDecoder(last).build();
+        return ctx -> ctx.nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1).nextDecoder(last);
     }
 
     public static ProtoInitializer tcpSslSocketProtoStack(SslConfig sslConf, ProtoHandler<String, String> last) {
@@ -88,15 +74,7 @@ public class SoSslUtils {
         // Bytes -> Bytes -> String
         // Bytes <- Bytes <- String
         LimitFrameHandler limitFrame = new LimitFrameHandler(2);
-        return ProtoHelper.typed(ByteBuf.class, ByteBuf.class)
-                // limit package
-                .nextDuplex("LIMIT", limitFrame, limitFrame)
-                // SSL
-                .nextDuplex("SSL", new SslDuplex(sslConf))
-                // bytes <-> String
-                .nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1)
-                // create Stack
-                .nextDecoder(last).build();
+        return ctx -> ctx.nextDuplex("LIMIT", limitFrame, limitFrame).nextDuplex("SSL", new SslDuplex(sslConf)).nextDuplex("String", AbstractSslTest::doDecoder1, AbstractSslTest::doEncoder1).nextDecoder(last);
     }
 
 }

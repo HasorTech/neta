@@ -68,7 +68,7 @@ class Udt4InteropTest {
         var neta = new NetManager(new NetConfig());
         var response = new CompletableFuture<byte[]>();
         var received = new ByteArrayOutputStream();
-        ProtoInitializer initializer = ProtoHelper.standard().nextDecoder((ctx, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 ByteBuf buf = src.takeMessage();
                 try {
@@ -82,7 +82,7 @@ class Udt4InteropTest {
                 }
             }
             return ProtoStatus.Next;
-        }).build();
+        });
         Process peer = null;
         UdtLossRelay relay = null;
         var acceptCount = new AtomicInteger();

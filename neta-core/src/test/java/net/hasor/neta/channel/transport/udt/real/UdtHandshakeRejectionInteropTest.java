@@ -5,7 +5,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.ProtoHelper;
 import net.hasor.neta.channel.SoConnectException;
 import net.hasor.neta.channel.transport.udt.UdtSoConfig;
 import org.junit.jupiter.api.Test;
@@ -21,7 +20,8 @@ class UdtHandshakeRejectionInteropTest {
         try {
             var config = new UdtSoConfig();
             config.setMessageMode(true);
-            var listener = manager.bind(loopback(0), ProtoHelper.standard().build(), config);
+            var listener = manager.bind(loopback(0), ctx -> {
+            }, config);
             var accepted = new AtomicBoolean();
             listener.onAccept(ignored -> accepted.set(true));
             client = Udt4JavaPeer.start("reject-client", listener.getListenPort());
@@ -41,7 +41,8 @@ class UdtHandshakeRejectionInteropTest {
         var server = Udt4JavaPeer.start("message-server", 0);
         try {
             int port = Integer.parseInt(server.inputReader().readLine());
-            var future = manager.connectAsync(loopback(port), ProtoHelper.standard().build(), new UdtSoConfig());
+            var future = manager.connectAsync(loopback(port), ctx -> {
+            }, new UdtSoConfig());
             var failure = assertThrows(ExecutionException.class, () -> future.get(3, TimeUnit.SECONDS));
             assertInstanceOf(SoConnectException.class, failure.getCause());
             assertTrue(failure.getCause().getMessage().contains("rejected"));

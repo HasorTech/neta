@@ -70,7 +70,8 @@ class UdtLifecycleInteropTest {
         var manager = new NetManager(new NetConfig());
         try {
             var accepted = new LinkedBlockingQueue<NetChannel>();
-            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), new UdtSoConfig());
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, new UdtSoConfig());
             listener.onAccept(link -> accepted.add((NetChannel) link));
             for (int n = 0; n < 2; n++) {
                 Process peer = Udt4JavaPeer.start("lifecycle-client", Integer.toString(listener.getListenPort()));
@@ -126,7 +127,7 @@ class UdtLifecycleInteropTest {
             try {
                 var data = new ByteArrayOutputStream();
                 var response = new CompletableFuture<byte[]>();
-                ProtoInitializer pipeline = ProtoHelper.standard().nextDecoder((ctx, src, dst) -> {
+                ProtoInitializer pipeline = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
                     while (src.hasMore()) {
                         ByteBuf part = src.takeMessage();
                         try {
@@ -140,7 +141,7 @@ class UdtLifecycleInteropTest {
                     if (data.size() == 32769)
                         this.afterIdle.complete(Byte.toUnsignedInt(data.toByteArray()[32768]));
                     return ProtoStatus.Next;
-                }).build();
+                });
                 this.channel = this.manager.connectAsync(new InetSocketAddress("127.0.0.1", this.relay.getLocalPort()), pipeline, new UdtSoConfig()).get(8, TimeUnit.SECONDS);
                 this.channel.onClose(ignored -> this.closed.complete(null));
                 byte[] request = new byte[16384];

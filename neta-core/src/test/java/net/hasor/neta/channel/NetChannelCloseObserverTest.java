@@ -5,6 +5,7 @@
 package net.hasor.neta.channel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -12,9 +13,8 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Timeout;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class NetChannelCloseObserverTest {
     @Test
@@ -38,8 +38,7 @@ public class NetChannelCloseObserverTest {
 
         try {
             for (int i = 0; i < 16; i++) {
-                VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx ->
-                        ctx.addLastDecoder("held-input", (context, src, dst) -> ProtoStatus.Stop), VrtSoConfig.asServer());
+                VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> ctx.addLastDecoder("held-input", (context, src, dst) -> ProtoStatus.Stop), VrtSoConfig.asServer());
                 channels.add(channel);
                 ByteBuf buffer = ByteBuf.wrap(new byte[] { (byte) i });
                 input.add(buffer);
@@ -62,7 +61,8 @@ public class NetChannelCloseObserverTest {
                 assertTrue(channel.closeFuture.isDone());
                 assertNull(manager.getContext().findChannel(channel.getChannelId()));
             }
-            for (ByteBuf buffer : input) assertTrue(buffer.isFree());
+            for (ByteBuf buffer : input)
+                assertTrue(buffer.isFree());
         } finally {
             throwing.set(false);
             manager.shutdown();

@@ -15,7 +15,9 @@ import com.sun.nio.sctp.SctpChannel;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import org.junit.jupiter.api.Test;
 import static net.hasor.neta.channel.AbstractSoTest.globalConf;
 import static net.hasor.neta.channel.AbstractSoTest.safePort;
@@ -43,7 +45,7 @@ public class SctpJvm2NetaTest {
         AtomicBoolean sctpRead = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicReference<ByteBuf> observed = new java.util.concurrent.atomic.AtomicReference<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(SctpMessage.class, ByteBuf.class).nextDecoder((ProtoHandler<SctpMessage, String>) (context, src, dst) -> {
+        ProtoInitializer initializer = ctx -> ctx.<SctpMessage, String>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 SctpMessage msg = src.takeMessage();
                 ByteBuf data = msg.getByteBuf();
@@ -61,7 +63,7 @@ public class SctpJvm2NetaTest {
                 }
             }
             return ProtoStatus.Next;
-        }).build();
+        });
 
         SctpSoConfig sctpConf = new SctpSoConfig();
         sctpConf.setSoReadTimeoutMs(-1);

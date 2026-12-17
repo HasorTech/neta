@@ -54,7 +54,9 @@ public class ProtoPartitionFlowTest extends ProtoPartitionTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> partition.byInitializer(ctx -> ctx.addLastDecoder("splitter", new SplitOutputHandler()))).nextDecoder("collector", limitedConfig, new DownstreamCollectHandler(downstream)).build();
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            partition.byInitializer(ctx -> ctx.nextDecoder("splitter", new SplitOutputHandler()));
+        }).nextDecoder("collector", limitedConfig, new DownstreamCollectHandler(downstream));
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(4), initializer, new VrtSoConfig());
         channel.receiveData(new PartitionMessage(1, "A", false));
@@ -67,7 +69,9 @@ public class ProtoPartitionFlowTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldBatchSamePartitionMessagesInSingleBranchPass() throws Throwable {
         final List<Integer> batchSizes = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> partition.byInitializer(ctx -> ctx.addLastDecoder("batch-recorder", new BatchRecordHandler(batchSizes)))).build();
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
+            partition.byInitializer(ctx -> ctx.nextDecoder("batch-recorder", new BatchRecordHandler(batchSizes)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(7), initializer, new VrtSoConfig());
 

@@ -92,9 +92,9 @@ public class ProtoBranchEventTest {
                 init.addLast("parent-before", observer("parent", false, consumer, events));
             }
             if (this.partition) {
-                ProtoHelper.typed(Integer.class, Integer.class).nextPartition("inner", (context, kind, data) -> PartitionKey.newKey("one"), builder -> builder.byInitializer(leaf)).build().config(init);
+                init.<Integer, Integer>nextPartition("inner", (context, kind, data) -> PartitionKey.newKey("one"), builder -> builder.byInitializer(leaf));
             } else {
-                init.addLast("inner", ProtoHelper.<Integer, Integer>typedRoutingAsDefault("leaf", leaf).build());
+                init.<Integer, Integer>nextRouteAsStatic("inner", "leaf", routes -> routes.branchByInitializer("leaf", leaf));
             }
             if (parentHandlers) {
                 init.addLast("parent-after", observer("parent", true, consumer, events));
@@ -105,7 +105,7 @@ public class ProtoBranchEventTest {
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), init -> {
                 init.addLast("root-before", observer("root", false, consumer, events));
-                init.addLast("outer", ProtoHelper.<Integer, Integer>typedRoutingAsDefault("parent", parent).build());
+                init.<Integer, Integer>nextRouteAsStatic("outer", "parent", routes -> routes.branchByInitializer("parent", parent));
                 init.addLast("root-after", observer("root", true, consumer, events));
             }, VrtSoConfig.asServer());
             channel.subscribe(p -> p.getError() != null, SubscribeMode.SYNC, p -> failures.add(p.getError()));

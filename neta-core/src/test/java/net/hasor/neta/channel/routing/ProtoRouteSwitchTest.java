@@ -20,16 +20,16 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchingBackToActivatedBranch_firesRouteEventInsteadOfSecondOnActive() throws Throwable {
         SwitchHandler.reset();
         List<String> routeEvents = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
             return "alpha";
         }, r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SwitchHandler("alpha", 10, "beta", routingControl, routeEvents)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new SwitchHandler("beta", 20, "alpha", routingControl, routeEvents)));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new SwitchHandler("alpha", 10, "beta", routingControl, routeEvents)));
+            r.branch("beta", c -> c.nextDecoder("beta", new SwitchHandler("beta", 20, "alpha", routingControl, routeEvents)));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -53,7 +53,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void nestedRouter_prefersNearestRoutingControl() throws Throwable {
         SwitchHandler.reset();
         List<String> routeEvents = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
@@ -67,15 +67,15 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
                     return "left";
                 }, r2 -> {
                     ProtoRoutingControl innerControl = r2.control();
-                    r2.branch("left", (ProtoBuilder<Integer, Integer> c2) -> {
+                    r2.branch("left", c2 -> {
                         c2.nextDecoder("left", new SwitchHandler("left", 10, "right", innerControl, routeEvents));
                     });
-                    r2.branch("right", (ProtoBuilder<Integer, Integer> c2) -> {
+                    r2.branch("right", c2 -> {
                         c2.nextDecoder("right", new SwitchHandler("right", Integer.MIN_VALUE, "right", innerControl, routeEvents));
                     });
                 });
             });
-        }).build();
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -99,16 +99,16 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> {
             if (rcvUp.queueSize() == 0) {
                 return null;
             }
             return "alpha";
         }, r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SplitSwitchHandler("beta", routingControl, routeEvents)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new BetaHandler(routeEvents)));
-        }).nextDecoder("collector", limitedConfig, new CollectIntegerHandler(downstream)).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new SplitSwitchHandler("beta", routingControl, routeEvents)));
+            r.branch("beta", c -> c.nextDecoder("beta", new BetaHandler(routeEvents)));
+        }).nextDecoder("collector", limitedConfig, new CollectIntegerHandler(downstream));
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
@@ -133,13 +133,13 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         ProtoConfig limitedConfig = new ProtoConfig();
         limitedConfig.setRcvSlotSize(1);
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "nested", outer -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("outer", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "nested", outer -> {
             outer.branch("nested", branch -> branch.nextRouteAsStatic("inner", (ctx2, rcvUp2, rcvDown2) -> rcvUp2.queueSize() == 0 ? null : "alpha", inner -> {
                 ProtoRoutingControl innerControl = inner.control();
-                inner.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new SplitSwitchHandler("beta", innerControl, innerRouteEvents)));
-                inner.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new BetaHandler(innerRouteEvents)));
+                inner.branch("alpha", c -> c.nextDecoder("alpha", new SplitSwitchHandler("beta", innerControl, innerRouteEvents)));
+                inner.branch("beta", c -> c.nextDecoder("beta", new BetaHandler(innerRouteEvents)));
             }).nextDecoder("outer-observer", new RouteEventObserver(outerRouteEvents)));
-        }).nextDecoder("collector", limitedConfig, new CollectIntegerHandler(downstream)).build();
+        }).nextDecoder("collector", limitedConfig, new CollectIntegerHandler(downstream));
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
@@ -163,11 +163,11 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Next, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Next, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
+            r.branch("beta", c -> c.nextDecoder("beta", new RecordHandler("beta")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -191,11 +191,11 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Stop, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Stop, stepLog)).nextDecoder("alpha-tail", new LogHandler("alpha-tail", stepLog)));
+            r.branch("beta", c -> c.nextDecoder("beta", new RecordHandler("beta")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -221,11 +221,11 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         RecordHandler.reset();
         List<String> stepLog = new ArrayList<>();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Abort, stepLog)));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha-switch", new SwitchStatusHandler(10, "beta", routingControl, ProtoStatus.Abort, stepLog)));
+            r.branch("beta", c -> c.nextDecoder("beta", new RecordHandler("beta")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -252,12 +252,12 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchRouteMultipleTimes_shouldApplyOnlyLastRouteInSameEntry() throws Throwable {
         RecordHandler.reset();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, false, "beta", "gamma")));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
-            r.branch("gamma", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("gamma", new RecordHandler("gamma")));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, false, "beta", "gamma")));
+            r.branch("beta", c -> c.nextDecoder("beta", new RecordHandler("beta")));
+            r.branch("gamma", c -> c.nextDecoder("gamma", new RecordHandler("gamma")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
@@ -283,12 +283,12 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
     public void switchRouteNextTickMultipleTimes_shouldApplyOnlyLastRouteOnNextEntry() throws Throwable {
         RecordHandler.reset();
 
-        ProtoInitializer initializer = ProtoHelper.typed(Integer.class, Integer.class).nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
+        ProtoInitializer initializer = pipe -> pipe.<Integer, Integer>nextRouteAsStatic("router", (ctx, rcvUp, rcvDown) -> rcvUp.queueSize() == 0 ? null : "alpha", r -> {
             ProtoRoutingControl routingControl = r.control();
-            r.branch("alpha", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, true, "beta", "gamma")));
-            r.branch("beta", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("beta", new RecordHandler("beta")));
-            r.branch("gamma", (ProtoBuilder<Integer, Integer> c) -> c.nextDecoder("gamma", new RecordHandler("gamma")));
-        }).build();
+            r.branch("alpha", c -> c.nextDecoder("alpha", new MultiRouteSwitchHandler(routingControl, true, "beta", "gamma")));
+            r.branch("beta", c -> c.nextDecoder("beta", new RecordHandler("beta")));
+            r.branch("gamma", c -> c.nextDecoder("gamma", new RecordHandler("gamma")));
+        });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();

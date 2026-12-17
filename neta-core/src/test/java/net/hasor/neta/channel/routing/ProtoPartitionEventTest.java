@@ -25,7 +25,7 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
             int[] closed = { 0 };
             int[] delivered = { 0 };
             IllegalStateException expected = new IllegalStateException("directed-event-test");
-            ManagedPartitionChannel managed = openChannel(91, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextDuplex("dispatch", new EventEchoHandler() {
+            ManagedPartitionChannel managed = openChannel(91, pipe -> pipe.nextDuplex("dispatch", new EventEchoHandler() {
                 @Override
                 public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
                     if (event.getEventType() == Boolean.class) {
@@ -69,7 +69,7 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
                         closed[0]++;
                     }
                 }));
-            }).build());
+            }));
 
             try {
                 managed.getChannel().receiveData(new PartitionMessage(1, "A", true));
@@ -93,7 +93,7 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
                 ProtoPartitionControl[] control = new ProtoPartitionControl[1];
                 List<String> delivered = new ArrayList<>();
                 List<Boolean> results = new ArrayList<>();
-                ManagedPartitionChannel managed = openChannel(90, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextDuplex("dispatch", new ProtoDuplex<PartitionMessage, PartitionMessage, PartitionMessage, PartitionMessage>() {
+                ManagedPartitionChannel managed = openChannel(90, pipe -> pipe.nextDuplex("dispatch", new ProtoDuplex<PartitionMessage, PartitionMessage, PartitionMessage, PartitionMessage>() {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
                         if (event.getEventType() == Boolean.class) {
@@ -140,7 +140,7 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
                             });
                         }
                     });
-                }).build());
+                }));
 
                 try {
                     managed.getChannel().receiveData(new PartitionMessage(1, "A", true), new PartitionMessage(2, "B", true));
@@ -184,10 +184,10 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldRouteEventsAndAllowEventDrivenClose() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(6, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(6, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new EventClosingCollectHandler(controlRef)));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             List<PartitionMessage> outbound = subscribeOutbound(managed.getChannel());
@@ -207,10 +207,10 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
     @Test
     public void partitionPipelineShouldIgnoreNewPartitionEventWhileCreationFrozen() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
-        ManagedPartitionChannel managed = openChannel(9, ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ManagedPartitionChannel managed = openChannel(9, pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextEncoder("pass-through", new PassThroughEncoder()).build());
+        }).nextEncoder("pass-through", new PassThroughEncoder()));
 
         try {
             controlRef[0].lockCreation();
@@ -225,10 +225,10 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
     public void partitionPipelineShouldNotPassMatchedEventThroughWhenPartitionCreationFails() throws Throwable {
         final ProtoPartitionControl[] controlRef = new ProtoPartitionControl[1];
         List<Integer> eventTrace = new ArrayList<>();
-        ProtoInitializer initializer = ProtoHelper.typed(PartitionMessage.class, PartitionMessage.class).nextPartition("partition", new MessagePartitionSelector(), partition -> {
+        ProtoInitializer initializer = pipe -> pipe.<PartitionMessage, PartitionMessage>nextPartition("partition", new MessagePartitionSelector(), partition -> {
             controlRef[0] = partition.control();
             partition.byInitializer(ctx -> ctx.addLastDecoder("collector", new CollectingHandler()));
-        }).nextDecoder("event-record", new EventRecordHandler(eventTrace)).build();
+        }).nextDecoder("event-record", new EventRecordHandler(eventTrace));
 
         ManagedPartitionChannel managed = openChannel(16, initializer);
 

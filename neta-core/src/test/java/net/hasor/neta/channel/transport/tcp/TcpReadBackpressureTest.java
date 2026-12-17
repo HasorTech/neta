@@ -268,9 +268,9 @@ public class TcpReadBackpressureTest {
                     }
                     return ProtoStatus.Next;
                 };
-                pipeline = ProtoHelper.standard(inputConfig).nextDecoder("forward", forward).nextRouteAsRealtime("route", //
+                pipeline = ctx -> ctx.<ByteBuf, ByteBuf>withConfig(inputConfig).nextDecoder("forward", forward).nextRouteAsRealtime("route", //
                         (context, src, dst) -> src.hasMore() ? "receive" : null, //
-                        branches -> branches.branchByInitializer("receive", receiver)).build();
+                        branches -> branches.branchByInitializer("receive", receiver));
             }
             TcpSoConfig transport = TcpProvider.newConfig();
             transport.setSwapRcvBuf(1);

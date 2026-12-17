@@ -96,7 +96,7 @@ public class ByteBufStorageContentionTest {
     public void performance_BufferRing() {
         final class GroupInt {
             private final String group;
-            private final Long number;
+            private final Long   number;
 
             GroupInt(String group, Long number) {
                 this.group = group;
@@ -118,15 +118,13 @@ public class ByteBufStorageContentionTest {
 
             @Override
             public boolean equals(Object obj) {
-                return obj instanceof GroupInt other
-                    && java.util.Objects.equals(this.group, other.group)
-                    && java.util.Objects.equals(this.number, other.number);
+                return obj instanceof GroupInt other && Objects.equals(this.group, other.group) && Objects.equals(this.number, other.number);
             }
 
             @Override
             public int hashCode() {
-                int hash = java.util.Objects.hashCode(this.group);
-                hash = 31 * hash + java.util.Objects.hashCode(this.number);
+                int hash = Objects.hashCode(this.group);
+                hash = 31 * hash + Objects.hashCode(this.number);
                 return hash;
             }
         }

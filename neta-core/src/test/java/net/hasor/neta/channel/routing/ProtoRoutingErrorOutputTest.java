@@ -6,6 +6,7 @@ package net.hasor.neta.channel.routing;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
@@ -14,7 +15,6 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -27,12 +27,13 @@ public class ProtoRoutingErrorOutputTest {
     public static Collection<Object[]> parameters() {
         List<Object[]> result = new ArrayList<>();
         for (int depth = 0; depth < 3; depth++)
-            for (boolean consume : new boolean[] { false, true }) result.add(new Object[] { depth, consume });
+            for (boolean consume : new boolean[] { false, true })
+                result.add(new Object[] { depth, consume });
 
         return result;
     }
 
-    private final int depth;
+    private final int     depth;
     private final boolean consume;
 
     public ProtoRoutingErrorOutputTest(int depth, boolean consume) {
@@ -140,8 +141,7 @@ public class ProtoRoutingErrorOutputTest {
         verify(receive, blocked, closeBlocked, closeInCallback, 1, false);
     }
 
-    private void verify(boolean receive, boolean blocked, boolean closeBlocked, boolean closeInCallback,
-            int outputCount, boolean closeInSubscriber) throws Throwable {
+    private void verify(boolean receive, boolean blocked, boolean closeBlocked, boolean closeInCallback, int outputCount, boolean closeInSubscriber) throws Throwable {
         NetManager manager = new NetManager();
         ByteBuf response = ByteBuf.wrap(new byte[] { 7 });
         SoException failure = receive ? new SoRcvException("injected receive failure") : new SoSndException("injected send failure");
@@ -150,15 +150,15 @@ public class ProtoRoutingErrorOutputTest {
         AtomicBoolean open = new AtomicBoolean(!blocked);
         ProtoInitializer initializer = stack -> stack.addLast("responder", new ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf>() {
             @Override
-            public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp,
-                    ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
+            public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<ByteBuf> rcvUp, ProtoSndQueue<ByteBuf> rcvDown, ProtoRcvQueue<ByteBuf> sndUp, ProtoSndQueue<ByteBuf> sndDown) {
                 ProtoRcvQueue<ByteBuf> source = isRcv ? rcvUp : sndUp;
                 while (source.hasMore()) {
                     ByteBuf input = source.takeMessage();
                     try {
                         if (input.getUInt8(0) == 2) {
                             assertEquals(receive, isRcv);
-                            for (int i = 0; i < outputCount; i++) assertTrue(sndDown.offerMessage(response.retain()));
+                            for (int i = 0; i < outputCount; i++)
+                                assertTrue(sndDown.offerMessage(response.retain()));
                             SoContextService service = (SoContextService) context.getSoContext();
                             long channel = context.getChannel().getChannelId();
                             if (receive) {
@@ -195,8 +195,7 @@ public class ProtoRoutingErrorOutputTest {
         for (int i = 0; i < this.depth; i++) {
             ProtoInitializer child = initializer;
             initializer = stack -> {
-                ProtoRoutingDuplex<ByteBuf, ByteBuf> route = new ProtoRoutingDuplex<>(
-                        (ProtoRoutingDataSelector<ByteBuf, ByteBuf>) (context, src, dst) -> "selected");
+                ProtoRoutingDuplex<ByteBuf, ByteBuf> route = new ProtoRoutingDuplex<>((ProtoRoutingDataSelector<ByteBuf, ByteBuf>) (context, src, dst) -> "selected");
                 route.addBranch("selected", child);
                 stack.addLast("route", route);
             };
@@ -207,14 +206,16 @@ public class ProtoRoutingErrorOutputTest {
             limits.setSndSlotSize(1);
             stack.addLastEncoder("wire-gate", limits, (context, src, dst) -> {
                 if (open.get()) {
-                    while (src.hasMore() && dst.hasSlot()) assertTrue(dst.offerMessage(src.takeMessage()));
+                    while (src.hasMore() && dst.hasSlot())
+                        assertTrue(dst.offerMessage(src.takeMessage()));
                 }
                 return ProtoStatus.Next;
             });
             if (this.depth == 0 && outputCount > 1) {
                 // Flat pipelines need a batch staging queue before the single-slot wire gate.
                 stack.addLastEncoder("batch-staging", (context, src, dst) -> {
-                    while (src.hasMore() && dst.hasSlot()) assertTrue(dst.offerMessage(src.takeMessage()));
+                    while (src.hasMore() && dst.hasSlot())
+                        assertTrue(dst.offerMessage(src.takeMessage()));
                     return ProtoStatus.Next;
                 });
             }

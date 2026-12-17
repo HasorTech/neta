@@ -302,7 +302,7 @@ public class ProtoPartitionCloseDrainTest {
                         return ProtoStatus.Next;
                     }
                 });
-                ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", config, (context, kind, data) -> data instanceof SoEvent ? PartitionKey.defaultKey() : KEY, parts -> {
+                ctx.<Integer, Integer>nextPartition("parts", config, (context, kind, data) -> data instanceof SoEvent ? PartitionKey.defaultKey() : KEY, parts -> {
                     control = parts.control();
                     parts.byDefault(branch -> branch.addLastDecoder("lifecycle", new ProtoHandler<Integer, Integer>() {
                         @Override
@@ -319,14 +319,14 @@ public class ProtoPartitionCloseDrainTest {
                         }
                     })).byInitializer(branch -> {
                         if (StringUtils.equals("routing", nesting)) {
-                            branch.addLast("nested", config, ProtoHelper.<Integer, Integer>typedRoutingAsDefault("leaf", leaf).build());
+                            branch.<Integer, Integer>nextRouteAsStatic("nested", config, "leaf", routes -> routes.branchByInitializer("leaf", leaf));
                         } else if (StringUtils.equals("partition", nesting)) {
-                            ProtoHelper.typed(Integer.class, Integer.class).nextPartition("nested", config, (context, kind, data) -> KEY, inner -> inner.byInitializer(leaf)).build().config(branch);
+                            branch.<Integer, Integer>nextPartition("nested", config, (context, kind, data) -> KEY, inner -> inner.byInitializer(leaf));
                         } else {
                             leaf.config(branch);
                         }
                     });
-                }).build().config(ctx);
+                });
             }, VrtSoConfig.asServer());
             this.channel.subscribe(p -> p.getError() != null, SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
         }

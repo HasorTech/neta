@@ -13,7 +13,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.ThreadUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.AbstractSoTest;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.SoChannel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -27,7 +30,8 @@ public class TcpListenerTest extends AbstractSoTest {
         NetManager server = new NetManager();
         try {
             for (int index = 0; index < 4; index++) {
-                NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpProvider.newConfig());
+                NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+                }, TcpProvider.newConfig());
                 int port = listen.getListenPort();
                 org.junit.jupiter.api.Assertions.assertTrue(port > 0, "listener returned the requested zero port");
                 org.junit.jupiter.api.Assertions.assertEquals(new InetSocketAddress("127.0.0.1", port), listen.getLocalAddr());
@@ -53,7 +57,8 @@ public class TcpListenerTest extends AbstractSoTest {
     public void acceptTest_1() throws Throwable {
         NetManager server = new NetManager(globalConf());
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), tcpConfig(2, 30));
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, tcpConfig(2, 30));
             BlockingQueue<SoChannel<?>> accepted = new LinkedBlockingQueue<>();
             listen.onAccept(accepted::add);
             try (Socket client1 = new Socket("127.0.0.1", listen.getListenPort()); Socket client2 = new Socket("127.0.0.1", listen.getListenPort())) {
@@ -87,7 +92,8 @@ public class TcpListenerTest extends AbstractSoTest {
     public void suspendTest_1() throws Throwable {
         NetManager server = new NetManager(globalConf());
         try {
-            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpProvider.newConfig());
+            NetListen listen = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, TcpProvider.newConfig());
             BlockingQueue<SoChannel<?>> accepted = new LinkedBlockingQueue<>();
             listen.onAccept(accepted::add);
             try (Socket client1 = new Socket("127.0.0.1", listen.getListenPort()); Socket client2 = new Socket("127.0.0.1", listen.getListenPort())) {
@@ -120,8 +126,10 @@ public class TcpListenerTest extends AbstractSoTest {
     public void acceptListener_1() throws Throwable {
         NetManager server = new NetManager();
         try {
-            NetListen listen1 = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpProvider.newConfig());
-            NetListen listen2 = server.bind(new InetSocketAddress("127.0.0.1", 0), ProtoHelper.standard().build(), TcpProvider.newConfig());
+            NetListen listen1 = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, TcpProvider.newConfig());
+            NetListen listen2 = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, TcpProvider.newConfig());
             BlockingQueue<SoChannel<?>> accepted1 = new LinkedBlockingQueue<>();
             BlockingQueue<SoChannel<?>> accepted2 = new LinkedBlockingQueue<>();
             listen1.onAccept(accepted1::add);
@@ -170,7 +178,8 @@ public class TcpListenerTest extends AbstractSoTest {
         TcpSoConfig tcpConf = tcpConfig(2, 30);
         InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
         NetManager server = new NetManager(globalConf());
-        NetListen listen = server.bind(address, ProtoHelper.standard().build(), tcpConf);
+        NetListen listen = server.bind(address, ctx -> {
+        }, tcpConf);
 
         assert listen == server.findListen(listen.getListenPort());
 

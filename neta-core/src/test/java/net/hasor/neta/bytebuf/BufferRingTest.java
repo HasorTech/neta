@@ -9,6 +9,7 @@ package net.hasor.neta.bytebuf;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -163,7 +164,7 @@ public class BufferRingTest {
     public void concurrentTest_01() {
         final class GroupInt {
             private final String group;
-            private final Long number;
+            private final Long   number;
 
             GroupInt(String group, Long number) {
                 this.group = group;
@@ -171,9 +172,9 @@ public class BufferRingTest {
             }
 
             @Override
-                    public String toString() {
-                        return String.valueOf(this.number);
-                    }
+            public String toString() {
+                return String.valueOf(this.number);
+            }
 
             public String getGroup() {
                 return this.group;
@@ -185,15 +186,13 @@ public class BufferRingTest {
 
             @Override
             public boolean equals(Object obj) {
-                return obj instanceof GroupInt other
-                    && java.util.Objects.equals(this.group, other.group)
-                    && java.util.Objects.equals(this.number, other.number);
+                return obj instanceof GroupInt other && Objects.equals(this.group, other.group) && Objects.equals(this.number, other.number);
             }
 
             @Override
             public int hashCode() {
-                int hash = java.util.Objects.hashCode(this.group);
-                hash = 31 * hash + java.util.Objects.hashCode(this.number);
+                int hash = Objects.hashCode(this.group);
+                hash = 31 * hash + Objects.hashCode(this.number);
                 return hash;
             }
         }

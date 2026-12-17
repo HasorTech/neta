@@ -17,9 +17,7 @@ import org.junit.platform.launcher.TagFilter;
 import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
 import org.junit.platform.launcher.core.LauncherFactory;
 import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectPackage;
 
 final class TlsTestProcess {
@@ -43,11 +41,7 @@ final class TlsTestProcess {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         String leakDetection = System.getProperty("neta.bytebuf.leakDetection", "simple");
         String profileOption = withoutIcu ? "-Dneta.test.withoutIcu=true" : "-Djava.security.properties=" + legacySecurity.toURI();
-        Process child = new ProcessBuilder(java, "-ea", "-Dneta.bytebuf.leakDetection=" + leakDetection,
-                profileOption, "-cp", classpath(withoutIcu), TlsTestProcess.class.getName(), profile, testPackage)
-                .redirectErrorStream(true)
-                .redirectOutput(log.toFile())
-                .start();
+        Process child = new ProcessBuilder(java, "-ea", "-Dneta.bytebuf.leakDetection=" + leakDetection, profileOption, "-cp", classpath(withoutIcu), TlsTestProcess.class.getName(), profile, testPackage).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             boolean exited = child.waitFor(65, TimeUnit.SECONDS);
             String output = Files.readString(log);
@@ -70,10 +64,7 @@ final class TlsTestProcess {
             }
             default -> throw new IllegalArgumentException("Unknown TLS test profile: " + args[0]);
         };
-        var tests = LauncherDiscoveryRequestBuilder.request()
-                .selectors(selectPackage(args[1]))
-                .filters(TagFilter.includeTags(tag))
-                .build();
+        var tests = LauncherDiscoveryRequestBuilder.request().selectors(selectPackage(args[1])).filters(TagFilter.includeTags(tag)).build();
 
         SummaryGeneratingListener listener = new SummaryGeneratingListener();
         try (var session = LauncherFactory.openSession()) {

@@ -16,7 +16,7 @@ final class UdtIpv6Peer {
         try {
             var bytes = new ByteArrayOutputStream();
             var request = new CompletableFuture<byte[]>();
-            ProtoInitializer pipeline = ProtoHelper.standard().nextDecoder((ctx, src, dst) -> {
+            ProtoInitializer pipeline = ctx -> ctx.<ByteBuf, ByteBuf>nextDecoder((context, src, dst) -> {
                 while (src.hasMore()) {
                     ByteBuf buf = src.takeMessage();
                     try {
@@ -28,7 +28,7 @@ final class UdtIpv6Peer {
                 if (bytes.size() >= 16384)
                     request.complete(bytes.toByteArray());
                 return ProtoStatus.Next;
-            }).build();
+            });
             var config = new UdtSoConfig();
             NetChannel channel;
             if (role.equals("server6")) {

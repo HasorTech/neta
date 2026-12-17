@@ -10,7 +10,10 @@ import java.security.cert.X509Certificate;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLPeerUnverifiedException;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.routing.ProtoRoutingDataSelector;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -38,8 +41,8 @@ public class QuicSslContextTest {
                 selected.complete(ssl);
                 return ssl == null ? null : ssl.getApplicationProtocol();
             };
-            ProtoInitializer server = ctx -> ProtoHelper.typed(Object.class, Object.class).nextRouteAsStatic("alpn", selector, routes -> routes.branchByInitializer("neta-quic-test", branch -> {
-            })).build().config(ctx);
+            ProtoInitializer server = ctx -> ctx.nextRouteAsStatic("alpn", selector, routes -> routes.branchByInitializer("neta-quic-test", branch -> {
+            }));
             NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), server, serverConfig);
             QuicChannel client = (QuicChannel) manager.connectAsync(listener.getLocalAddr(), ctx -> {
             }, clientConfig).get(5, TimeUnit.SECONDS);

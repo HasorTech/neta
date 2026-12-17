@@ -139,12 +139,12 @@ public class ProtoReceiveResumeTest {
             };
             if (StringUtils.equals(layout, "partition")) {
                 ProtoInitializer leaf = init;
-                init = ProtoHelper.typed(Integer.class, Integer.class).nextPartition("parts", (ctx, kind, value) -> PartitionKey.newKey("one"), builder -> builder.byInitializer(leaf)).build();
+                init = ctx -> ctx.nextPartition("parts", (context, kind, value) -> PartitionKey.newKey("one"), builder -> builder.byInitializer(leaf));
             } else {
                 int depth = StringUtils.equals(layout, "nested") ? 2 : StringUtils.equals(layout, "route") ? 1 : 0;
                 for (int i = 0; i < depth; i++) {
                     ProtoInitializer child = init;
-                    init = ctx -> ctx.addLast("route", ProtoHelper.<Integer, Integer>typedRoutingAsDefault("one", child).build());
+                    init = ctx -> ctx.nextRouteAsStatic("route", "one", routes -> routes.branchByInitializer("one", child));
                 }
             }
             try {

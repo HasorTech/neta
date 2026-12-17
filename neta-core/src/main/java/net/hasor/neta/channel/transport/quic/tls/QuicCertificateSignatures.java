@@ -14,6 +14,7 @@ import java.security.spec.ECParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PSSParameterSpec;
 import java.util.BitSet;
+import net.hasor.cobble.StringUtils;
 
 /** Server chain preference under RFC 8446 sections 4.2.3 and 4.4.2.2. */
 final class QuicCertificateSignatures {
@@ -136,7 +137,7 @@ final class QuicCertificateSignatures {
     }
 
     private static boolean weakDigest(String algorithm) {
-        return "SHA-1".equalsIgnoreCase(algorithm) || "MD5".equalsIgnoreCase(algorithm) || "SHA-224".equalsIgnoreCase(algorithm);
+        return StringUtils.equalsAnyIgnoreCase(algorithm, "SHA-1", "MD5", "SHA-224");
     }
 
     private static boolean samePssParameters(PSSParameterSpec signature, PSSParameterSpec key) {
