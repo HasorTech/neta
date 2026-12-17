@@ -20,8 +20,7 @@ import com.sun.source.util.Trees;
 
 /** 用 JDK 17 解析源码，每个类型输出一行 TSV。只列声明，不判断可变性或所有权。 */
 public class StateFields extends TreeScanner<Void, String> {
-    private static final Set<String> BOOLEAN_TYPES = Set.of("boolean", "Boolean", "java.lang.Boolean",
-            "AtomicBoolean", "java.util.concurrent.atomic.AtomicBoolean");
+    private static final Set<String> BOOLEAN_TYPES = Set.of("boolean", "Boolean", "java.lang.Boolean", "AtomicBoolean", "java.util.concurrent.atomic.AtomicBoolean");
 
     private final CompilationUnitTree unit;
     private final SourcePositions     positions;
@@ -88,8 +87,7 @@ public class StateFields extends TreeScanner<Void, String> {
                 }
             }
         }
-        System.out.println(String.join("\t", this.unit.getSourceFile().getName(), Long.toString(line), name,
-                node.getKind().name(), fields.toString(), nonFinal.toString(), booleans.toString()));
+        System.out.println(String.join("\t", this.unit.getSourceFile().getName(), Long.toString(line), name, node.getKind().name(), fields.toString(), nonFinal.toString(), booleans.toString()));
         return super.visitClass(node, name + ".");
     }
 }

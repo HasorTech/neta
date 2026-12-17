@@ -9,7 +9,6 @@ dependencies {
     annotationProcessor "org.openjdk.jmh:jmh-generator-annprocess:${jmhVersion}"
     implementation project(':neta-core')
     implementation project(':neta-codec-http')
-    implementation project(':nhttp-server')
     implementation "io.netty:netty-all:${property('lib.netty')}"
 }
 

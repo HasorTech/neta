@@ -6,14 +6,14 @@
     }
   },
   "sites": {
-    "site-id": {
+    "neta": {
       "credential": "oss",
       "endpoint": "https://oss-endpoint.example.invalid",
       "bucketName": "your-bucket",
-      "prefix": "your-prefix",
-      "cdnUrl": "https://cdn.example.invalid/your-refresh-directory/",
+      "prefix": "neta/",
+      "cdnUrl": "https://docs.example.invalid/neta/",
       "publicUrl": "https://docs.example.invalid",
-      "baseUrl": "/your-public-path/"
+      "baseUrl": "/neta/"
     },
     "portal": {
       "credential": "oss",
