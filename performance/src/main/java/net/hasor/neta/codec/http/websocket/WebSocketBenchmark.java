@@ -54,7 +54,7 @@ import org.openjdk.jmh.runner.options.OptionsBuilder;
 public class WebSocketBenchmark {
     private static final class HandshakeRequestSnapshot {
         private final String requestText;
-        private final int outboundBytes;
+        private final int    outboundBytes;
 
         private HandshakeRequestSnapshot(String requestText, int outboundBytes) {
             this.requestText = requestText;
@@ -71,14 +71,12 @@ public class WebSocketBenchmark {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof HandshakeRequestSnapshot other
-                && java.util.Objects.equals(this.requestText, other.requestText)
-                && this.outboundBytes == other.outboundBytes;
+            return obj instanceof HandshakeRequestSnapshot other && Objects.equals(this.requestText, other.requestText) && this.outboundBytes == other.outboundBytes;
         }
 
         @Override
         public int hashCode() {
-            int hash = java.util.Objects.hashCode(this.requestText);
+            int hash = Objects.hashCode(this.requestText);
             hash = 31 * hash + Integer.hashCode(this.outboundBytes);
             return hash;
         }
@@ -1460,7 +1458,7 @@ public class WebSocketBenchmark {
     }
 
     private static final class ReadyWebSocketBinder implements ProtoDuplex<Object, Object, Object, Object> {
-        private final boolean server;
+        private final boolean          server;
         private final WebSocketVersion version;
 
         private ReadyWebSocketBinder(boolean server, WebSocketVersion version) {
@@ -1468,44 +1466,44 @@ public class WebSocketBenchmark {
             this.version = version;
         }
 
-            private ReadyWebSocketBinder(boolean server) {
-                this(server, WebSocketVersion.V13);
-            }
+        private ReadyWebSocketBinder(boolean server) {
+            this(server, WebSocketVersion.V13);
+        }
 
         @Override
-            public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
-                WebSocketContext wsContext = new WebSocketContextImpl(this.server, null, this.version.code(), "/chat", "example.com", "http://example.com", Collections.emptyList());
-                context.context(WebSocketContext.class, wsContext);
-                context.rootContext(WebSocketContext.class, wsContext);
-                new WebSocketRegistry().attach(context).bind(context, WebSocketRegistryKey.connectionScope(), wsContext);
+        public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
+            WebSocketContext wsContext = new WebSocketContextImpl(this.server, null, this.version.code(), "/chat", "example.com", "http://example.com", Collections.emptyList());
+            context.context(WebSocketContext.class, wsContext);
+            context.rootContext(WebSocketContext.class, wsContext);
+            new WebSocketRegistry().attach(context).bind(context, WebSocketRegistryKey.connectionScope(), wsContext);
+        }
+
+        @Override
+        public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<Object> sndDown) {
+            ProtoRcvQueue<Object> src = isRcv ? rcvUp : sndUp;
+            ProtoSndQueue<Object> dst = isRcv ? rcvDown : sndDown;
+
+            while (src != null && src.hasMore()) {
+                dst.offerMessage(src.takeMessage());
             }
 
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, boolean isRcv, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<Object> sndDown) {
-                ProtoRcvQueue<Object> src = isRcv ? rcvUp : sndUp;
-                ProtoSndQueue<Object> dst = isRcv ? rcvDown : sndDown;
+            return ProtoStatus.Next;
+        }
 
-                while (src != null && src.hasMore()) {
-                    dst.offerMessage(src.takeMessage());
-                }
+        @Override
+        public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) {
+            return ProtoStatus.Next;
+        }
 
-                return ProtoStatus.Next;
+        @Override
+        public void onClose(ProtoContext context) {
+            WebSocketRegistry registry = WebSocketRegistry.get(context);
+            if (registry != null) {
+                registry.remove(WebSocketRegistryKey.connectionScope());
             }
-
-            @Override
-            public ProtoStatus onError(ProtoContext context, boolean isRcv, Throwable e, ProtoExceptionHolder eh) {
-                return ProtoStatus.Next;
-            }
-
-            @Override
-            public void onClose(ProtoContext context) {
-                WebSocketRegistry registry = WebSocketRegistry.get(context);
-                if (registry != null) {
-                    registry.remove(WebSocketRegistryKey.connectionScope());
-                }
-                context.context(WebSocketContext.class, null);
-                context.rootContext(WebSocketContext.class, null);
-            }
+            context.context(WebSocketContext.class, null);
+            context.rootContext(WebSocketContext.class, null);
+        }
 
         public boolean isServer() {
             return this.server;
@@ -1517,15 +1515,13 @@ public class WebSocketBenchmark {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof ReadyWebSocketBinder other
-                && this.server == other.server
-                && java.util.Objects.equals(this.version, other.version);
+            return obj instanceof ReadyWebSocketBinder other && this.server == other.server && Objects.equals(this.version, other.version);
         }
 
         @Override
         public int hashCode() {
             int hash = Boolean.hashCode(this.server);
-            hash = 31 * hash + java.util.Objects.hashCode(this.version);
+            hash = 31 * hash + Objects.hashCode(this.version);
             return hash;
         }
 
@@ -1548,13 +1544,12 @@ public class WebSocketBenchmark {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof VirtualPipe other
-                && java.util.Objects.equals(this.channel, other.channel);
+            return obj instanceof VirtualPipe other && Objects.equals(this.channel, other.channel);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.channel);
+            return Objects.hashCode(this.channel);
         }
 
         @Override

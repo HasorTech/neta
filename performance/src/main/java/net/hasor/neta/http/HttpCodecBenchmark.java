@@ -8,6 +8,7 @@
 package net.hasor.neta.http;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCounted;
@@ -474,13 +475,12 @@ public class HttpCodecBenchmark {
 
         @Override
         public boolean equals(Object obj) {
-            return obj instanceof VirtualPipe other
-                && java.util.Objects.equals(this.channel, other.channel);
+            return obj instanceof VirtualPipe other && Objects.equals(this.channel, other.channel);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hashCode(this.channel);
+            return Objects.hashCode(this.channel);
         }
 
         @Override

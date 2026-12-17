@@ -43,8 +43,7 @@ public class HttpCodecLeakBenchmark {
         config.setBufAllocator(ByteBufAllocator.DEFAULT);
         NetManager manager = new NetManager(config);
         try {
-            this.channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(101),
-                    ctx -> ctx.addLastEncoder("http-request", new HttpRequestEncoder()), VrtSoConfig.asClient());
+            this.channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(101), ctx -> ctx.addLastEncoder("http-request", new HttpRequestEncoder()), VrtSoConfig.asClient());
             this.neta = manager;
         } catch (IOException | RuntimeException | Error failure) {
             try {
@@ -87,8 +86,7 @@ public class HttpCodecLeakBenchmark {
     @Benchmark
     public int encodeChunkedRequest() throws Throwable {
         DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/api/chunked");
-        HttpHeaders headers = new DefaultLastHttpHeaders().addHeader(HttpHeaderNames.HOST, "example.com")
-                .addHeader(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+        HttpHeaders headers = new DefaultLastHttpHeaders().addHeader(HttpHeaderNames.HOST, "example.com").addHeader(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
         DefaultHttpContent first = new DefaultHttpContent(trackedBody("Wiki".getBytes(StandardCharsets.US_ASCII)));
         DefaultLastHttpContent last = new DefaultLastHttpContent(trackedBody("pedia".getBytes(StandardCharsets.US_ASCII)));
         return releaseOutbound(this.channel.sendDataAndReturning(request, headers, first, last));
