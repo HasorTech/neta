@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
-import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Predicate;
 import net.hasor.cobble.StringUtils;
@@ -32,11 +31,26 @@ import net.hasor.tconsole.launcher.TelUtils;
  * @version : 2016年09月20日
  */
 class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
-    private static final Logger            logger = LoggerFactory.getLogger(SocketTelHandler.class);
+    private static final int CTRL_C = 0x03;
+    private static final int IAC    = 0xff;
+    private static final int IP     = 0xf4;
+    private static final int SB     = 0xfa;
+    private static final int SE     = 0xf0;
+
+    private enum InputState {
+        DATA,
+        COMMAND,
+        OPTION,
+        SUBNEGOTIATION,
+        SUBCOMMAND
+    }
+
+    private static final Logger            logger     = LoggerFactory.getLogger(SocketTelHandler.class);
     private final        Predicate<String> inBoundMatcher;
     private final        SocketTelService  telContext;
     private final        ExecutorService   executor;
     private final        ByteBuf           dataReader;
+    private              InputState        inputState = InputState.DATA;
 
     SocketTelHandler(SocketTelService telContext, ExecutorService executor, Predicate<String> inBoundMatcher) {
         this.executor = executor;
@@ -99,26 +113,25 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         while (src.hasMore()) {
             ByteBuf buf = src.takeMessage();
             try {
-                if (buf.readableBytes() == 5) {
-                    byte[] bytes = new byte[5];
-                    buf.getBytes(0, bytes);
-                    if (Objects.deepEquals(bytes, new byte[] { (byte) -1, (byte) -12, (byte) -1, (byte) -3, (byte) 6 })) {
-                        logger.info("tConsole -> ^C exit");
-                        ctx.getChannel().close();
-                        return ProtoStatus.Next;
-                    }
-                }
-
                 if ((long) this.dataReader.readableBytes() + buf.readableBytes() > this.telContext.maxPendingBytes()) {
                     ctx.getChannel().close();
                     return ProtoStatus.Next;
                 }
 
-                this.dataReader.writeBuffer(buf);
+                if (this.readUntilInterrupt(buf)) {
+                    logger.info("tConsole -> ^C exit");
+                    ctx.getChannel().close();
+                    return ProtoStatus.Next;
+                }
                 this.dataReader.flush();
             } finally {
                 buf.free();
             }
+        }
+
+        // A Telnet control sequence alone does not request a command prompt.
+        if (this.dataReader.readableBytes() == 0) {
+            return ProtoStatus.Next;
         }
 
         // A command with an incomplete body can yield without consuming any bytes.
@@ -155,6 +168,50 @@ class SocketTelHandler implements ProtoHandler<ByteBuf, ByteBuf> {
         }
 
         return ProtoStatus.Next;
+    }
+
+    // TCP may split a Telnet command at any byte. Only application data reaches the line reader.
+    private boolean readUntilInterrupt(ByteBuf input) {
+        while (input.readableBytes() > 0) {
+            int value = input.readUInt8();
+            switch (this.inputState) {
+                case DATA -> {
+                    if (value == CTRL_C) {
+                        return true;
+                    }
+                    if (value == IAC) {
+                        this.inputState = InputState.COMMAND;
+                    } else {
+                        this.dataReader.writeByte((byte) value);
+                    }
+                }
+                case COMMAND -> {
+                    // IAC IP is complete here. Some clients append a separate DO TIMING-MARK.
+                    if (value == IP) {
+                        return true;
+                    }
+                    if (value == SB) {
+                        this.inputState = InputState.SUBNEGOTIATION;
+                    } else if (value >= 0xfb && value <= 0xfe) {
+                        // WILL, WONT, DO and DONT each consume one option byte, possibly 0x03.
+                        this.inputState = InputState.OPTION;
+                    } else {
+                        if (value == IAC) {
+                            this.dataReader.writeByte((byte) IAC);
+                        }
+                        this.inputState = InputState.DATA;
+                    }
+                }
+                case OPTION -> this.inputState = InputState.DATA;
+                case SUBNEGOTIATION -> {
+                    if (value == IAC) {
+                        this.inputState = InputState.SUBCOMMAND;
+                    }
+                }
+                case SUBCOMMAND -> this.inputState = value == SE ? InputState.DATA : InputState.SUBNEGOTIATION;
+            }
+        }
+        return false;
     }
 
     private void printReject(ProtoContext ctx, InetSocketAddress remoteAddr) throws IOException {

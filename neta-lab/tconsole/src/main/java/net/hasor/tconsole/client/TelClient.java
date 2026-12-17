@@ -113,7 +113,7 @@ public class TelClient implements TelAttribute, AutoCloseable {
                 if (attr == null) {
                     attr = "";
                 }
-                if (StringUtils.equalsIgnoreCase(TelOptions.SILENT, key) || StringUtils.equalsIgnoreCase(TelOptions.ENDCODE_OF_SILENT, key)) {
+                if (StringUtils.equalsAnyIgnoreCase(key, SILENT, ENDCODE_OF_SILENT)) {
                     continue;
                 }
 

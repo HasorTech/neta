@@ -184,9 +184,7 @@ class RaftStorageProtocolTest {
 
     @Test
     void rejectsMalformedAddressIds() {
-        for (String invalid : List.of("10.0.0.256:9201", "10.0.0:9201", "0.0.0.0:9201", "10.0.0.12:0",
-                "10.0.0.12:65536", "10.0.0.12:+9201", "2001:db8::12:9201", "[2001:db8::12]", "[2001:::12]:9201",
-                "[::]:9201", "[10.0.0.12]:9201", "[fe80::1%eth0]:9201")) {
+        for (String invalid : List.of("10.0.0.256:9201", "10.0.0:9201", "0.0.0.0:9201", "10.0.0.12:0", "10.0.0.12:65536", "10.0.0.12:+9201", "2001:db8::12:9201", "[2001:db8::12]", "[2001:::12]:9201", "[::]:9201", "[10.0.0.12]:9201", "[fe80::1%eth0]:9201")) {
             assertThrows(IllegalArgumentException.class, () -> new RaftConfig(cluster, invalid, directory), invalid);
             var vote = new RaftMessage(cluster, invalid, 9, 3, new RaftRequest4Vote(0, 0), null);
             assertThrows(IOException.class, () -> wire(vote), invalid);
