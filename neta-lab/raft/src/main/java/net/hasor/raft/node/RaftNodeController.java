@@ -28,6 +28,7 @@ import net.hasor.cobble.function.ESupplier;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.raft.model.RaftConstants;
 import net.hasor.raft.model.RaftLeadership;
+import net.hasor.raft.model.RaftPeerStatus;
 import net.hasor.raft.model.RaftRole;
 import net.hasor.raft.storage.*;
 import net.hasor.raft.transport.RaftTransport;
@@ -156,6 +157,11 @@ public final class RaftNodeController implements AutoCloseable {
 
     public List<String> peerIds() {
         return peerIds;
+    }
+
+    /** Returns recent local observations by remote voter ID without probing or waiting for the Raft loop. */
+    public Map<String, RaftPeerStatus> peerStatus() {
+        return transport.peerStatus();
     }
 
     public RaftLeadership leadership() {

@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
@@ -26,6 +27,7 @@ import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
+import net.hasor.raft.model.RaftPeerStatus;
 import net.hasor.raft.transport.model.*;
 import static net.hasor.raft.model.RaftConstants.MAX_FRAME;
 import static net.hasor.raft.transport.RaftProtocolCodec.require;
@@ -88,6 +90,14 @@ public final class RaftTransport implements AutoCloseable {
             }
             throw failure;
         }
+    }
+
+    /** Safe to query off-loop. Membership is fixed at construction. */
+    public Map<String, RaftPeerStatus> peerStatus() {
+        var result = new HashMap<String, RaftPeerStatus>();
+        long window = TimeUnit.MILLISECONDS.toNanos(config.readTimeoutMillis);
+        links.forEach((id, link) -> result.put(id, link.status(config.peers.get(id), window)));
+        return Map.copyOf(result);
     }
 
     /** Checks availability for replication before constructing a request. */
@@ -170,6 +180,7 @@ public final class RaftTransport implements AutoCloseable {
             return;
         }
         try {
+            peerLink(message.sender()).observe(true);
             logRequest("received", message.sender(), message);
             RaftRpcResponseDTO response = incoming.apply(message);
             if (response == null || response.reply().kind() != message.request().kind) {

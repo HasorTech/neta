@@ -7,6 +7,7 @@
  */
 package net.hasor.raft;
 import java.io.IOException;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
@@ -14,6 +15,7 @@ import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.raft.model.RaftConstants;
 import net.hasor.raft.model.RaftLeadership;
+import net.hasor.raft.model.RaftPeerStatus;
 import net.hasor.raft.node.RaftKeyValueStore;
 import net.hasor.raft.node.RaftNodeController;
 import net.hasor.raft.node.consensus.RaftRoleManager;
@@ -30,6 +32,11 @@ public final class RaftNode implements AutoCloseable {
         this.controller = controller;
         this.consensus = consensus;
         this.keyValues = keyValues;
+    }
+
+    /** Returns recent local observations by remote voter ID without probing or waiting for the Raft loop. */
+    public Map<String, RaftPeerStatus> peerStatus() {
+        return controller.peerStatus();
     }
 
     public RaftLeadership leadership() {

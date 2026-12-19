@@ -48,6 +48,28 @@ class RaftTcpTest {
     }
 
     @Test
+    void peerStatusTracksElectionFailuresWithoutALeader() throws Exception {
+        try (var cluster = new RaftTestCluster(directory, 3)) {
+            cluster.startAll();
+            String leader = cluster.leader();
+            var voter = cluster.nodes.get(leader);
+            var peers = voter.peerStatus().keySet();
+            assertEquals(2, peers.size());
+            assertFalse(peers.contains(leader));
+            await(() -> voter.peerStatus().values().stream().allMatch(p -> Boolean.TRUE.equals(p.reachable())) ? true : null);
+            for (String id : peers) {
+                cluster.stop(id);
+            }
+            await(() -> voter.leadership().leaderId().isEmpty() && voter.peerStatus().values().stream().allMatch(p -> Boolean.FALSE.equals(p.reachable())) ? true : null);
+            voter.peerStatus().forEach((id, status) -> {
+                assertEquals(cluster.configs.get(leader).voters().get(id), status.address());
+                assertTrue(status.lastContact() > 0);
+                assertTrue(status.lastFailure() >= status.lastContact());
+            });
+        }
+    }
+
+    @Test
     void failedBindReleasesStorageAndAllowsTheSameNodeToStart() throws Exception {
         try (RaftTestCluster cluster = new RaftTestCluster(directory, 1)) {
             InetSocketAddress address = cluster.configs.get(NODE_1).voters().get(NODE_1);

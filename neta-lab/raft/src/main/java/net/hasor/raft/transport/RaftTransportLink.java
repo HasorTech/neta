@@ -7,6 +7,7 @@
  */
 package net.hasor.raft.transport;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -14,6 +15,7 @@ import java.util.function.Predicate;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetChannel;
+import net.hasor.raft.model.RaftPeerStatus;
 import net.hasor.raft.transport.model.RaftMessage;
 import net.hasor.raft.transport.model.RaftRpcKind;
 import net.hasor.raft.transport.model.RaftRpcResponseDTO;
@@ -35,6 +37,26 @@ final class RaftTransportLink {
     private       byte[]                                          requestFrame;
     private       Future<RaftRpcResponseDTO>                      requestResult;
     private       long                                            requestDeadline;
+
+    private long    observedAt;
+    private long    lastContact;
+    private long    lastFailure;
+    private Boolean reachable;
+
+    synchronized void observe(boolean success) {
+        observedAt = System.nanoTime();
+        reachable = success;
+        if (success) {
+            lastContact = System.currentTimeMillis();
+        } else {
+            lastFailure = System.currentTimeMillis();
+        }
+    }
+
+    synchronized RaftPeerStatus status(InetSocketAddress address, long window) {
+        Boolean recent = System.nanoTime() - observedAt < window ? reachable : null;
+        return new RaftPeerStatus(address, recent, lastContact, lastFailure);
+    }
 
     public RaftTransportLink(String peer, int rpcTimeoutMillis, int reconnectMillis, Function<RaftTransportLink, Future<NetChannel>> openConnection, Predicate<Runnable> dispatch) {
         this.peer = peer;
@@ -136,6 +158,7 @@ final class RaftTransportLink {
         boolean matchingReply = channel == source && ownsRequest(message.id()) && requestKind == message.reply().kind();
         if (matchingReply && !expireRequest(System.nanoTime())) {
             Future<RaftRpcResponseDTO> result = finishRequest();
+            observe(true);
             result.completed(new RaftRpcResponseDTO(message.term(), message.reply()));
         }
     }
@@ -177,6 +200,7 @@ final class RaftTransportLink {
             current.closeNow();
         }
         if (result != null) {
+            observe(false);
             result.failed(failure);
         }
     }
