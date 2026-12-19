@@ -1,0 +1,13 @@
+{
+  "name": "Neta",
+  "homeAliases": ["neta"],
+  "source": "https://gitee.com/hasortech/neta",
+  "zh-cn": [
+    "基于 Java AIO 的异步网络开发框架",
+    "用 Neta 构建 Java 网络客户端与服务端，了解事件驱动模型、协议管线、连接管理以及 TCP、UDP 和 HTTP 示例。"
+  ],
+  "en": [
+    "Asynchronous networking with Java AIO",
+    "Build Java clients and servers with Neta. Explore the event model, protocol pipelines and connection management through TCP, UDP and HTTP examples."
+  ]
+}

@@ -50,7 +50,7 @@ export default function Home() {
                             </Link>
                         </div>
                     </div>
-                    <img className={styles.heroMascot} src={mascot} alt="" width="80" height="80" />
+                    <img className={styles.heroMascot} src={mascot} alt="Neta" width="80" height="80" />
                 </div>
             </header>
             <section className={`container ${styles.topics}`} aria-labelledby="neta-topics">
