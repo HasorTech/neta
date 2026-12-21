@@ -6,7 +6,6 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.raft;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -38,7 +37,7 @@ class RaftKeyValueTcpTest {
         try (var cluster = new RaftTestCluster(directory, 1)) {
             var applied = new AtomicLong();
             cluster.configs.get(NODE_1).onApplied(event -> applied.set(event.index()));
-            RaftNode node = start(cluster, NODE_1);
+            RaftNode node = cluster.startConfigured(NODE_1);
             cluster.leader();
 
             try (var watch = get(node.watch(KEY, listener))) {
@@ -78,7 +77,7 @@ class RaftKeyValueTcpTest {
 
             get(node.takeSnapshot());
             cluster.stop(NODE_1);
-            RaftNode reopened = start(cluster, NODE_1);
+            RaftNode reopened = cluster.startConfigured(NODE_1);
             cluster.leader();
             assertArrayEquals(new byte[0], get(reopened.get(KEY)).orElseThrow());
         }
@@ -87,9 +86,9 @@ class RaftKeyValueTcpTest {
     @Test
     void followerWatchTracksReplicationAndACompactedStateSurvivesCatchUp() throws Exception {
         try (var cluster = new RaftTestCluster(directory, 3)) {
-            start(cluster, NODE_1);
-            start(cluster, NODE_2);
-            start(cluster, NODE_3);
+            cluster.startConfigured(NODE_1);
+            cluster.startConfigured(NODE_2);
+            cluster.startConfigured(NODE_3);
             String leaderId = cluster.leader();
             RaftNode leader = cluster.nodes.get(leaderId);
             String followerId = cluster.nodes.keySet().stream().filter(id -> !id.equals(leaderId)).findFirst().orElseThrow();
@@ -110,7 +109,7 @@ class RaftKeyValueTcpTest {
             long compacted = get(leader.put(KEY, largeValue));
             assertEquals(compacted, get(leader.takeSnapshot()));
 
-            RaftNode returning = start(cluster, followerId);
+            RaftNode returning = cluster.startConfigured(followerId);
             var caughtUp = new LinkedBlockingQueue<RaftWatchEvent>();
             try (var watch = get(returning.watch(KEY, caughtUp::add))) {
                 RaftWatchEvent initial = event(caughtUp, RaftWatchKind.INITIAL);
@@ -134,7 +133,7 @@ class RaftKeyValueTcpTest {
     @Test
     void cancellingAWriteFutureOnlyCancelsTheWait() throws Exception {
         try (var cluster = new RaftTestCluster(directory, 1)) {
-            RaftNode node = start(cluster, NODE_1);
+            RaftNode node = cluster.startConfigured(NODE_1);
             cluster.leader();
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
@@ -175,12 +174,6 @@ class RaftKeyValueTcpTest {
             assertTrue(restored.value().isEmpty());
             assertTrue(store.get(KEY).isEmpty());
         }
-    }
-
-    private static RaftNode start(RaftTestCluster cluster, String nodeId) throws IOException {
-        RaftNode node = cluster.configs.get(nodeId).build();
-        cluster.nodes.put(nodeId, node);
-        return node;
     }
 
     private static RaftWatchEvent event(LinkedBlockingQueue<RaftWatchEvent> events, RaftWatchKind kind) throws InterruptedException {

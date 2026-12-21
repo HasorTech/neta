@@ -289,6 +289,7 @@ class RaftTransportTest {
         assertThrows(IllegalArgumentException.class, () -> config(A, peers, 0));
         var configA = config(A, peers, 1_000);
         var configB = config(B, peers, 1_000);
+        InetSocketAddress offlineAddress = peers.get(B);
         peers.clear();
 
         try (var a = new RaftTestTransportEndpoint(configA); var duplicate = new RaftTestTransportEndpoint(configA)) {
@@ -299,7 +300,11 @@ class RaftTransportTest {
             assertThrows(IOException.class, () -> duplicate.start(this::grantVote));
             duplicate.closeTransport();
 
-            assertInstanceOf(IOException.class, failure(a.trySend(B, 1, VOTE).orElseThrow()));
+            // Keep B unavailable without letting a parallel test accept its vote.
+            try (var offline = new Socket()) {
+                offline.bind(offlineAddress);
+                assertInstanceOf(IOException.class, failure(a.trySend(B, 1, VOTE).orElseThrow()));
+            }
             try (var b = new RaftTestTransportEndpoint(configB)) {
                 b.start(this::grantVote);
                 assertTrue(sendAfterBackoff(a, B, 2).get(3, TimeUnit.SECONDS).reply().accepted());

@@ -6,9 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.raft;
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,8 @@ final class RaftTestCluster implements AutoCloseable {
     static final         String       NODE_4 = "node-d";
     static final         String       NODE_5 = "node-e";
     private static final List<String> IDS    = List.of(NODE_1, NODE_2, NODE_3, NODE_4, NODE_5);
+
+    private final Map<String, Socket> reservations = new LinkedHashMap<>();
 
     final Map<String, RaftConfig>      configs  = new LinkedHashMap<>();
     final Map<String, RaftNode>        nodes    = new LinkedHashMap<>();
@@ -38,24 +41,43 @@ final class RaftTestCluster implements AutoCloseable {
     RaftTestCluster(Path directory, List<String> nodeIds, String host) throws IOException {
         String group = "console-tcp-集群";
         Map<String, InetSocketAddress> endpoints = new LinkedHashMap<>();
-        List<ServerSocket> reserved = new ArrayList<>();
         try {
             for (String id : nodeIds) {
-                ServerSocket socket = new ServerSocket();
-                reserved.add(socket);
-                socket.bind(new InetSocketAddress(host, 0));
-                endpoints.put(id, (InetSocketAddress) socket.getLocalSocketAddress());
+                endpoints.put(id, reserve(id, new InetSocketAddress(host, 0)));
             }
-        } finally {
-            for (ServerSocket socket : reserved) {
-                socket.close();
+            for (int index = 0; index < nodeIds.size(); index++) {
+                String id = nodeIds.get(index);
+                RaftConfig config = new RaftConfig(group, id, directory.resolve("node-" + index)).voters(endpoints).heartbeatMillis(100).electionTimeoutMillis(850, 1500).rpcTimeoutMillis(450).reconnectMillis(75);
+                configs.put(config.nodeId(), config);
             }
+        } catch (IOException | RuntimeException failure) {
+            close();
+            throw failure;
         }
-        for (int index = 0; index < nodeIds.size(); index++) {
-            String id = nodeIds.get(index);
-            RaftConfig config = new RaftConfig(group, id, directory.resolve("node-" + index)).voters(endpoints).heartbeatMillis(100).electionTimeoutMillis(850, 1500).rpcTimeoutMillis(450).reconnectMillis(75);
-            configs.put(config.nodeId(), config);
+    }
+
+    // Other voters keep retrying offline peers. Bind without listening so those attempts are refused
+    // and another test binding port zero cannot inherit the destination.
+    private InetSocketAddress reserve(String id, InetSocketAddress address) throws IOException {
+        Socket socket = new Socket();
+        try {
+            // A stopped listener may still have connections in TIME_WAIT.
+            socket.setReuseAddress(address.getPort() != 0);
+            socket.bind(address);
+            reservations.put(id, socket);
+            return (InetSocketAddress) socket.getLocalSocketAddress();
+        } catch (IOException | RuntimeException failure) {
+            socket.close();
+            throw failure;
         }
+    }
+
+    InetSocketAddress takeEndpoint(String id) throws IOException {
+        Socket reservation = reservations.remove(id);
+        if (reservation != null) {
+            reservation.close();
+        }
+        return configs.get(id).voters().get(id);
     }
 
     void startAll() throws IOException {
@@ -66,14 +88,23 @@ final class RaftTestCluster implements AutoCloseable {
 
     void start(String id) throws IOException {
         RaftTestMachine machine = new RaftTestMachine();
-        nodes.put(id, configs.get(id).commandHandler(machine).onLeadership(machine::onLeadership).onApplied(machine::afterApplied).build());
+        configs.get(id).commandHandler(machine).onLeadership(machine::onLeadership).onApplied(machine::afterApplied);
+        startConfigured(id);
         machines.put(id, machine);
+    }
+
+    RaftNode startConfigured(String id) throws IOException {
+        takeEndpoint(id);
+        RaftNode node = configs.get(id).build();
+        nodes.put(id, node);
+        return node;
     }
 
     void stop(String id) throws IOException {
         RaftNode node = nodes.remove(id);
         if (node != null) {
             node.close();
+            reserve(id, configs.get(id).voters().get(id));
         }
     }
 
@@ -95,9 +126,14 @@ final class RaftTestCluster implements AutoCloseable {
     @Override
     public void close() throws IOException {
         IOException failure = null;
-        for (String id : List.copyOf(nodes.keySet())) {
+        List<Closeable> resources = new ArrayList<>();
+        nodes.values().forEach(node -> resources.add(node::close));
+        resources.addAll(reservations.values());
+        nodes.clear();
+        reservations.clear();
+        for (Closeable resource : resources) {
             try {
-                stop(id);
+                resource.close();
             } catch (IOException e) {
                 if (failure == null) {
                     failure = e;

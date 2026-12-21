@@ -10,9 +10,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -48,6 +46,34 @@ class RaftTcpTest {
     }
 
     @Test
+    void offlineVoterRefusesConnectionsAndKeepsItsPortUntilClusterClose() throws Exception {
+        InetSocketAddress endpoint;
+        try (var cluster = new RaftTestCluster(directory, 3)) {
+            endpoint = cluster.configs.get(NODE_1).voters().get(NODE_2);
+            cluster.start(NODE_1);
+            assertOffline(endpoint);
+            cluster.start(NODE_2);
+            cluster.stop(NODE_2);
+            assertOffline(endpoint);
+            cluster.start(NODE_2);
+            assertNotNull(cluster.leader());
+        }
+        try (var listener = new ServerSocket()) {
+            listener.setReuseAddress(true);
+            listener.bind(endpoint);
+        }
+    }
+
+    private static void assertOffline(InetSocketAddress endpoint) throws IOException {
+        // A listening placeholder would accept votes. A free port could deliver them to an unrelated TLS server.
+        try (var client = new Socket(); var listener = new ServerSocket()) {
+            assertThrows(ConnectException.class, () -> client.connect(endpoint, 2000));
+            listener.setReuseAddress(false);
+            assertThrows(BindException.class, () -> listener.bind(endpoint));
+        }
+    }
+
+    @Test
     void peerStatusTracksElectionFailuresWithoutALeader() throws Exception {
         try (var cluster = new RaftTestCluster(directory, 3)) {
             cluster.startAll();
@@ -72,7 +98,7 @@ class RaftTcpTest {
     @Test
     void failedBindReleasesStorageAndAllowsTheSameNodeToStart() throws Exception {
         try (RaftTestCluster cluster = new RaftTestCluster(directory, 1)) {
-            InetSocketAddress address = cluster.configs.get(NODE_1).voters().get(NODE_1);
+            InetSocketAddress address = cluster.takeEndpoint(NODE_1);
             try (ServerSocket occupied = new ServerSocket()) {
                 occupied.bind(address);
                 assertThrows(IOException.class, () -> cluster.start(NODE_1));
@@ -92,6 +118,7 @@ class RaftTcpTest {
             long index = cluster.submit(NODE_1, bytes("recover me"));
             cluster.stop(NODE_1);
 
+            cluster.takeEndpoint(NODE_1);
             RaftConfig config = cluster.configs.get(NODE_1);
             var failure = new AssertionError("recovery listener failed");
             assertSame(failure, assertThrows(AssertionError.class, () -> {
@@ -180,7 +207,7 @@ class RaftTcpTest {
             RaftConfig config = cluster.configs.get(NODE_1).electionTimeoutMillis(650, 800);
             cluster.configs.get(NODE_2).electionTimeoutMillis(1200, 1450);
             cluster.configs.get(NODE_3).electionTimeoutMillis(2200, 2500);
-            RaftNode local = config.commandHandler(machine).onApplied(machine::afterApplied).onLeadership(state -> {
+            config.commandHandler(machine).onApplied(machine::afterApplied).onLeadership(state -> {
                 machine.onLeadership(state);
                 if (state.role() == RaftRole.FOLLOWER && pauseAfterDemotion.compareAndSet(true, false)) {
                     demoted.countDown();
@@ -191,8 +218,8 @@ class RaftTcpTest {
                         throw new AssertionError(failure);
                     }
                 }
-            }).build();
-            cluster.nodes.put(NODE_1, local);
+            });
+            RaftNode local = cluster.startConfigured(NODE_1);
             cluster.machines.put(NODE_1, machine);
             cluster.start(NODE_2);
             cluster.start(NODE_3);
@@ -336,6 +363,7 @@ class RaftTcpTest {
             var runningNode = new AtomicReference<RaftNode>();
             var applying = new CountDownLatch(1);
             var finishApplication = new CountDownLatch(1);
+            cluster.takeEndpoint(NODE_1);
             try (RaftNode node = cluster.configs.get(NODE_1).commandHandler(machine).onLeadership(machine::onLeadership).onApplied(event -> {
                 machine.afterApplied(event);
                 applying.countDown();
@@ -472,7 +500,7 @@ class RaftTcpTest {
     void ignoresUnmatchedRepliesAndReconnectsAfterRpcDeadline() throws Exception {
         try (RaftTestCluster cluster = new RaftTestCluster(directory, 3); ServerSocket peer = new ServerSocket()) {
             RaftConfig config = cluster.configs.get(NODE_1);
-            peer.bind(config.voters().get(NODE_2));
+            peer.bind(cluster.takeEndpoint(NODE_2));
             peer.setSoTimeout(5000);
             cluster.start(NODE_1);
             RaftNode node = cluster.nodes.get(NODE_1);
@@ -516,7 +544,7 @@ class RaftTcpTest {
             try (RaftStore store = openStore(config)) {
                 store.saveTerm(1, null);
             }
-            peer.bind(config.voters().get(NODE_2));
+            peer.bind(cluster.takeEndpoint(NODE_2));
             peer.setSoTimeout(5000);
             cluster.start(NODE_1);
             try (Socket connection = peer.accept()) {
@@ -547,7 +575,7 @@ class RaftTcpTest {
                 var inherited = new RaftLogEntryRecord(1, bytes("inherited"));
                 store.splice(1, Collections.nCopies(inheritedCount, inherited), 0);
             }
-            peer.bind(config.voters().get(NODE_2));
+            peer.bind(cluster.takeEndpoint(NODE_2));
             peer.setSoTimeout(5000);
             cluster.start(NODE_1);
             try (Socket connection = peer.accept()) {
