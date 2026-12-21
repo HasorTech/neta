@@ -20,5 +20,6 @@ module net.hasor.neta.handler.codec {
     exports net.hasor.neta.codec.http.multipart;
     exports net.hasor.neta.codec.http.headers;
     exports net.hasor.neta.codec.http.routing;
+    exports net.hasor.neta.codec.http.sse;
     exports net.hasor.neta.codec.http.websocket;
 }

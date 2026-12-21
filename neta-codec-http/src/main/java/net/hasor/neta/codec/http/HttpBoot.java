@@ -27,6 +27,10 @@ import net.hasor.neta.codec.http.h3.Http3ConnectionHandler;
 import net.hasor.neta.codec.http.h3.Http3Context;
 import net.hasor.neta.codec.http.h3.Http3Settings;
 import net.hasor.neta.codec.http.routing.*;
+import net.hasor.neta.codec.http.sse.SseDecoder;
+import net.hasor.neta.codec.http.sse.SseDuplex;
+import net.hasor.neta.codec.http.sse.SseEvent;
+import net.hasor.neta.codec.http.sse.SseHttpApplication;
 import net.hasor.neta.codec.http.websocket.*;
 import net.hasor.neta.codec.ssl.SslContext;
 import net.hasor.neta.codec.ssl.SslHandshakeEvent;
@@ -34,7 +38,7 @@ import static net.hasor.neta.codec.http.routing.HttpRouteKey.*;
 
 /**
  * Assembles HTTP/1.1 connections and HTTP/2 or HTTP/3 stream pipelines. The application
- * receives HTTP objects or, after a successful handshake, WebSocket frames or messages. Configure HTTP/3 TLS on the QUIC transport.
+ * receives HTTP objects, SSE events or, after a successful handshake, WebSocket frames or messages. Configure HTTP/3 TLS on the QUIC transport.
  * A built initializer can be reused across connections.
  */
 public final class HttpBoot {
@@ -110,6 +114,8 @@ public final class HttpBoot {
         private       Http3Settings                 http3;
         private       WebSocketSettings             ws;
         private       ProtoInitializer              http;
+        private       ProtoInitializer              sse;
+        private       int                           maxEventBytes     = SseDecoder.DEFAULT_MAX_EVENT_BYTES;
         private       ProtoInitializer              socket;
         private final Map<String, ProtoInitializer> protocols         = new LinkedHashMap<>();
         private       HttpBodyCoding[]              compression;
@@ -249,6 +255,34 @@ public final class HttpBoot {
         }
 
         /**
+         * Register the SSE branch and enable SSE routing. Without this callback, event streams remain ordinary HTTP.
+         * Select the application after the initial headers, before forwarding any body chunks.
+         * On the server, requests explicitly accepting text/event-stream retain their HTTP object stream.
+         * With onHttp configured, a higher-weight alternative selects HTTP. Ties favor explicit SSE.
+         * Sending the first {@link SseEvent} starts a 200 response. Send {@link LastHttpContent}
+         * to finish it. Copy the request stream ID to each outgoing object for HTTP/2.
+         * Clients send ordinary HTTP requests and receive events for 200 text/event-stream responses.
+         * Each SSE branch uses {@link SseDuplex} for the response body only.
+         * Other messages continue to onHttp, or pass through unchanged if no handler is registered.
+         */
+        public T onSse(ProtoInitializer application) {
+            return onSse(SseDecoder.DEFAULT_MAX_EVENT_BYTES, application);
+        }
+
+        /** Enable SSE with a maximum inbound event block length in bytes. */
+        public T onSse(int maxEventBytes, ProtoInitializer application) {
+            if (this.sse != null) {
+                throw new IllegalArgumentException("Duplicate SSE application");
+            }
+            if (maxEventBytes < 1) {
+                throw new IllegalArgumentException("maxEventBytes must be positive");
+            }
+            this.sse = Objects.requireNonNull(application);
+            this.maxEventBytes = maxEventBytes;
+            return self();
+        }
+
+        /**
          * Default application for sessions without a matching named branch.
          * Receives frames unless WebSocketSettings.messageMode is enabled.
          */
@@ -274,10 +308,11 @@ public final class HttpBoot {
 
         public ProtoInitializer build() {
             boolean hasWebSocket = this.socket != null || !this.protocols.isEmpty();
-            if (this.http == null && !hasWebSocket) {
-                throw new IllegalStateException("Expected http or webSocket application");
+            boolean hasHttp = this.http != null || this.sse != null;
+            if (!hasHttp && !hasWebSocket) {
+                throw new IllegalStateException("Expected http, sse or webSocket application");
             }
-            if (!this.server && this.http == null && this.http1 != null && this.http1.h2c()) {
+            if (!this.server && !hasHttp && this.http1 != null && this.http1.h2c()) {
                 throw new IllegalStateException("h2c requires an HTTP upgrade request");
             }
             if (this.ws != null && !hasWebSocket) {
@@ -297,6 +332,8 @@ public final class HttpBoot {
         private final ProtoConfig            queues;
         private final HttpBodyCodingDuplex   compression;
         private final ProtoInitializer       http;
+        private final ProtoInitializer       sse;
+        private final int                    maxEventBytes;
         private final ProtoInitializer       socket;
         private final WebSocketSettings      ws;
 
@@ -305,6 +342,8 @@ public final class HttpBoot {
             this.queues = builder.queues;
             this.compression = builder.compression == null ? null : new HttpBodyCodingDuplex(builder.maxDecodedBytes, builder.decodedChunkBytes, builder.compression);
             this.http = builder.http;
+            this.sse = builder.sse;
+            this.maxEventBytes = builder.maxEventBytes;
             this.http1Settings = builder.http1 == null ? new Http1Settings() : new Http1Settings(builder.http1);
             this.h1 = builder.h1 || (!builder.h2 && builder.http3 == null);
             this.h2 = builder.h2 || this.http1Settings.h2c();
@@ -486,7 +525,7 @@ public final class HttpBoot {
             // Extended CONNECT is only valid on a request stream. Push streams carry HTTP only.
             if (((QuicStreamChannel) ctx.getChannel()).isBidi()) {
                 application(ctx, ProtoConfig.DEFAULT);
-            } else if (this.http != null) {
+            } else if (this.http != null || this.sse != null) {
                 httpApplication(ctx, ProtoConfig.DEFAULT);
             }
         }
@@ -495,7 +534,11 @@ public final class HttpBoot {
             if (this.compression != null) {
                 ctx.addLast("http-body-coding", queues, this.compression);
             }
-            this.http.config(ctx);
+            if (this.sse == null) {
+                this.http.config(ctx);
+            } else {
+                new SseHttpApplication(this.server, queues, this.http, this.sse, this.maxEventBytes).config(ctx);
+            }
         }
 
         private void application(ProtoBuildContext ctx, ProtoConfig queues) {
@@ -512,7 +555,7 @@ public final class HttpBoot {
                     } else {
                         b.addLast("ws-upgrade", queues, new WebSocketClientUpgradeRouteDuplex(control, this.ws, BRANCH_SOCKET));
                     }
-                    if (this.http != null) {
+                    if (this.http != null || this.sse != null) {
                         httpApplication(b, queues);
                     } else {
                         b.addLastDecoder("ws-only", queues, new WebSocketOnly(this.server));

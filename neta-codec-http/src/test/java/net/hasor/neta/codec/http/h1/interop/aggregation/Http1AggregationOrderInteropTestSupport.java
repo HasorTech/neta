@@ -265,7 +265,7 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
                 request.release();
             }
             if (!this.errors.isEmpty()) {
-                throw new AssertionError("Unexpected peer failure during connection cleanup", this.errors.peek());
+                throw new AssertionError("Unexpected peer failure during connection cleanup on port " + this.port, this.errors.peek());
             }
         }
     }

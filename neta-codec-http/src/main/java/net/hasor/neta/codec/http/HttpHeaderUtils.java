@@ -15,6 +15,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.codec.http.headers.HttpDate;
 import net.hasor.neta.codec.http.headers.HttpFieldSyntax;
 import net.hasor.neta.codec.http.headers.HttpMediaType;
+import net.hasor.neta.codec.http.headers.HttpNegotiation;
 
 /** Reads, normalizes, and validates HTTP header fields independently of codec state. */
 public final class HttpHeaderUtils implements HttpHeaderNames {
@@ -234,84 +235,12 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
 
     /** Checks the syntax of any weight parameters in one representation preference field line. */
     public static boolean hasValidNegotiationWeights(String value) {
-        int parameter = -1;
-        boolean seenWeight = false;
-        for (int i = 0; i <= value.length(); i++) {
-            char ch = i == value.length() ? ',' : value.charAt(i);
-            if (ch == '"') {
-                i = negotiationQuotedEnd(value, i + 1);
-                if (i == value.length()) {
-                    return false;
-                }
-            } else if (ch == ';' || ch == ',') {
-                if (parameter >= 0) {
-                    int start = parameter;
-                    int end = i;
-                    while (start < end && isNegotiationOws(value.charAt(start))) {
-                        start++;
-                    }
-                    while (end > start && isNegotiationOws(value.charAt(end - 1))) {
-                        end--;
-                    }
-                    if (isNegotiationWeightParameter(value, start, end)) {
-                        if (seenWeight || start + 1 == end || value.charAt(start + 1) != '=' || !validNegotiationWeight(value, start + 2, end)) {
-                            return false;
-                        }
-                        seenWeight = true;
-                    }
-                }
-                if (ch == ',') {
-                    parameter = -1;
-                    seenWeight = false;
-                } else {
-                    parameter = i + 1;
-                }
-            }
-        }
-        return true;
+        return HttpNegotiation.hasValidWeights(value);
     }
 
-    private static int negotiationQuotedEnd(String value, int start) {
-        for (int i = start; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if (ch == '"') {
-                return i;
-            }
-            if (ch == '\\') {
-                i++;
-            }
-        }
-        return value.length();
-    }
-
-    private static boolean isNegotiationWeightParameter(String value, int start, int end) {
-        if (start == end || (value.charAt(start) != 'q' && value.charAt(start) != 'Q')) {
-            return false;
-        }
-        return start + 1 == end || value.charAt(start + 1) == '=' || isNegotiationOws(value.charAt(start + 1));
-    }
-
-    private static boolean validNegotiationWeight(String value, int start, int end) {
-        int length = end - start;
-        if (length == 0 || length > 5) {
-            return false;
-        }
-        char whole = value.charAt(start);
-        if ((whole != '0' && whole != '1') || (length > 1 && value.charAt(start + 1) != '.')) {
-            return false;
-        }
-        char largestDigit = whole == '1' ? '0' : '9';
-        for (int i = start + 2; i < end; i++) {
-            char digit = value.charAt(i);
-            if (digit < '0' || digit > largestDigit) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isNegotiationOws(char ch) {
-        return ch == ' ' || ch == '\t';
+    /** Matches an explicit Accept media type with positive weight, ignoring wildcards. */
+    public static boolean explicitlyAccepts(String value, String mediaType) {
+        return !StringUtils.isEmpty(value) && !StringUtils.isEmpty(mediaType) && HttpNegotiation.parse(value).explicitQuality(mediaType) > 0;
     }
 
     // Authentication challenges
@@ -630,67 +559,6 @@ public final class HttpHeaderUtils implements HttpHeaderNames {
     }
 
     // Content coding
-
-    static HttpBodyCoding selectContentCoding(HttpHeaders headers, Set<HttpBodyCoding> enabled) {
-        int gzip = -1;
-        int deflate = -1;
-        int wildcard = -1;
-        int identity = -1;
-        for (String field : headers.getValues(ACCEPT_ENCODING)) {
-            for (String item : StringUtils.split(field, ',')) {
-                int semi = item.indexOf(';');
-                String token = StringUtils.strip(semi < 0 ? item : item.substring(0, semi), " \t");
-                int weight = semi < 0 ? 1000 : contentCodingQuality(StringUtils.strip(item.substring(semi + 1), " \t"));
-                HttpBodyCoding coding = HttpBodyCoding.fromToken(token);
-                if (coding == HttpBodyCoding.GZIP) {
-                    gzip = Math.max(gzip, weight);
-                } else if (coding == HttpBodyCoding.DEFLATE) {
-                    deflate = Math.max(deflate, weight);
-                } else if (StringUtils.equals("*", token)) {
-                    wildcard = Math.max(wildcard, weight);
-                } else if (StringUtils.equalsIgnoreCase(HttpHeaderValues.IDENTITY, token)) {
-                    identity = Math.max(identity, weight);
-                }
-            }
-        }
-
-        gzip = gzip < 0 ? wildcard : gzip;
-        deflate = deflate < 0 ? wildcard : deflate;
-        if (!enabled.contains(HttpBodyCoding.GZIP)) {
-            gzip = 0;
-        }
-        if (!enabled.contains(HttpBodyCoding.DEFLATE)) {
-            deflate = 0;
-        }
-        int best = Math.max(gzip, deflate);
-        return best <= 0 || best < identity ? null : gzip >= deflate ? HttpBodyCoding.GZIP : HttpBodyCoding.DEFLATE;
-    }
-
-    private static int contentCodingQuality(String parameter) {
-        if (!StringUtils.startsWithIgnoreCase(parameter, "q=")) {
-            return 0;
-        }
-
-        String value = parameter.substring(2);
-        if (value.isEmpty() || value.length() > 5) {
-            return 0;
-        }
-        char first = value.charAt(0);
-        if (first != '0' && first != '1' || value.length() > 1 && value.charAt(1) != '.') {
-            return 0;
-        }
-
-        int weight = (first - '0') * 1000;
-        int place = 100;
-        for (int i = 2; i < value.length(); i++, place /= 10) {
-            int digit = value.charAt(i) - '0';
-            if (digit < 0 || digit > 9 || first == '1' && digit != 0) {
-                return 0;
-            }
-            weight += digit * place;
-        }
-        return weight;
-    }
 
     static long contentCodingInputLength(HttpHeaders headers) {
         String field = StringUtils.strip(headers.getString(CONTENT_LENGTH), " \t");

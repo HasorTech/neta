@@ -22,6 +22,7 @@ dependencies {
     testImplementation "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
     testImplementation "org.bouncycastle:bctls-jdk15on:${property('lib.bouncycastle')}"
     testImplementation "com.squareup.okhttp3:okhttp:${property('lib.okhttp')}"
+    testImplementation "com.squareup.okhttp3:okhttp-sse:${property('lib.okhttp')}"
     testImplementation 'org.java-websocket:Java-WebSocket:1.5.7'
     testImplementation "org.eclipse.jetty:jetty-client:${property('lib.jetty')}"
     testImplementation "org.eclipse.jetty:jetty-server:${property('lib.jetty')}"

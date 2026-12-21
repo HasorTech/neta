@@ -23,6 +23,7 @@ import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.http.HttpBodyCodingDecoder.DecodingStream;
 import net.hasor.neta.codec.http.h2.Http2ErrorCode;
 import net.hasor.neta.codec.http.h2.Http2ResetEvent;
+import net.hasor.neta.codec.http.headers.HttpNegotiation;
 
 /** A connection's independently backpressured content-coding directions. */
 final class HttpBodyCodingContext {
@@ -49,7 +50,9 @@ final class HttpBodyCodingContext {
         }
 
         private void remember(Message message, HttpHeaders headers) {
-            Request entry = new Request(message.method, message.version, HttpHeaderUtils.selectContentCoding(headers, this.enabled));
+            var fields = headers.getValues(HttpHeaderNames.ACCEPT_ENCODING);
+            HttpBodyCoding coding = fields.isEmpty() ? null : HttpNegotiation.selectEncoding(fields, this.enabled);
+            Request entry = new Request(message.method, message.version, coding);
             if (message.exchangeId() > 0) {
                 this.streams.put(message.exchangeId(), entry);
             } else {
