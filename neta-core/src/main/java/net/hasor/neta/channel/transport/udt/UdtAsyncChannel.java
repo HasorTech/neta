@@ -425,24 +425,23 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
             return;
         }
 
-        this.context.submitSoTask(new DefaultSoTask() {
-            @Override
-            protected void doWork(int retryCount) {
-                synchronized (UdtAsyncChannel.this) {
-                    try {
-                        if (isOpen())
-                            resumeInput();
-                    } finally {
-                        resumingRead.set(false);
-                    }
-                    if (readDeferred && canDeliver())
-                        resumeReading();
-                }
+        if (!this.context.dispatchReceive(this::resumeOnWorker)) {
+            this.resumingRead.set(false);
+        }
+    }
+
+    private synchronized void resumeOnWorker() {
+        try {
+            if (this.isOpen()) {
+                this.resumeInput();
             }
-        }, this).onFinal(f -> {
-            if (f.getCause() != null || f.isCancelled())
-                this.resumingRead.set(false);
-        });
+        } finally {
+            this.resumingRead.set(false);
+        }
+        // Capacity may have returned while another wake-up was suppressed.
+        if (this.readDeferred && this.canDeliver()) {
+            this.resumeReading();
+        }
     }
 
     private void resumeInput() {
@@ -575,7 +574,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
     @Override
     protected void asyncWrite(NetChannel channel, SoSndContext queue) {
         var task = new UdtWriteTask(channel, queue, this);
-        this.context.submitSoTask(task, this).onFinal(f -> {
+        this.context.submitWrite(task, this).onFinal(f -> {
             if (f.getCause() != null || f.isCancelled()) {
                 var failure = new SoSndException("UDT write failed", f.getCause());
                 queue.purge(failure);

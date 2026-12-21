@@ -13,6 +13,34 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class SoTaskExecutorSchedulingTest extends SoTaskExecutorTestSupport {
     @Test
+    @Timeout(10)
+    public void writeRetriesStayOnIoThreads() throws Exception {
+        SoContextService context = WriteRetryTestHelper.createContextService();
+        AtomicInteger attempts = new AtomicInteger();
+        try {
+            Future<Void> sent = context.submitWrite(new DefaultSoTask() {
+                @Override
+                protected void doWork(int retry) {
+                    assertTrue(NetChannel.isCurrentThreadInIoThread());
+                    assertEquals(retry, attempts.getAndIncrement());
+                    if (retry == 0) {
+                        this.continueTask();
+                    } else if (retry == 1) {
+                        this.delayTask(5, TimeUnit.MILLISECONDS);
+                    } else {
+                        this.finishTask();
+                    }
+                }
+            }, null);
+            sent.get(3, TimeUnit.SECONDS);
+            assertEquals(3, attempts.get());
+        } finally {
+            context.shutdown();
+        }
+        assertFalse(context.dispatchReceive(() -> fail("receive accepted after shutdown")));
+    }
+
+    @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void earlierDeadlineWakesSchedulerAndDoesNotRunOnTimerThread() throws Exception {
         try (Fixture fixture = new Fixture()) {

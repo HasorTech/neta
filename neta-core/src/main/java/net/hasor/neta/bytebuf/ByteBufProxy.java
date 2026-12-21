@@ -14,7 +14,7 @@ import java.util.Objects;
 
 /**
  * Transparent {@link ByteBuf} proxy that forwards every operation to a target
- * buffer.
+ * buffer. In-place operations return the proxy so chained calls preserve the view.
  * <p>
  * This class is the simplest delegation layer in the bytebuf package: it does
  * not introduce new storage, new indexes, or new lifecycle rules. Subclasses
@@ -35,6 +35,11 @@ public class ByteBufProxy implements ByteBuf {
 
     public ByteBufProxy(ByteBuf target) {
         this.target = Objects.requireNonNull(target);
+    }
+
+    @Override
+    public boolean isLast() {
+        return this.target.isLast();
     }
 
     @Override
@@ -94,7 +99,8 @@ public class ByteBufProxy implements ByteBuf {
 
     @Override
     public ByteBuf order(ByteOrder newOrder) {
-        return this.target.order(newOrder);
+        this.target.order(newOrder);
+        return this;
     }
 
     @Override
@@ -171,17 +177,20 @@ public class ByteBufProxy implements ByteBuf {
 
     @Override
     public ByteBuf markReader() {
-        return this.target.markReader();
+        this.target.markReader();
+        return this;
     }
 
     @Override
     public ByteBuf markWriter() {
-        return this.target.markWriter();
+        this.target.markWriter();
+        return this;
     }
 
     @Override
     public ByteBuf flush() throws IOException {
-        return this.target.flush();
+        this.target.flush();
+        return this;
     }
 
     @Override
@@ -191,22 +200,26 @@ public class ByteBufProxy implements ByteBuf {
 
     @Override
     public ByteBuf resetReader() {
-        return this.target.resetReader();
+        this.target.resetReader();
+        return this;
     }
 
     @Override
     public ByteBuf resetWriter() {
-        return this.target.resetWriter();
+        this.target.resetWriter();
+        return this;
     }
 
     @Override
     public ByteBuf skipReadableBytes(int length) {
-        return this.target.skipReadableBytes(length);
+        this.target.skipReadableBytes(length);
+        return this;
     }
 
     @Override
     public ByteBuf skipWritableBytes(int length) {
-        return this.target.skipWritableBytes(length);
+        this.target.skipWritableBytes(length);
+        return this;
     }
 
     @Override

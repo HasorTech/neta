@@ -21,26 +21,8 @@ import net.hasor.neta.channel.*;
 /**
  * TCP receive-side {@link CompletionHandler} that continuously maintains the asynchronous read loop
  * for a single {@link TcpAsyncChannel}.
- * <p>After a read completes, it copies the bytes from the reusable swap buffer into a fresh
- * {@link ByteBuf}, forwards that data into the channel pipeline, and arms the next read when
- * the receive path has capacity.
- * <p><b>Read flow:</b>
- * <pre>
- *   TcpAsyncChannel.read(rcvSwapBuffer, ...)
- *                  ▼
- *       completed(bytesRead, ctx)
- *       ┌──────────┼──────────────┐
- *       ▼          ▼              ▼
- *   result > 0   result == 0   result < 0
- *       │          │              └── local shutdownInput or remote EOF
- *       │          │                     -> SoInputCloseEvent -> final drain
- *       │          └── emit ByteBuf.EMPTY
- *       │              -> continue read()
- *       ├── swapBuffer -> ByteBuf
- *       ├── update receive metrics
- *       ├── notifyRcvSingle(...) / notifyRcvChannelData(...)
- *       └── continue read()
- * </pre>
+ * <p>The I/O thread copies the completed read out of the native swap buffer. A worker
+ * delivers the bytes and only then arms the next read. This also orders EOF after data.
  * <p><b>Error handling:</b> this handler normalizes read timeout,
  * connect timeout, and channel-close edge cases into Neta's {@link SoException} hierarchy before
  * reporting them to {@link SoContextService}.
@@ -226,9 +208,8 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
             canRead = !this.closed && !this.netChannel.isClose() && !this.netChannel.isShutdownInput();
         }
 
-        if (canRead) {
-            // Read rechecks admission after any enclosing pipeline call has left the channel lock.
-            this.context.submitSoTask(new SimpleTask(this::read), null).onFailed(failure -> this.netChannel.closeNow());
+        if (canRead && !this.context.dispatchReceive(this::read)) {
+            this.netChannel.closeNow();
         }
     }
 
@@ -243,85 +224,105 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
             return;
         }
 
+        // Native ownership ends after the copy. Keep readActive until the worker delivers
+        // the bytes, so shutdownInput cannot publish EOF ahead of a queued receive.
+        ByteBuf data;
+        try {
+            if (this.closed) {
+                this.endRead(false);
+                return;
+            }
+            data = this.copyRead(result);
+        } catch (Throwable e) {
+            this.endRead(false);
+            this.stopIdleTask();
+            this.finishInputShutdown(e);
+            context.notifyRcvChannelException(this.channelId, true, new SoRcvException(e.getMessage(), e));
+            return;
+        } finally {
+            this.swap.release();
+        }
+
+        if (!context.dispatchReceive(() -> this.deliverRead(data))) {
+            if (data != null) {
+                data.release();
+            }
+            this.endRead(false);
+            this.finishInputShutdown(new SoCloseException("Receive executor closed"));
+            if (!this.closed && this.netChannel != null) {
+                this.netChannel.closeNow();
+            }
+        }
+    }
+
+    private ByteBuf copyRead(int result) {
+        if (result < 0) {
+            this.stopIdleTask();
+            return null;
+        }
+        if (result == 0) {
+            return ByteBuf.EMPTY;
+        }
+        if (this.readIdleTask != null) {
+            this.readIdleTask.lastReadNanos = System.nanoTime();
+        }
+        if (this.context.getConfig().isPrintLog()) {
+            logger.info("rcv(" + this.channelId + ") [TCP-READ] bytes=" + result);
+        }
+
+        this.swap.buffer.flip();
+        ByteBuf data = this.allocator.buffer(result);
+        try {
+            data.writeBuffer(this.swap.buffer);
+            data.markWriter();
+            this.monitor.updateRcvCounter(result);
+            return data;
+        } catch (Throwable e) {
+            data.release();
+            throw e;
+        }
+    }
+
+    private void endRead(boolean nextRead) {
+        synchronized (this.readControl) {
+            this.readActive = false;
+            this.readEnded = !nextRead || this.channel.isReadShutdownRequested();
+        }
+    }
+
+    private void deliverRead(ByteBuf data) {
         boolean nextRead = false;
         try {
-            if (!this.closed) {
-                this.readCompleted(result, context);
-                nextRead = result >= 0;
+            if (data != null) {
+                if (this.closed) {
+                    data.release();
+                } else {
+                    if (this.netChannel != null) {
+                        this.netChannel.notifyRcvSingle(data);
+                    } else {
+                        this.context.notifyRcvChannelData(this.channelId, data);
+                    }
+                    nextRead = true;
+                }
             }
         } catch (Throwable e) {
             this.stopIdleTask();
-            this.context.notifyRcvChannelException(this.channelId, true, new SoRcvException(e.getMessage(), e));
+            SoException cause = e instanceof SoException se ? se : new SoRcvException(e.getMessage(), e);
+            this.context.notifyRcvChannelException(this.channelId, true, cause);
         } finally {
-            this.swap.release();
-            synchronized (this.readControl) {
-                this.readActive = false;
-                this.readEnded = !nextRead || this.channel.isReadShutdownRequested();
-            }
+            this.endRead(nextRead);
         }
 
         if (this.channel.isReadShutdownRequested()) {
             this.finishInputShutdown(this.closed ? new SoCloseException("Transport closed during input shutdown") : null);
-        } else if (result < 0 && !this.closed) {
-            // EOF is published only after the callback has released its native buffer ownership.
+        } else if (data == null && !this.closed) {
             try {
                 this.netChannel.notifyInputClosed();
             } catch (Throwable e) {
                 this.context.notifyRcvChannelException(this.channelId, true, new SoInputCloseException("Input close failed", e));
             }
-        }
-        if (nextRead) {
+        } else if (nextRead) {
             this.read();
-        }
-    }
-
-    private void readCompleted(int result, SoContextService context) {
-        boolean printLog = this.context.getConfig().isPrintLog();
-        if (result > 0) {
-            if (this.readIdleTask != null) {
-                this.readIdleTask.lastReadNanos = System.nanoTime();
-            }
-            if (printLog) {
-                logger.info("rcv(" + this.channelId + ") [TCP-READ] bytes=" + result);
-            }
-
-            // Copy the data from the swap buffer into the receive buffer.
-            ((Buffer) this.swap.buffer).flip();
-            ByteBuf byteBuf = this.allocator.buffer(result);
-            try {
-                byteBuf.writeBuffer(this.swap.buffer);
-                byteBuf.markWriter();
-            } catch (Throwable e) {
-                byteBuf.release();
-                throw e;
-            }
-            if (this.closed) {
-                byteBuf.release();
-                return;
-            }
-
-            this.monitor.updateRcvCounter(result);
-
-            // Fast path: direct call that bypasses ConcurrentHashMap lookup and varargs allocation.
-            if (this.netChannel != null) {
-                try {
-                    this.netChannel.notifyRcvSingle(byteBuf);
-                } catch (Throwable e) {
-                    SoException ee = e instanceof SoException ? (SoException) e : new SoRcvException(e.getMessage(), e);
-                    this.context.notifyRcvChannelException(this.channelId, true, ee);
-                }
-            } else {
-                this.context.notifyRcvChannelData(this.channelId, byteBuf);
-            }
-
-        } else if (result == 0) {
-            if (printLog) {
-                logger.info("rcv(" + this.channelId + ") empty");
-            }
-
-            this.context.notifyRcvChannelData(this.channelId, ByteBuf.EMPTY);
-        } else {
-            this.stopIdleTask();
         }
     }
 
@@ -356,10 +357,7 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
             }
         } finally {
             this.swap.release();
-            synchronized (this.readControl) {
-                this.readActive = false;
-                this.readEnded = !nextRead || this.channel.isReadShutdownRequested();
-            }
+            this.endRead(nextRead);
         }
 
         if (!nextRead || this.channel.isReadShutdownRequested()) {

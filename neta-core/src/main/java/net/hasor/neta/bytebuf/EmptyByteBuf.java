@@ -17,6 +17,11 @@ final class EmptyByteBuf implements ByteBuf {
     private       ByteOrder byteOrder = ByteOrder.BIG_ENDIAN;
 
     @Override
+    public boolean isLast() {
+        return this == ByteBuf.LAST;
+    }
+
+    @Override
     public ByteBufAllocator alloc() {
         return null;
     }

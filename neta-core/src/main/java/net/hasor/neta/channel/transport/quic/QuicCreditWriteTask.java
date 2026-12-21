@@ -27,7 +27,7 @@ abstract class QuicCreditWriteTask extends DefaultSoTask {
     }
 
     final <T> void submit(SoContextService context, T owner, Consumer<Future<T>> finished) {
-        context.submitSoTask(this, owner).onFinal(submission -> {
+        context.submitWrite(this, owner).onFinal(submission -> {
             Future<Void> waiting = this.parked;
             this.parked = null;
             if (submission.getCause() != null || submission.isCancelled()) {

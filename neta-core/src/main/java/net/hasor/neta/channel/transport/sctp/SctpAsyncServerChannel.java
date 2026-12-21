@@ -9,68 +9,40 @@ package net.hasor.neta.channel.transport.sctp;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
-import java.nio.channels.Selector;
-import java.util.Iterator;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
-import com.sun.nio.sctp.MessageInfo;
+import java.util.concurrent.ConcurrentHashMap;
 import com.sun.nio.sctp.SctpServerChannel;
-import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.bytebuf.ByteBufAllocator;
-import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
 
 /**
  * Selector-driven server-side transport implementation built on the JDK SCTP API.
- * <p>The server owns a listening {@link SctpServerChannel}, accepts native SCTP sockets,
- * registers them for read events, and lazily creates the corresponding framework-level
- * {@link SctpChannel} wrapper when data is first received.
- * <p><b>Runtime structure:</b>
- * <pre>
- *   SctpServerChannel (listening socket)
- *          |
- *          +--> accept native SctpChannel
- *                    |
- *                    +--> SelectionKey.attach(framework SctpChannel)
- *                    +--> receive MessageInfo and payload
- *                    +--> wrap as SctpMessage
- *                    +--> notifyRcvChannelData(...)
- * </pre>
- * <p>The selector loop reuses a single receive buffer and
- * copies data into a new {@link ByteBuf} before it enters the protocol pipeline.
- * <p>This transport depends on {@code com.sun.nio.sctp} and is therefore available only when both
- * the JDK and the operating system provide SCTP support.
+ * The manager accepts associations and reads their fragments on its shared selector.
+ * Each association resumes reading after worker dispatch.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  * @see SctpAsyncChannel
  * @see SctpSoConfig
  */
 class SctpAsyncServerChannel implements AsyncServerChannel {
-    private static final Logger                      logger = Logger.getLogger(SctpAsyncServerChannel.class);
-    private final        long                        channelId;
-    private final        SctpServerChannel           channel;
-    private final        Selector                    selector;
-    private final        SoContextService            context;
-    private final        InetSocketAddress           listenAddr;
-    private final        SctpSoConfig                soConfig;
-    //
-    private final        ByteBufAllocator            bufAllocator;
-    private final        AtomicReference<ByteBuffer> receiveBuffer;
+    private static final Logger                            logger  = Logger.getLogger(SctpAsyncServerChannel.class);
+    private final        long                              channelId;
+    private final        SctpServerChannel                 channel;
+    private final        SoContextService                  context;
+    private final        InetSocketAddress                 listenAddr;
+    private final        SctpSoConfig                      soConfig;
+    private final        SctpReader                        reader;
+    private final        Set<com.sun.nio.sctp.SctpChannel> pending = ConcurrentHashMap.newKeySet();
 
     SctpAsyncServerChannel(long channelId, SctpServerChannel channel, SoContext context, SocketAddress listenAddr, SoConfig soConfig) throws IOException {
         this.channelId = channelId;
         this.channel = channel;
-        this.selector = Selector.open();
         this.context = (SoContextService) context;
         this.listenAddr = (InetSocketAddress) listenAddr;
         this.soConfig = (SctpSoConfig) soConfig;
-        this.bufAllocator = this.context.getByteBufAllocator();
-        this.receiveBuffer = new AtomicReference<>(this.bufAllocator.jvmBuffer(SctpSoConfigUtils.getRcvPacketSize(this.soConfig)));
+        this.reader = new SctpReader(this.context, channel, this.soConfig);
     }
 
     /**
@@ -101,7 +73,7 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
     }
 
     /**
-     * Close the listening channel, selector, and the reused receive buffer.
+     * Close the listening channel and the reused receive buffer.
      * @throws IOException if an I/O error occurs while closing
      */
     @Override
@@ -112,15 +84,9 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
         try {
             this.channel.close();
         } finally {
-            IOUtils.closeQuietly(this.selector);
-            this.releaseReceiveBuffer();
-        }
-    }
-
-    private void releaseReceiveBuffer() {
-        ByteBuffer buffer = this.receiveBuffer.getAndSet(null);
-        if (buffer != null && ByteBufUtils.CLEANER != null) {
-            ByteBufUtils.CLEANER.freeDirectBuffer(buffer);
+            this.pending.forEach(IOUtils::closeQuietly);
+            this.pending.clear();
+            this.reader.close();
         }
     }
 
@@ -142,7 +108,6 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             this.context.initChannel(listen, false);
             this.channel.bind(this.listenAddr);
             this.channel.configureBlocking(false);
-            this.channel.register(this.selector, SelectionKey.OP_ACCEPT);
 
             localAddr = this.channel.getAllLocalAddresses();
             if (this.listenAddr.getPort() == 0) {
@@ -150,120 +115,54 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
                 InetSocketAddress bound = (InetSocketAddress) localAddr.iterator().next();
                 listen.boundTo(bound.getPort());
             }
+            this.context.watchIo(this.channel, SelectionKey.OP_ACCEPT, key -> this.accept(listen, localAddr));
         } catch (Throwable e) {
             SoBindException ee = e instanceof SoBindException ? (SoBindException) e : new SoBindException(e.getMessage(), e);
             this.context.notifyBindChannelException(this.channelId, ee);
             throw ee;
         }
 
-        this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-            this.receiveLoop(listen, localAddr);
-        });
         return listen;
     }
 
-    private void receiveLoop(NetListen listen, Set<SocketAddress> localAddr) {
-        if (!this.channel.isOpen()) {
-            logger.info("accept(" + this.channelId + ") close form local.");
-            this.context.notifyChannelClose(this.channelId, false);
-            return;
-        }
-
+    private void accept(NetListen listen, Set<SocketAddress> addresses) {
         try {
-            if (this.selector.select(100) > 0) {
-                this.receiveData(listen, localAddr);
+            com.sun.nio.sctp.SctpChannel socket = this.channel.accept();
+            if (socket == null) {
+                return;
             }
-        } catch (IOException e) {
-            SoRcvException err = new SoRcvException(e.getMessage(), e);
-            this.context.notifyRcvChannelException(this.channelId, false, err);
-        }
-
-        this.submitTask(new SoDelayTask(0)).onFinal(f -> {
-            this.receiveLoop(listen, localAddr);
-        });
-    }
-
-    private void receiveData(NetListen listen, Set<SocketAddress> localAddr) {
-        Iterator<SelectionKey> it = this.selector.selectedKeys().iterator();
-        while (this.channel.isOpen() && it.hasNext()) {
-            SelectionKey key = it.next();
-            it.remove();
-
+            this.pending.add(socket);
             try {
-                if (key.isAcceptable()) {
-                    SctpServerChannel server = (SctpServerChannel) key.channel();
-                    com.sun.nio.sctp.SctpChannel client = server.accept();
-                    if (client != null) {
-                        client.configureBlocking(false);
-                        client.register(this.selector, SelectionKey.OP_READ);
-                    }
-                } else if (key.isReadable()) {
-                    this.readSocket(listen, localAddr, key);
+                socket.configureBlocking(false);
+                if (this.isOpen()) {
+                    this.context.watchIo(socket, SelectionKey.OP_READ, key -> this.attach(listen, addresses, socket, key));
                 }
-            } catch (Throwable e) {
-                if (this.context.getConfig().isPrintLog()) {
-                    if (e instanceof SoCloseException) {
-                        logger.info("ERROR: AcceptOrReadFailed " + e.getMessage());
-                    } else {
-                        logger.error("ERROR: AcceptOrReadFailed " + e.getMessage(), e);
-                    }
+            } finally {
+                if (!socket.isRegistered() || !this.isOpen()) {
+                    this.pending.remove(socket);
+                    IOUtils.closeQuietly(socket);
                 }
             }
+        } catch (IOException failure) {
+            this.context.notifyRcvChannelException(this.channelId, false, new SoRcvException(failure.getMessage(), failure));
         }
     }
 
-    private void readSocket(NetListen listen, Set<SocketAddress> localAddr, SelectionKey key) throws IOException {
-        com.sun.nio.sctp.SctpChannel socket = (com.sun.nio.sctp.SctpChannel) key.channel();
-        SctpChannel channel = (SctpChannel) key.attachment();
-        if (channel == null) {
-            channel = this.createChannel(listen, localAddr, socket);
+    private void attach(NetListen listen, Set<SocketAddress> addresses, com.sun.nio.sctp.SctpChannel socket, SelectionKey key) {
+        try {
+            SctpChannel channel = this.isOpen() ? this.createChannel(listen, addresses, socket) : null;
             if (channel == null) {
                 IOUtils.closeQuietly(socket);
                 return;
             }
-            // The read key lives as long as this socket and is used only by the selector loop.
-            key.attach(channel);
-        }
-
-        // Closing the listener does not stop an accepted socket's receive or its callbacks.
-        ByteBuffer buffer = this.receiveBuffer.getAndSet(null);
-        if (buffer == null) {
-            return;
-        }
-
-        try {
-            MessageInfo info;
-            do {
-                buffer.clear();
-                info = socket.receive(buffer, channel, SctpNotificationHandler.INSTANCE);
-                if (info == null) {
-                    return;
-                }
-                this.fireRcvData(channel, info, buffer);
-            } while (!info.isComplete() && this.channel.isOpen());
+            this.context.watchIo(socket, SelectionKey.OP_READ, next -> this.reader.read(next, channel));
+            this.reader.read(key, channel);
+        } catch (IOException failure) {
+            IOUtils.closeQuietly(socket);
+            logger.error("SCTP accept failed", failure);
         } finally {
-            // Return ownership before checking close so one of the two paths always frees it.
-            this.receiveBuffer.set(buffer);
-            if (!this.channel.isOpen()) {
-                this.releaseReceiveBuffer();
-            }
+            this.pending.remove(socket);
         }
-    }
-
-    private void fireRcvData(SctpChannel socket, MessageInfo info, ByteBuffer receiveBuffer) {
-        ByteBuf byteBuf = this.bufAllocator.buffer(receiveBuffer.position());
-        receiveBuffer.flip();
-        byteBuf.writeBuffer(receiveBuffer);
-        byteBuf.markWriter();
-
-        int readableBytes = byteBuf.readableBytes();
-        socket.getMonitor().updateRcvCounter(readableBytes);
-        if (logger.isDebugEnabled()) {
-            logger.debug("rcv(" + this.channelId + ") the receive " + readableBytes + " bytes");
-        }
-
-        final SctpMessage message = SctpMessage.of(info, byteBuf);
-        this.context.notifyRcvChannelData(socket.getChannelId(), message);
     }
 
     private SctpChannel createChannel(NetListen listen, Set<SocketAddress> localAddresses, com.sun.nio.sctp.SctpChannel sctpChannel) throws IOException {
@@ -314,9 +213,5 @@ class SctpAsyncServerChannel implements AsyncServerChannel {
             } catch (Exception ignored) {
             }
         }
-    }
-
-    private Future<?> submitTask(DefaultSoTask task) {
-        return this.context.submitSoTask(task, this);
     }
 }

@@ -144,13 +144,12 @@ public class QuicRFCRetryIntegrationTest extends AbstractSoTest {
      */
     @Test
     public void testServerSendsRetryForBadToken() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig cfg = quicConfig();
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, cfg);
+        var address = (InetSocketAddress) listener.getLocalAddr();
         try {
             byte[] serverDcid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN); // 服务端未知 DCID → 新连接
             byte[] clientScid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);
@@ -211,12 +210,11 @@ public class QuicRFCRetryIntegrationTest extends AbstractSoTest {
      */
     @Test
     public void testServerDoesNotRetryOnEmptyToken() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
         try {
             byte[] serverDcid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);
             byte[] clientScid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);

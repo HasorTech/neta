@@ -9,6 +9,7 @@ import java.net.Socket;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -102,6 +103,7 @@ public class TcpReadIdleTest {
     private static final class Endpoint implements AutoCloseable {
         private final Queue<Throwable>              errors      = new ConcurrentLinkedQueue<>();
         private final BlockingQueue<Long>           idle        = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Future<?>>      writes      = new LinkedBlockingQueue<>();
         private final BlockingQueue<Long>           receivedAt  = new LinkedBlockingQueue<>();
         private final CompletableFuture<NetChannel> active      = new CompletableFuture<>();
         private final CompletableFuture<Void>       inputClosed = new CompletableFuture<>();
@@ -158,7 +160,7 @@ public class TcpReadIdleTest {
                             receivedAt.offer(System.nanoTime());
                             byte[] echo = new byte[bytes.readableBytes()];
                             bytes.readBytes(echo);
-                            context.sendData(echo).onFailed(f -> errors.add(f.getCause()));
+                            writes.offer(context.sendData(echo));
                         } finally {
                             bytes.release();
                         }
@@ -196,6 +198,10 @@ public class TcpReadIdleTest {
             peer.getOutputStream().write(value);
             peer.getOutputStream().flush();
             assertEquals(value, peer.getInputStream().read());
+            // The peer may read the byte before the local write callback runs.
+            Future<?> sent = this.writes.poll(3, TimeUnit.SECONDS);
+            assertNotNull(sent);
+            sent.get(3, TimeUnit.SECONDS);
         }
 
         @Override

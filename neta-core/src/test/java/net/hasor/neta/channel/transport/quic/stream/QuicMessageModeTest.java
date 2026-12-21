@@ -45,8 +45,6 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeClientServerEcho() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
@@ -55,7 +53,7 @@ public class QuicMessageModeTest extends AbstractSoTest {
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> {
                         ReceivedMessage received = ReceivedMessage.from((QuicMessage) data.getData());
@@ -63,13 +61,14 @@ public class QuicMessageModeTest extends AbstractSoTest {
                         ((QuicChannel) data.getSource()).sendData(QuicMessage.of(received.streamId, toBuffer("echo:" + received.text), false));
                     });
                 }
-            }, quicCfg).onAccept(ch -> {
+            }, quicCfg);
+            listener.onAccept(ch -> {
                 if (ch instanceof QuicChannel) {
                     serverConnRef.compareAndSet(null, (QuicChannel) ch);
                 }
             });
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> clientRcvData.add(ReceivedMessage.from((QuicMessage) data.getData())));
                 }
@@ -100,21 +99,19 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeMultipleStreamIsolationAndFin() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
         List<ReceivedMessage> serverRcvData = new CopyOnWriteArrayList<>();
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> serverRcvData.add(ReceivedMessage.from((QuicMessage) data.getData())));
                 }
             }, quicCfg);
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             }, quicCfg).get();
 
             long bidiStreamId = client.allocateBidiStreamId();
@@ -142,21 +139,19 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeSameStreamMultipleMessages() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
         List<ReceivedMessage> serverRcvData = new CopyOnWriteArrayList<>();
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> serverRcvData.add(ReceivedMessage.from((QuicMessage) data.getData())));
                 }
             }, quicCfg);
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             }, quicCfg).get();
 
             long streamId = client.allocateBidiStreamId();
@@ -184,21 +179,19 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeZeroLengthFin() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
         List<ReceivedMessage> serverRcvData = new CopyOnWriteArrayList<>();
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> serverRcvData.add(ReceivedMessage.from((QuicMessage) data.getData())));
                 }
             }, quicCfg);
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             }, quicCfg).get();
 
             long streamId = client.allocateUniStreamId();
@@ -218,8 +211,6 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeServerAllocatedStreamPush() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
@@ -227,18 +218,19 @@ public class QuicMessageModeTest extends AbstractSoTest {
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> {
                     });
                 }
-            }, quicCfg).onAccept(ch -> {
+            }, quicCfg);
+            listener.onAccept(ch -> {
                 if (ch instanceof QuicChannel) {
                     serverConnRef.compareAndSet(null, (QuicChannel) ch);
                 }
             });
 
-            neta.connectAsync(address, ctx -> {
+            neta.connectAsync(listener.getLocalAddr(), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> clientRcvData.add(ReceivedMessage.from((QuicMessage) data.getData())));
                 }
@@ -264,19 +256,17 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeSendFailureShouldRecycleMessage() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicChannel) {
                     ctx.getChannel().subscribe(data -> ((QuicMessage) data.getData()).release());
                 }
             }, quicCfg);
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             }, quicCfg).get();
 
             ByteBuf failedBody = toBuffer("failed-send");
@@ -298,16 +288,14 @@ public class QuicMessageModeTest extends AbstractSoTest {
 
     @Test
     public void testMessageModeShouldDisableStreamChannels() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         QuicSoConfig quicCfg = quicConfig().setStreamMode(QuicChannelMode.CHANNEL);
         NetManager neta = new NetManager(globalConf());
 
         try {
-            neta.bind(address, ctx -> {
+            var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             }, quicCfg);
 
-            QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+            QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             }, quicCfg).get();
 
             assertEquals(QuicChannelMode.CHANNEL, client.getStreamMode());

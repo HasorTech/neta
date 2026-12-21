@@ -263,14 +263,9 @@ class UdpWriteLifecycleTest {
         }
 
         @Override
-        public <T> Future<T> submitSoTask(DefaultSoTask task, T result) {
+        public <T> Future<T> submitWrite(DefaultSoTask task, T result) {
             BasicFuture<T> future = new BasicFuture<>();
-            if (task instanceof UdpWriteTask) {
-                this.submissions.add(new Submission<>(task, future, result));
-            } else {
-                task.run();
-                future.completed(result);
-            }
+            this.submissions.add(new Submission<>(task, future, result));
             return future;
         }
 

@@ -7,7 +7,10 @@
  */
 package net.hasor.neta.channel;
 import java.io.Closeable;
+import java.io.IOException;
 import java.net.SocketAddress;
+import java.nio.channels.SelectableChannel;
+import java.nio.channels.SelectionKey;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -53,7 +56,7 @@ public class SoContextService implements SoContext {
     private final Queue<SubscriptionEntry> eventListeners = new ConcurrentLinkedQueue<>();
 
     private final    HashedWheelTimer        globalTimer;
-    private final    ExecutorService         ioExecutor;
+    private final    SoIoExecutor            ioExecutor;
     private final    SoTaskExecutor          eventExecutor;
     private final    ReentrantReadWriteLock  closeSyncLock;
     private final    Map<Long, SoChannel<?>> channelMap;
@@ -85,7 +88,7 @@ public class SoContextService implements SoContext {
             defaultProcess = Math.max(Runtime.getRuntime().availableProcessors() / 4, 1);
         }
         ThreadFactory ioThreadFactory = threadFactory.newFactory(classLoader, "Neta-IO-%s");
-        this.ioExecutor = Executors.newFixedThreadPool(defaultProcess, task -> ioThreadFactory.newThread(() -> {
+        this.ioExecutor = new SoIoExecutor(defaultProcess, task -> ioThreadFactory.newThread(() -> {
             IO_THREAD.set(Boolean.TRUE);
             try {
                 task.run();
@@ -468,6 +471,21 @@ public class SoContextService implements SoContext {
         if (this.globalTimer != null) {
             this.globalTimer.stop();
         }
+    }
+
+    /** Register a non-blocking socket with the manager's shared I/O selector. */
+    public void watchIo(SelectableChannel socket, int operations, Consumer<SelectionKey> ready) throws IOException {
+        this.ioExecutor.watch(socket, operations, ready);
+    }
+
+    /** Keep socket write retries on the I/O executor, including after a timer delay. */
+    public <T> Future<T> submitWrite(DefaultSoTask task, T result) {
+        return this.eventExecutor.submitSoTask(task, result, this.ioExecutor);
+    }
+
+    /** Transfer one receive operation to a worker. On rejection the caller retains ownership. */
+    public boolean dispatchReceive(Runnable receive) {
+        return this.eventExecutor.tryExecute(receive);
     }
 
     /**

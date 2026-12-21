@@ -40,7 +40,29 @@ public interface ByteBuf extends ByteChannel, ReferenceHolder {
     int                 DEFAULT_EXPECT_SCAN_SIZE = 8192;
     ThreadLocal<byte[]> EXPECT_SCAN_BUF          = ThreadLocal.withInitial(() -> new byte[DEFAULT_EXPECT_SCAN_SIZE]);
 
+    /** Reusable empty buffer. The logical stream stays open. */
     ByteBuf EMPTY = new EmptyByteBuf();
+
+    /** Reusable end marker for a stream whose bytes have already been supplied. */
+    ByteBuf LAST = new EmptyByteBuf();
+
+    /**
+     * Marks the final chunk of a logical stream without copying or retaining it.
+     * Ownership passes to the returned buffer. Release it once, as for the original content.
+     * The marker follows the data through the queue and adds no bytes to the wire.
+     */
+    static ByteBuf last(ByteBuf content) {
+        Objects.requireNonNull(content, "content");
+        if (content == EMPTY) {
+            return LAST;
+        }
+        return content.isLast() ? content : new LastByteBuf(content);
+    }
+
+    /** Whether the logical stream ends after all readable bytes in this chunk. */
+    default boolean isLast() {
+        return false;
+    }
 
     /** Wraps a byte array as a ByteBuf. */
     static ByteBuf wrap(byte[] bytes) {

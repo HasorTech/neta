@@ -32,26 +32,25 @@ public class QuicUniStreamSndRcvBadTest extends AbstractSoTest {
         AtomicReference<Throwable> clientError = new AtomicReference<>();
         AtomicReference<Throwable> serverError = new AtomicReference<>();
 
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
 
         // server: codec on stream channels; capture QuicChannel on accept
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
                 ctx.addLast(new StringDuplex());
             }
-        }, quicCfg).onAccept(c -> {
+        }, quicCfg);
+        listener.onAccept(c -> {
             if (c instanceof QuicChannel) {
                 serverConnRef.compareAndSet(null, (QuicChannel) c);
             }
         });
 
         // client: codec + data collection + error capture on the server-pushed stream
-        neta.connectAsync(address, ctx -> {
+        neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -111,13 +110,11 @@ public class QuicUniStreamSndRcvBadTest extends AbstractSoTest {
         AtomicReference<Throwable> serverError = new AtomicReference<>();
         AtomicReference<Throwable> clientError = new AtomicReference<>();
 
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
 
         // server: codec + data collection + error capture on the client-pushed stream
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -134,7 +131,7 @@ public class QuicUniStreamSndRcvBadTest extends AbstractSoTest {
         }, quicCfg);
 
         // client: codec + error capture; capture QuicChannel ref
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, ctx -> {
+        QuicChannel clientConn = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());

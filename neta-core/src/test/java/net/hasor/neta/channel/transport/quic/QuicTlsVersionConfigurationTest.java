@@ -18,7 +18,7 @@ class QuicTlsVersionConfigurationTest extends AbstractSoTest {
     @Test
     void rejectsTls12OnlyOnBothEndpoints() throws Throwable {
         try (NetManager neta = new NetManager(globalConf())) {
-            var address = new InetSocketAddress("127.0.0.1", safePort());
+            var address = new InetSocketAddress("127.0.0.1", 0);
             var invalidServer = config(true, SslProtocol.TLS_v1_2);
             var invalidClient = config(false, SslProtocol.TLS_v1_2);
             IOException bindFailure = assertThrows(IOException.class, () -> neta.bind(address, ctx -> {
@@ -36,7 +36,7 @@ class QuicTlsVersionConfigurationTest extends AbstractSoTest {
     @Test
     void onlyNegotiatesTls13WhenTheConfiguredListAlsoContainsTls12() throws Throwable {
         try (NetManager neta = new NetManager(globalConf())) {
-            var address = new InetSocketAddress("127.0.0.1", safePort());
+            var address = new InetSocketAddress("127.0.0.1", 0);
             var listener = neta.bind(address, ctx -> {
             }, config(true, SslProtocol.TLS_v1_3));
             var connection = (QuicChannel) neta.connectSync(listener.getLocalAddr(), ctx -> {

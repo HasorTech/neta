@@ -55,12 +55,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testServerDiscardsZeroRttWithoutActiveHandshake() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         // ── 1. 构造并发送 0-RTT 包（DCID 从未存在于服务端任何 map 中） ────────
         byte[] unknownDcid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);
@@ -101,12 +100,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testServerIgnoresUnacceptedEarlyPackets() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         // Initial 与 0-RTT 包必须使用同一 DCID，
         // 才能让 0-RTT 在服务端 handshakeMap 中路由到同一握手条目
@@ -164,12 +162,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testServerIgnoresBurstOfEarlyPackets() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         byte[] sharedDcid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);
         byte[] scid = randomBytes(QuicSimplyClient.DEFAULT_CID_LEN);
@@ -221,12 +218,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testServerIgnores0RttWhenTlsDisabled() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         // ── 1. 完成明文握手，获取服务端 CID ─────────────────────────────────
         byte[] serverCid;
@@ -278,12 +274,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testHandshakeCompletesAfterRejectedEarlyPackets() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSslCfg = QuicTlsTestSupport.clientConfig();
         try (QuicSimplyTlsClient tlsClient = new QuicSimplyTlsClient(address, clientSslCfg)) {
@@ -315,12 +310,11 @@ public class QuicRFCRtt0Test extends AbstractSoTest {
 
     @Test
     public void testHandshakeCompletesAfterDuplicateEarlyPackets() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSslCfg = QuicTlsTestSupport.clientConfig();
         try (QuicSimplyTlsClient tlsClient = new QuicSimplyTlsClient(address, clientSslCfg)) {

@@ -116,34 +116,7 @@ class QuicReceiveBackpressureInteropTest {
     @ParameterizedTest
     @EnumSource(value = QuicVersion.class, names = { "V1", "V2" })
     void clientPreservesBytesWhenStreamPipelineFills(QuicVersion version) throws Exception {
-        CompletableFuture<NetChannel> filled = new CompletableFuture<>();
-        CompletableFuture<Throwable> error = new CompletableFuture<>();
-        AtomicReference<ProtoRcvQueue<QuicMessage>> pending = new AtomicReference<>();
-        ProtoConfig limits = new ProtoConfig();
-        limits.setRcvSlotSize(3);
-        ProtoInitializer pipeline = ctx -> ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
-            while (source.hasMore() && destination.hasSlot()) {
-                destination.offerMessage(source.takeMessage());
-            }
-            return ProtoStatus.Next;
-        }).<QuicMessage>nextDecoder("hold", (context, source, destination) -> {
-            pending.set(source);
-            if (source.queueSize() == limits.getRcvSlotSize()) {
-                filled.complete((NetChannel) context.getChannel());
-            }
-            return ProtoStatus.Next;
-        }).nextDecoder(new ProtoHandler<QuicMessage, QuicMessage>() {
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<QuicMessage> source, ProtoSndQueue<QuicMessage> destination) {
-                return ProtoStatus.Next;
-            }
-
-            @Override
-            public ProtoStatus onError(ProtoContext context, Throwable cause, ProtoExceptionHolder holder) {
-                error.complete(cause);
-                return ProtoStatus.Next;
-            }
-        });
+        var receiver = new StreamReceiver();
         var manager = new NetManager();
         var sent = new CompletableFuture<Void>();
         try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var server = KwikEndpoints.server(socket, version)) {
@@ -161,34 +134,10 @@ class QuicReceiveBackpressureInteropTest {
             });
             server.start();
             var config = KwikEndpoints.config(version, false).setStreamMode(QuicChannelMode.STREAM);
-            QuicChannel channel = (QuicChannel) manager.connectAsync(socket.getLocalSocketAddress(), context -> {
-                if (context.getChannel() instanceof QuicStreamChannel) {
-                    pipeline.config(context);
-                }
-            }, config).get(5, TimeUnit.SECONDS);
+            QuicChannel channel = (QuicChannel) manager.connectAsync(socket.getLocalSocketAddress(), receiver::configure, config).get(5, TimeUnit.SECONDS);
             channel.newBidiStreamAsync().get(3, TimeUnit.SECONDS).sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
-            NetChannel stream = filled.get(5, TimeUnit.SECONDS);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (!stream.isReadBackpressured() && System.nanoTime() < deadline) {
-                Thread.sleep(5);
-            }
-            assertTrue(stream.isReadBackpressured());
-            Thread.sleep(300);
-            assertFalse(stream.isClose());
-            int bytes = 0;
-            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (bytes < 30 && System.nanoTime() < deadline) {
-                QuicMessage buffer = pending.get().takeMessage();
-                if (buffer == null) {
-                    Thread.sleep(5);
-                } else {
-                    bytes += buffer.content().readableBytes();
-                    buffer.release();
-                }
-            }
+            receiver.assertRecovery();
             sent.get(3, TimeUnit.SECONDS);
-            assertEquals(30, bytes);
-            assertFalse(error.isDone());
         } finally {
             manager.shutdown();
         }
@@ -197,44 +146,13 @@ class QuicReceiveBackpressureInteropTest {
     @ParameterizedTest
     @EnumSource(value = QuicVersion.class, names = { "V1", "V2" })
     void fullStreamPipelinePreservesAlreadyAdmittedBytes(QuicVersion version) throws Exception {
-        CompletableFuture<NetChannel> filled = new CompletableFuture<>();
-        CompletableFuture<Throwable> error = new CompletableFuture<>();
-        AtomicReference<ProtoRcvQueue<QuicMessage>> pending = new AtomicReference<>();
-        ProtoConfig limits = new ProtoConfig();
-        limits.setRcvSlotSize(3);
-        ProtoInitializer pipeline = ctx -> ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
-            while (source.hasMore() && destination.hasSlot()) {
-                destination.offerMessage(source.takeMessage());
-            }
-            return ProtoStatus.Next;
-        }).<QuicMessage>nextDecoder("hold", (context, source, destination) -> {
-            pending.set(source);
-            if (source.queueSize() == limits.getRcvSlotSize()) {
-                filled.complete((NetChannel) context.getChannel());
-            }
-            return ProtoStatus.Next;
-        }).nextDecoder(new ProtoHandler<QuicMessage, QuicMessage>() {
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<QuicMessage> source, ProtoSndQueue<QuicMessage> destination) {
-                return ProtoStatus.Next;
-            }
-
-            @Override
-            public ProtoStatus onError(ProtoContext context, Throwable cause, ProtoExceptionHolder holder) {
-                error.complete(cause);
-                return ProtoStatus.Next;
-            }
-        });
+        var receiver = new StreamReceiver();
         var settings = KwikEndpoints.config(version, true).setStreamMode(QuicChannelMode.STREAM);
         var manager = new NetManager();
         var sender = Executors.newSingleThreadExecutor();
         QuicClientConnection peer = null;
         try {
-            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), context -> {
-                if (context.getChannel() instanceof QuicStreamChannel) {
-                    pipeline.config(context);
-                }
-            }, settings);
+            var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), receiver::configure, settings);
             peer = KwikEndpoints.client(listener.getListenPort(), version).build();
             peer.connect();
             var remote = peer.createStream(true);
@@ -242,7 +160,70 @@ class QuicReceiveBackpressureInteropTest {
                 sendThirty(remote);
                 return null;
             });
-            NetChannel stream = filled.get(5, TimeUnit.SECONDS);
+            receiver.assertRecovery();
+            sent.get(3, TimeUnit.SECONDS);
+        } finally {
+            if (peer != null) {
+                peer.close();
+            }
+            sender.shutdownNow();
+            manager.shutdown();
+        }
+    }
+
+    private static final class StreamReceiver implements ProtoHandler<QuicMessage, QuicMessage> {
+        private final CompletableFuture<NetChannel> filled  = new CompletableFuture<>();
+        private final CompletableFuture<Void>       drained = new CompletableFuture<>();
+        private final AtomicReference<Throwable>    error   = new AtomicReference<>();
+        private       ProtoRcvQueue<QuicMessage>    pending;
+
+        private void configure(ProtoBuildContext ctx) {
+            if (!(ctx.getChannel() instanceof QuicStreamChannel)) {
+                return;
+            }
+
+            ProtoConfig limits = new ProtoConfig();
+            limits.setRcvSlotSize(3);
+            ctx.<QuicMessage, QuicMessage>withConfig(limits).<QuicMessage>nextDecoder("forward", (context, source, destination) -> {
+                while (source.hasMore() && destination.hasSlot()) {
+                    destination.offerMessage(source.takeMessage());
+                }
+                return ProtoStatus.Next;
+            }).nextDecoder("hold", this).nextDecoder(new ProtoHandler<QuicMessage, QuicMessage>() {
+                @Override
+                public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<QuicMessage> source, ProtoSndQueue<QuicMessage> destination) {
+                    return ProtoStatus.Next;
+                }
+
+                @Override
+                public ProtoStatus onError(ProtoContext context, Throwable cause, ProtoExceptionHolder holder) {
+                    error.compareAndSet(null, cause);
+                    return ProtoStatus.Next;
+                }
+            });
+        }
+
+        @Override
+        public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<QuicMessage> source, ProtoSndQueue<QuicMessage> destination) {
+            if (source.queueSize() == source.getCapacity() && !this.filled.isDone()) {
+                this.pending = source;
+                this.filled.complete((NetChannel) context.getChannel());
+            }
+            return ProtoStatus.Next;
+        }
+
+        @Override
+        public boolean onEvent(ProtoContext context, SoEvent event) {
+            // The test thread consumes this queue. A separate empty FIN can arrive after all 30 bytes.
+            if (event.getData() instanceof SoInputCloseEvent end) {
+                CompletableFuture<Void> finish = end.defer();
+                this.drained.thenRun(() -> finish.complete(null));
+            }
+            return true;
+        }
+
+        private void assertRecovery() throws Exception {
+            NetChannel stream = this.filled.get(5, TimeUnit.SECONDS);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (!stream.isReadBackpressured() && System.nanoTime() < deadline) {
                 Thread.sleep(5);
@@ -250,27 +231,34 @@ class QuicReceiveBackpressureInteropTest {
             assertTrue(stream.isReadBackpressured());
             Thread.sleep(300);
             assertFalse(stream.isClose(), "Backpressure closed the stream after accepting UDP input");
-            assertFalse(error.isDone(), "Pipeline rejected a STREAM frame");
+            assertNull(this.error.get(), "Pipeline rejected a STREAM frame");
+
             int bytes = 0;
-            long receiveDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (bytes < 30 && System.nanoTime() < receiveDeadline) {
-                QuicMessage buffer = pending.get().takeMessage();
-                if (buffer == null) {
+            boolean fin = false;
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!fin && System.nanoTime() < deadline) {
+                QuicMessage message = this.pending.takeMessage();
+                if (message == null) {
                     Thread.sleep(5);
-                } else {
-                    bytes += buffer.content().readableBytes();
-                    buffer.release();
+                    continue;
+                }
+                try {
+                    bytes += message.content().readableBytes();
+                    fin = message.isFin();
+                } finally {
+                    message.release();
                 }
             }
-            sent.get(3, TimeUnit.SECONDS);
+            assertTrue(fin, "Missing FIN");
             assertEquals(30, bytes, "In-flight STREAM data must survive a full pipeline");
-            assertFalse(error.isDone(), "Pipeline failed while resuming");
-        } finally {
-            if (peer != null) {
-                peer.close();
+            this.drained.complete(null);
+
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!stream.isInputClosed() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
             }
-            sender.shutdownNow();
-            manager.shutdown();
+            assertTrue(stream.isInputClosed());
+            assertNull(this.error.get(), "Pipeline failed while resuming");
         }
     }
 

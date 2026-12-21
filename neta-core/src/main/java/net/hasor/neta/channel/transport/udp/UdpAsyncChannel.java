@@ -200,7 +200,7 @@ public class UdpAsyncChannel implements AsyncChannel {
      */
     protected void asyncWrite(NetChannel channel, SoSndContext wContext) {
         UdpWriteTask task = new UdpWriteTask(channel, this.channel, wContext, this.context);
-        this.context.submitSoTask(task, this).onFinal(f -> {
+        this.context.submitWrite(task, this).onFinal(f -> {
             Throwable failure = f.getCause();
             if (failure == null && f.isCancelled()) {
                 failure = new SoCloseException("UDP write task cancelled");

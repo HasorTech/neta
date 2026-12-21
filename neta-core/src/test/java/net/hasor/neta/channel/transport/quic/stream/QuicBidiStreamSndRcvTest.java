@@ -23,6 +23,7 @@ import net.hasor.neta.codec.QuicMessageByteBufDecoder;
 import net.hasor.neta.codec.QuicMessageByteBufDuplex;
 import net.hasor.neta.codec.QuicMessageByteBufEncoder;
 import net.hasor.neta.codec.string.StringDuplex;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -30,6 +31,13 @@ import org.junit.jupiter.api.Test;
  * @author 赵永春 (zyc@hasor.net)
  */
 public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
+    private final NetManager neta = new NetManager(globalConf());
+
+    @AfterEach
+    void closeManager() throws Exception {
+        this.neta.close();
+    }
+
     /**
      * 场景：client 发起单条双向流（bidi）
      * 验证：server 能收到数据并原路回显。
@@ -47,13 +55,10 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         };
 
         // neta
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
 
         // server
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLastDecoder(new QuicMessageByteBufDecoder());
                 ctx.addLastEncoder(new QuicMessageByteBufEncoder());
@@ -63,7 +68,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
             }
         }, quicCfg);
         // client
-        QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+        QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -81,8 +86,6 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         assert clientRcvData.size() == 1;
         assert StringUtils.equals("hello", serverRcvData.get(0)) : "Server expected 'hello', got: '" + serverRcvData.get(0) + "'";
         assert StringUtils.equals("echo:hello", clientRcvData.get(0)) : "Client expected 'hello', got: '" + clientRcvData.get(0) + "'";
-
-        neta.shutdown();
     }
 
     /**
@@ -106,13 +109,10 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         };
 
         // neta
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
 
         // server
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -122,7 +122,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         }, quicCfg);
 
         // client
-        QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+        QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -146,8 +146,6 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         assert serverRcvData.contains("hello stream 1") && serverRcvData.contains("hello stream 2");
         assert StringUtils.equals("echo:hello stream 1", client1RcvData.get(0)) : "Client expected 'hello', got: '" + client1RcvData.get(0) + "'";
         assert StringUtils.equals("echo:hello stream 2", client2RcvData.get(0)) : "Client expected 'hello', got: '" + client2RcvData.get(0) + "'";
-
-        neta.shutdown();
     }
 
     /**
@@ -160,26 +158,24 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         // neta
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
 
         // server: codec on stream channels; capture connection via onAccept
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
                 ctx.addLast(new StringDuplex());
             }
-        }, quicCfg).onAccept(c -> {
+        }, quicCfg);
+        listener.onAccept(c -> {
             if (c instanceof QuicChannel) {
                 serverConnRef.compareAndSet(null, (QuicChannel) c);
             }
         });
 
         // client: subscribe on the server-pushed bidi stream
-        neta.connectAsync(address, ctx -> {
+        neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -201,8 +197,6 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         assert StringUtils.equals("msg-1", clientRcvData.get(0)) : "Expected 'msg-1' at index 0, got: '" + clientRcvData.get(0) + "'";
         assert StringUtils.equals("msg-2", clientRcvData.get(1)) : "Expected 'msg-2' at index 1, got: '" + clientRcvData.get(1) + "'";
         assert StringUtils.equals("msg-3", clientRcvData.get(2)) : "Expected 'msg-3' at index 2, got: '" + clientRcvData.get(2) + "'";
-
-        neta.shutdown();
     }
 
     /**
@@ -214,13 +208,10 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         List<String> serverRcvData = new ArrayList<>();
 
         // neta
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
 
         // server: collect received messages in order
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -230,7 +221,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         }, quicCfg);
 
         // client: connect and open one bidi stream
-        QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+        QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -249,7 +240,5 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         assert StringUtils.equals("msg-1", serverRcvData.get(0)) : "Expected 'msg-1' at index 0, got: '" + serverRcvData.get(0) + "'";
         assert StringUtils.equals("msg-2", serverRcvData.get(1)) : "Expected 'msg-2' at index 1, got: '" + serverRcvData.get(1) + "'";
         assert StringUtils.equals("msg-3", serverRcvData.get(2)) : "Expected 'msg-3' at index 2, got: '" + serverRcvData.get(2) + "'";
-
-        neta.shutdown();
     }
 }

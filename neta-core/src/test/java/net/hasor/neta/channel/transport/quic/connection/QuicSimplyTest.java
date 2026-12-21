@@ -32,8 +32,6 @@ public class QuicSimplyTest extends AbstractSoTest {
      */
     @Test
     public void testHandshakeCompletes() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
@@ -42,10 +40,10 @@ public class QuicSimplyTest extends AbstractSoTest {
         QuicSoConfig quicCfg = quicConfig();
 
         // Bind server
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
         // Client connect → future resolves with QuicChannel after handshake
-        Future<NetChannel> connectFuture = neta.connectAsync(address, clientProto, quicCfg);
+        Future<NetChannel> connectFuture = neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg);
         NetChannel clientConn = connectFuture.get();
 
         assert clientConn instanceof QuicChannel : "Expected QuicChannel after handshake, got: " + clientConn.getClass().getSimpleName();
@@ -58,17 +56,15 @@ public class QuicSimplyTest extends AbstractSoTest {
      */
     @Test
     public void testConnectionGracefulClose() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
 
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
-        Future<NetChannel> connectFuture = neta.connectAsync(address, clientProto, quicCfg);
+        Future<NetChannel> connectFuture = neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg);
         QuicChannel clientConn = (QuicChannel) connectFuture.get();
 
         // 1. 优雅关闭，Future 应正常完成（不抛出异常）
@@ -92,17 +88,15 @@ public class QuicSimplyTest extends AbstractSoTest {
      */
     @Test
     public void testPingRtt() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
 
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
+        QuicChannel clientConn = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg).get();
 
         // 发送 PING，等待 ACK，取回 RTT（毫秒）
         // 注意：在组合测试的高负载环境下，IO 线程调度可能出现短暂延迟，

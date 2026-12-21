@@ -90,7 +90,7 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
         UdpChannel channel;
         try {
             String remoteID = this.remoteAddress.getAddress().getHostAddress() + ":" + this.remoteAddress.getPort();
-            // The client owns its socket and selector; close must reach this transport owner.
+            // The client owns its socket and receive buffer; close must reach this transport owner.
             channel = this.newChannel(remoteID, this, initializer);
         } catch (Throwable e) {
             logger.error("ERROR: ConnectFailed, " + e.getMessage(), e);

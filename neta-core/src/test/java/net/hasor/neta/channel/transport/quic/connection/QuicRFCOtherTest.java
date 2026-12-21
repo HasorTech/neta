@@ -42,17 +42,15 @@ public class QuicRFCOtherTest extends AbstractSoTest {
      */
     @Test
     public void testPostCloseNewStreamFails() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
 
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
+        QuicChannel clientConn = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg).get();
 
         // 先关闭连接
         clientConn.closeGracefully().get();
@@ -88,17 +86,15 @@ public class QuicRFCOtherTest extends AbstractSoTest {
      */
     @Test
     public void testPostClosePingFails() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
 
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
+        QuicChannel clientConn = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg).get();
 
         // 关闭连接
         clientConn.closeGracefully().get();
@@ -129,17 +125,15 @@ public class QuicRFCOtherTest extends AbstractSoTest {
      */
     @Test
     public void testPingTimeoutOnClosedConnection() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
 
         ProtoInitializer serverProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
         ProtoInitializer clientProto = HandlerUtils.addListProtoStack(new MyRcvToListProtoHandler(new ArrayList<>()));
 
         NetManager neta = new NetManager(globalConf());
         QuicSoConfig quicCfg = quicConfig();
-        neta.bind(address, serverProto, quicCfg);
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), serverProto, quicCfg);
 
-        QuicChannel clientConn = (QuicChannel) neta.connectAsync(address, clientProto, quicCfg).get();
+        QuicChannel clientConn = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), clientProto, quicCfg).get();
         clientConn.closeGracefully().get();
         Thread.sleep(100);
 

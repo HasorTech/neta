@@ -8,10 +8,7 @@
 package net.hasor.neta.channel;
 import java.io.Closeable;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -25,7 +22,7 @@ import net.hasor.cobble.logging.Logger;
  * Neta pipeline and subscription tasks.
  * <h3>Architecture</h3>
  * <ul>
- *   <li>All tasks are added to one lock-free {@link ConcurrentLinkedQueue} shared by all worker threads.</li>
+ *   <li>Worker tasks are added to one lock-free {@link ConcurrentLinkedQueue} shared by all worker threads.</li>
  *   <li>When the queue is empty, workers suspend through {@link LockSupport#park}, avoiding the
  *       extra overhead of condition variables or blocking queues.</li>
  *   <li>When a task is submitted, the dispatcher claims and wakes at most <b>one idle</b> worker.
@@ -33,7 +30,7 @@ import net.hasor.cobble.logging.Logger;
  *       the empty check and parking. Busy workers, including blocking transport callbacks, are
  *       never selected instead of an available idle worker.</li>
  *   <li>Delayed tasks use a deadline scheduler which only queues work; task bodies run on
- *       the workers. Cancellation removes pending work without interrupting a running body.</li>
+ *       their original worker or I/O executor. Cancellation removes pending work without interrupting a running body.</li>
  * </ul>
  * <h3>Shutdown</h3>
  * {@link #close()} first clears the running flag, then wakes all worker threads, and waits up to
@@ -48,7 +45,7 @@ class SoTaskExecutor implements Closeable {
     private static final Logger                      logger       = Logger.getLogger(SoTaskExecutor.class);
     private final        NetConfig                   config;
     private final        ScheduledThreadPoolExecutor timer;
-    private final        Queue<TaskWorker<?>>        tasks;
+    private final        Queue<Runnable>             tasks;
     private final        Set<TaskWorker<?>>          delayedTasks = new HashSet<>();
 
     private final AtomicBoolean                runTag;
@@ -118,9 +115,9 @@ class SoTaskExecutor implements Closeable {
         }
 
         // safety drain: run any tasks still remaining after workers exit
-        TaskWorker<?> remaining;
+        Runnable remaining;
         while ((remaining = this.tasks.poll()) != null) {
-            remaining.run();
+            this.runTask(remaining);
         }
 
         if (this.config.isPrintLog()) {
@@ -128,11 +125,34 @@ class SoTaskExecutor implements Closeable {
         }
     }
 
+    // One-shot receive continuations own a buffer until they run. Never cancel an
+    // accepted continuation, including when close races admission.
+    boolean tryExecute(Runnable action) {
+        if (!this.runTag.get()) {
+            return false;
+        }
+        this.tasks.add(action);
+        // Shutdown may have finished draining between admission and enqueue.
+        if (!this.runTag.get() && this.tasks.remove(action)) {
+            return false;
+        }
+        this.wakeUp();
+        return true;
+    }
+
+    private void runTask(Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable failure) {
+            logger.error("Receive continuation failed", failure);
+        }
+    }
+
     private void doWork(int workerIndex) {
         while (this.runTag.get()) {
-            TaskWorker<?> poll = this.tasks.poll();
+            Runnable poll = this.tasks.poll();
             if (poll != null) {
-                poll.run();
+                this.runTask(poll);
             } else {
                 Thread worker = Thread.currentThread();
                 this.idleWorkers.set(workerIndex, worker);
@@ -141,7 +161,7 @@ class SoTaskExecutor implements Closeable {
                     poll = this.tasks.poll();
                     if (poll != null) {
                         this.idleWorkers.set(workerIndex, null);
-                        poll.run();
+                        this.runTask(poll);
                     } else if (this.runTag.get()) {
                         LockSupport.park();
                         if (worker.isInterrupted()) {
@@ -156,9 +176,9 @@ class SoTaskExecutor implements Closeable {
         }
 
         // graceful shutdown: drain and execute remaining tasks before exit
-        TaskWorker<?> poll;
+        Runnable poll;
         while ((poll = this.tasks.poll()) != null) {
-            poll.run();
+            this.runTask(poll);
         }
 
         if (this.config.isPrintLog()) {
@@ -167,7 +187,11 @@ class SoTaskExecutor implements Closeable {
     }
 
     public <T> Future<T> submitSoTask(DefaultSoTask task, T result) {
-        TaskWorker<T> worker = new TaskWorker<>(this, task, result);
+        return this.submitSoTask(task, result, null);
+    }
+
+    <T> Future<T> submitSoTask(DefaultSoTask task, T result, Executor io) {
+        TaskWorker<T> worker = new TaskWorker<>(this, task, result, io);
         this.submitSoTask(worker);
         return worker.future;
     }
@@ -206,11 +230,21 @@ class SoTaskExecutor implements Closeable {
                 this.failTask(worker.future, failure);
             }
         } else {
-            this.tasks.add(worker);
-            if (worker.future.isDone()) {
-                this.tasks.remove(worker);
+            this.enqueue(worker);
+        }
+    }
+
+    private void enqueue(TaskWorker<?> worker) {
+        if (worker.io != null) {
+            try {
+                worker.io.execute(worker);
+            } catch (RejectedExecutionException failure) {
+                this.failTask(worker.future, failure);
             }
-            this.finishEnqueue(worker);
+        } else if (!this.tryExecute(worker)) {
+            this.failTask(worker.future, this.rejectedTask());
+        } else if (worker.future.isCancelled()) {
+            this.tasks.remove(worker);
         }
     }
 
@@ -234,19 +268,8 @@ class SoTaskExecutor implements Closeable {
             if (worker.future.isDone()) {
                 return;
             }
-
-            this.tasks.add(worker);
         }
-        this.finishEnqueue(worker);
-    }
-
-    private void finishEnqueue(TaskWorker<?> worker) {
-        // Close may have finished draining between the admission check and this enqueue.
-        if (!this.runTag.get() && this.tasks.remove(worker)) {
-            this.failTask(worker.future, this.rejectedTask());
-        } else {
-            this.wakeUp();
-        }
+        this.enqueue(worker);
     }
 
     private IllegalStateException rejectedTask() {
@@ -327,7 +350,10 @@ class SoTaskExecutor implements Closeable {
         private final T                  result;
         private       ScheduledFuture<?> timeout;
 
-        public TaskWorker(SoTaskExecutor executor, DefaultSoTask task, T result) {
+        private final Executor io;
+
+        public TaskWorker(SoTaskExecutor executor, DefaultSoTask task, T result, Executor io) {
+            this.io = io;
             this.executor = executor;
             this.task = task;
             this.future = new TaskFuture<>(this);

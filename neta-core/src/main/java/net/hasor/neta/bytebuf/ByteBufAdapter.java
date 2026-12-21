@@ -42,6 +42,11 @@ public class ByteBufAdapter implements ByteBuf {
     }
 
     @Override
+    public boolean isLast() {
+        return this.byteBuf.isLast();
+    }
+
+    @Override
     public ByteBufAllocator alloc() {
         return this.byteBuf.alloc();
     }

@@ -41,6 +41,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
     private final        Map<PartitionKey, PartitionState> partitions;
     private final        ProtoPartitionControl             partitionControl;
     private final        Set<PartitionState>               receiveRecovery = new HashSet<>();
+    private final        Set<PartitionState>               sendRecovery    = new LinkedHashSet<>();
     private              ProtoInitializer                  partitionInitializer;
     private              ProtoInitializer                  defaultInitializer;
     private              ProtoPartitionPolicy              partitionPolicy;
@@ -291,13 +292,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
     }
 
     private ProtoStatus recoverReceive(ProtoContextService context, ProtoSndQueue<IN> rcvDown, ProtoSndQueue<OUT> sndDown) throws Throwable {
-        if (context.hasRecovery(true, this)) {
-            for (Map.Entry<PartitionKey, PartitionState> entry : this.partitions.entrySet()) {
-                if (context.hasRecovery(true, this, entry.getKey().getKey())) {
-                    this.receiveRecovery.add(entry.getValue());
-                }
-            }
-        }
+        collectRecovery(context, true, this.receiveRecovery);
         if (this.receiveRecovery.isEmpty()) {
             return null;
         }
@@ -349,7 +344,20 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         return ProtoStatus.Next;
     }
 
+    private void collectRecovery(ProtoContextService context, boolean receive, Set<PartitionState> targets) {
+        if (context.hasRecovery(receive, this)) {
+            for (var entry : this.partitions.entrySet()) {
+                if (context.hasRecovery(receive, this, entry.getKey().getKey())) {
+                    targets.add(entry.getValue());
+                }
+            }
+        }
+    }
+
     private void processSendMessages(ProtoContext context, ProtoRcvQueue<OUT> sndUp, ProtoSndQueue<OUT> sndDown) throws Throwable {
+        // Remember which children ran out of slots even if the parent is still full this round.
+        var service = (ProtoContextService) context;
+        collectRecovery(service, false, this.sendRecovery);
         if (sndDown.slotSize() <= 0) {
             return;
         }
@@ -361,16 +369,21 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             this.pendingSnd = null;
         }
 
-        if (((ProtoContextService) context).isClosingOutput()) {
-            for (PartitionState state : new ArrayList<>(this.partitions.values())) {
-                if (!state.flushSndTo(sndDown) || !sndDown.hasSlot()) {
-                    return;
-                }
+        if (service.isClosingOutput()) {
+            this.sendRecovery.addAll(this.partitions.values());
+        }
+        while (!this.sendRecovery.isEmpty()) {
+            PartitionState state = this.sendRecovery.iterator().next();
+            if (!state.flushSndTo(sndDown) || !sndDown.hasSlot()) {
+                return;
+            }
 
-                state.processSend(null);
-                if (!state.flushSndTo(sndDown)) {
-                    return;
-                }
+            // Resume the encoder without consuming another application message.
+            this.sendRecovery.remove(state);
+            state.processSend(null);
+            if (!state.flushSndTo(sndDown)) {
+                this.pendingSnd = state;
+                return;
             }
         }
 
@@ -548,6 +561,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
             this.pendingSnd = null;
         }
         this.receiveRecovery.remove(removed);
+        this.sendRecovery.remove(removed);
 
         removed.close();
         return true;
@@ -561,6 +575,7 @@ public class ProtoPartitionDuplex<IN, OUT> implements ProtoDuplex<IN, IN, OUT, O
         this.partitions.clear();
         this.pendingRcv = null;
         this.receiveRecovery.clear();
+        this.sendRecovery.clear();
         this.pendingSnd = null;
         this.closeAllRequested = false;
     }

@@ -160,7 +160,7 @@ class QuicDatagramChannelAsync implements AsyncChannel {
      */
     protected void asyncWrite(NetChannel channel, SoSndContext wContext) {
         QuicDatagramWriteTask task = new QuicDatagramWriteTask(channel, wContext);
-        this.context.submitSoTask(task, this).onFinal(f -> {
+        this.context.submitWrite(task, this).onFinal(f -> {
             Throwable failure = f.getCause();
             if (failure == null && f.isCancelled()) {
                 failure = new SoCloseException("QUIC DATAGRAM write task cancelled");

@@ -147,6 +147,9 @@ public class ByteBufInitializationTest {
         assertNotNull(empty);
         assertEquals(0, empty.capacity());
         assertEquals(1, empty.refCnt());
+        assertFalse(empty.isLast());
+        assertTrue(ByteBuf.LAST.isLast());
+        assertSame(ByteBuf.LAST, ByteBuf.last(empty));
     }
 
     private static void initializeDirectStorage() {

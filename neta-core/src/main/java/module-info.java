@@ -26,6 +26,8 @@ module net.hasor.neta {
     exports net.hasor.neta.channel.transport.udt;
     exports net.hasor.neta.channel.transport.virtual;
     exports net.hasor.neta.codec;
+    exports net.hasor.neta.codec.base64;
+    exports net.hasor.neta.codec.json;
     exports net.hasor.neta.codec.ssl;
     exports net.hasor.neta.codec.string;
 }

@@ -6,10 +6,13 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic.stream;
+import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.AbstractSoTest;
@@ -23,6 +26,7 @@ import net.hasor.neta.codec.QuicMessageByteBufDuplex;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.string.StringDuplex;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * QUIC RFC 合规测试 — 流 ID 编码（RFC 9000 §2.1）、握手流程（RFC 9000 §7）、
@@ -83,26 +87,25 @@ public class QuicRFCStreamTest extends AbstractSoTest {
     public void testStreamIdEncoding() throws Throwable {
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
 
         // server: capture QuicChannel
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
                 ctx.addLast(new StringDuplex());
             }
-        }, quicCfg).onAccept(c -> {
+        }, quicCfg);
+        listener.onAccept(c -> {
             if (c instanceof QuicChannel) {
                 serverConnRef.compareAndSet(null, (QuicChannel) c);
             }
         });
 
         // client: connect
-        QuicChannel client = (QuicChannel) neta.connectAsync(address, ctx -> {
+        QuicChannel client = (QuicChannel) neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -179,12 +182,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testClientSendsInitialPacket() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             // 手动构建并发送 Initial 包
@@ -227,12 +229,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerRepliesInitialPacket() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             client.handshake();
@@ -260,12 +261,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerInitialPacketFormat() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             byte[] clientLocalCid = client.getLocalCid();
@@ -312,12 +312,10 @@ public class QuicRFCStreamTest extends AbstractSoTest {
     public void testIsEstablishedAfterHandshake() throws Throwable {
         List<String> serverRcvData = new ArrayList<>();
 
-        int port = safePort();
         QuicSoConfig quicCfg = quicConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
 
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -327,7 +325,7 @@ public class QuicRFCStreamTest extends AbstractSoTest {
         }, quicCfg);
 
         // connectAsync().get() 成功返回 QuicChannel 即说明握手完成
-        NetChannel rawConn = neta.connectAsync(address, ctx -> {
+        NetChannel rawConn = neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -361,12 +359,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testPlaintextHandshakeFlow() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler needed */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             byte[] originalRemoteCid = new byte[client.getRemoteCid().length];
@@ -401,12 +398,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testHandshakeRejectsUnknownVersion() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             // 构建带错误 version 的 Initial 包
@@ -469,12 +465,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerIgnoresNonInitialForNewConnection() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             // 构建 Handshake 类型的 Long Header 包（TYPE_HANDSHAKE = 0x02）
@@ -502,12 +497,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testLongShortHeaderBitIdentification() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             client.handshake();
@@ -527,36 +521,14 @@ public class QuicRFCStreamTest extends AbstractSoTest {
         neta.shutdown();
     }
 
-    /**
-     * 验证握手超时场景：客户端连接一个不存在的服务端。
-     * <p>
-     * 客户端发送 Initial 后在 {@code get(timeout)} 内未收到任何响应，
-     * Future 应抛出 {@link java.util.concurrent.TimeoutException}。
-     */
+    /** 对端只接收 UDP 报文，不回应 QUIC 握手。 */
     @Test
     public void testHandshakeTimeout() throws Throwable {
-        // 使用一个没有任何 QUIC 服务端监听的端口
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
-        NetManager neta = new NetManager(globalConf());
-
-        boolean gotTimeout = false;
-
-        try {
-            // 不 bind 任何服务端 — 直接 connectAsync 到空端口
-            neta.connectAsync(address, ctx -> {
-                /* no handler */
-            }, quicConfig()).get(2, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (java.util.concurrent.TimeoutException e) {
-            gotTimeout = true;
-        } catch (java.util.concurrent.ExecutionException e) {
-            // 某些系统可能因 ICMP port unreachable 立即失败
-            gotTimeout = true;
+        try (var peer = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var neta = new NetManager(globalConf())) {
+            var connection = neta.connectAsync(peer.getLocalSocketAddress(), ctx -> {
+            }, quicConfig());
+            assertThrows(TimeoutException.class, () -> connection.get(2, TimeUnit.SECONDS));
         }
-
-        assert gotTimeout : "connectAsync to non-existent server should timeout or fail";
-
-        neta.shutdown();
     }
 
     /**
@@ -567,12 +539,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerHandlesCryptoFrameCorruption() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             // 构建包含损坏 CRYPTO 数据的 Initial 包
@@ -603,12 +574,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerSilentDiscardsGarbage() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         // 发送各种无效数据
         java.net.DatagramSocket rawSocket = new java.net.DatagramSocket();
@@ -655,12 +625,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testServerSendsRetryForInvalidToken() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
             // 构建带有伪造 token 的 Initial 包
@@ -704,12 +673,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testClientRecognizesVersionNegotiation() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         // 使用底层客户端手动发送错误版本并接收 VN 包
         try (QuicSimplyClient client = new QuicSimplyClient(address)) {
@@ -757,12 +725,10 @@ public class QuicRFCStreamTest extends AbstractSoTest {
     public void testTlsHandshakeEstablished() throws Throwable {
         List<String> serverRcvData = new ArrayList<String>();
 
-        int port = safePort();
         QuicSoConfig quicCfg = quicTlsConfig();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
 
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -774,7 +740,7 @@ public class QuicRFCStreamTest extends AbstractSoTest {
         // TLS 握手通过 connectAsync().get(timeout) 完成
         QuicSoConfig clientConfig = quicConfig();
         clientConfig.setSslConfig(QuicTlsTestSupport.clientConfig());
-        NetChannel rawConn = neta.connectAsync(address, ctx -> {
+        NetChannel rawConn = neta.connectAsync(listener.getLocalAddr(), ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
@@ -806,12 +772,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testTlsHandshakeDoneFrame() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
 
@@ -841,12 +806,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testTlsHandshakeEventSequence() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
 
@@ -878,12 +842,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testTlsPostHandshake1Rtt() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
 
@@ -915,12 +878,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testTlsServerCertificateReceived() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
 
@@ -948,12 +910,11 @@ public class QuicRFCStreamTest extends AbstractSoTest {
      */
     @Test
     public void testTlsClientSendsHandshakePacket() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
 
         SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
 

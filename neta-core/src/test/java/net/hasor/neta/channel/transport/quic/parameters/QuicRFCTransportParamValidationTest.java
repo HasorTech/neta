@@ -59,12 +59,11 @@ public class QuicRFCTransportParamValidationTest extends AbstractSoTest {
      */
     @Test
     public void testTlsHandshakeSucceedsWithMatchingInitialSourceCid() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
         try {
             SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
             try (QuicSimplyTlsClient client = new QuicSimplyTlsClient(address, clientSsl)) {
@@ -90,12 +89,11 @@ public class QuicRFCTransportParamValidationTest extends AbstractSoTest {
      */
     @Test
     public void testServerRejectsMismatchedInitialSourceCid() throws Throwable {
-        int port = safePort();
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
         NetManager neta = new NetManager(globalConf());
-        neta.bind(address, ctx -> {
+        var listener = neta.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
             /* no handler */
         }, quicTlsConfig());
+        var address = (InetSocketAddress) listener.getLocalAddr();
         try {
             SslCertConfig clientSsl = QuicTlsTestSupport.clientConfig();
             try (QuicSimplyTlsClient client = new QuicSimplyTlsClient(address, clientSsl)) {

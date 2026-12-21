@@ -232,7 +232,27 @@ class QuicKwikTicketInteropTest {
                 if (ticket != null) {
                     builder.sessionTicket(ticket);
                 }
-                if (retry) {
+                boolean attemptsEarlyData = skewAge && attempt == 1;
+                if (attemptsEarlyData) {
+                    // Kwik resets the send buffer for 1-RTT replay on rejection. Deliver the server
+                    // flight only after the sender has actually sent the 0-RTT STREAM under test.
+                    builder.socketFactory(destination -> new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)) {
+                        @Override
+                        public void receive(DatagramPacket datagram) throws IOException {
+                            super.receive(datagram);
+                            if (!trace.earlyStream.isDone()) {
+                                try {
+                                    trace.earlyStream.get(3, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new IOException(e);
+                                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                                    throw new IOException("Kwik did not send a 0-RTT STREAM before handshake completion", e);
+                                }
+                            }
+                        }
+                    });
+                } else if (retry) {
                     var token = new KwikInitialToken(Version.of(version), "foreign-token".getBytes(US_ASCII));
                     builder.socketFactory(destination -> new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)) {
                         @Override
@@ -243,7 +263,6 @@ class QuicKwikTicketInteropTest {
                 }
                 var peer = builder.build();
                 try {
-                    boolean attemptsEarlyData = skewAge && attempt == 1;
                     if (attemptsEarlyData) {
                         byte[] request = "skewed-ticket-early-data\n".getBytes(US_ASCII);
                         var streams = peer.connect(List.of(new QuicClientConnection.StreamEarlyData(request, false)));
