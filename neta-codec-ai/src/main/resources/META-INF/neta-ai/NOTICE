@@ -1,0 +1,48 @@
+Neta AI codec wire definitions
+
+The packaged JSON documents are modified extracts. Documentation, defaults and examples
+are omitted. Local references use $defs. x-rpc maps operations to request and result
+types, with null marking notifications. x-events maps streaming event names to models.
+The Java views are generated from these extracts. The codecs use standard assertions
+for wire structure. Constraints left to applications (paths, pagination, user-defined
+payloads and extension choices) are retained as annotations with an x- prefix.
+The base64url annotation on A2A raw parts also accepts standard Base64.
+
+MCP 2025-11-25 and 2026-07-28 (mcp.LICENSE)
+https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema
+The latter accepts missing resultType on older complete replies and restricts input_required.
+
+Agent Client Protocol (Apache-2.0, see a2a.LICENSE)
+@agentclientprotocol/sdk 2.15.0, schema/v1/schema.json and schema/v2/schema.json
+Integer formats and absolute paths are expressed as constraints.
+
+Agent Communication Protocol 0.2.0 (Apache-2.0)
+https://github.com/i-am-bee/acp/blob/main/docs/spec/openapi.yaml
+Also includes the inline ping response and the acp-sdk 1.0.3 path-only run ID variant.
+
+A2A 1.0 (Apache-2.0, a2a.LICENSE)
+https://github.com/a2aproject/A2A/blob/v1.0.0/specification/a2a.proto
+Protobuf descriptor set without Google API annotation dependencies. The JSON definitions
+use field behavior, oneof, ProtoJSON mapping, pagination limits and HTTP problem details.
+
+AG-UI 1.0 (MIT, ag.LICENSE)
+https://ag-ui.com/spec/1.0/schema.json
+https://github.com/ag-ui-protocol/ag-ui/tree/main/sdks/typescript/packages/proto/src/proto
+Protobuf descriptor set from events.proto, types.proto and patch.proto.
+
+Open Responses 2026-04-24 (Apache-2.0)
+https://www.openresponses.org/openapi/2026-04-24/openapi.json
+Also includes the HTTP error envelope and namespaced event and item extensions.
+
+SHA-256 of the upstream inputs (before normalization)
+268a5f82ba70fd7e4b6dc4aa1e64f116f74b4d0edcb69dc046829c79dd4e97e7  mcp.json
+2e3a8972df2154523045cd33e388f8856b3505cbcd7d38d048f3cd3cf6c5d937  mcp-latest.json
+20733502ca057586f264ace225f4ce8145fbf2ad7eeef7634cdd09bc86223fd2  acp1.json
+6c644be6ba659c09916dfc18700348d64472ad0534da1c83c8ed104eeb178963  acp2.json
+93e44582139df14afdeacdd9186ba7f6fd0c31e0940f0952e5ddf058bd0b3bc8  old.yaml
+4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f  a2a.proto
+4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a  ag.json
+b311214f85c8c399d7ac90ba9e3cf64f78bc1c1557ab6c47f2536aa48540b9ab  events.proto
+aa3d5017168336e152300d4328162b5cd41dbab9efba92593c13b79b4d50bc6a  types.proto
+a1aa17b357fe712b0a70569b03368cce00d8c8a1783a8aa97f7239aa9cb05fd1  patch.proto
+1f469fc044bc3c0ee9bb8210b76435ce2386ed792c16863f8dc9bd6070b87f6a  open.json

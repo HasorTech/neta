@@ -1,0 +1,109 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+ext.pomName = 'Neta AI Codec'
+description = 'AI protocol message codecs for Neta.'
+
+dependencies {
+    api project(':neta-codec-http')
+    testRuntimeOnly "com.google.protobuf:protobuf-java:${property('lib.protobuf')}"
+}
+
+publishing.publications.named('mavenJava', MavenPublication) {
+    pom.withXml {
+        def dependency = asNode().dependencies[0].appendNode('dependency')
+        dependency.appendNode('groupId', 'com.google.protobuf')
+        dependency.appendNode('artifactId', 'protobuf-java')
+        dependency.appendNode('version', project.property('lib.protobuf'))
+        dependency.appendNode('optional', 'true')
+    }
+}
+
+// Generate model accessors from the bundled protocol definitions.
+def models = [
+        'mcp'       : ['mcp', 'McpModels'],
+        'mcp-latest': ['mcp', 'Mcp2026Models'],
+        'acp1'      : ['acp', 'AcpModels'],
+        'acp2'      : ['acp', 'AcpV2Models'],
+        'old'       : ['acp.communication', 'AcpRunModels'],
+        'a2a'       : ['a2a', 'A2aModels'],
+        'ag'        : ['agui', 'AgUiModels'],
+        'open'      : ['openresponses', 'OpenResponsesModels']
+]
+
+def contracts = layout.projectDirectory.dir('src/main/resources/net/hasor/neta/codec/ai')
+def generated = layout.buildDirectory.dir('generated/sources/ai')
+def generateModels = tasks.register('generateAiModels') {
+    inputs.files(contracts.asFileTree.matching { include '*.json' })
+    inputs.property('models', models)
+    outputs.dir(generated)
+    doLast {
+        models.each { resource, config ->
+            def (suffix, owner) = config
+            def pkg = "net.hasor.neta.codec.ai.${suffix}"
+            def file = generated.get().file(pkg.replace('.', '/') + "/${owner}.java").asFile
+            file.parentFile.mkdirs()
+            def types = new JsonSlurper().parse(contracts.file(resource + '.json').asFile)['$defs']
+            def objects = types.findAll { name, defn -> defn.properties != null && defn.type == 'object' }
+            def fields
+            fields = { defn ->
+                def result = [:]
+                defn.allOf?.each { parent ->
+                    if (parent['$ref']) {
+                        result.putAll(fields(types[parent['$ref'].tokenize('/').last()]))
+                    }
+                }
+                result.putAll(defn.properties ?: [:])
+                result
+            }
+            file.withWriter('UTF-8') { out ->
+                out << """package ${pkg};
+import java.util.*;
+import net.hasor.cobble.jsonschema.JsonSchema;
+import net.hasor.neta.codec.ai.AiModel;
+
+/** Generated from the ${resource} wire definitions. */
+@SuppressWarnings("unchecked")
+public final class ${owner} {
+    public static final JsonSchema SCHEMA = AiModel.loadSchema("${resource}");
+
+    private ${owner}() {
+    }
+"""
+                objects.each { name, definition ->
+                    out << """
+    public static final class ${name} extends AiModel {
+        public ${name}(Map<String, ?> fields) {
+            super(${owner}.SCHEMA, "${name}", fields);
+        }
+"""
+                    fields(definition).each { key, property ->
+                        def prop = property.allOf?.size() == 1 ? property.allOf.first() : property
+                        def ref = prop['$ref']?.tokenize('/')?.last()
+                        def method = key.tokenize('./_-').collect { it.capitalize() }.join()
+                        def shape = ref ? types[ref] : prop
+                        def javaType = [string: 'String', integer: 'Number', number: 'Number', boolean: 'Boolean', array: 'List<?>', object: 'Map<String, Object>'][shape?.type]
+                        javaType = javaType ?: (shape?.const instanceof String ? 'String' : 'Object')
+                        def expr = javaType == 'Object' ? "get(\"${key}\")" : "(${javaType}) get(\"${key}\")"
+                        if (objects.containsKey(ref)) {
+                            javaType = ref
+                            expr = "get(\"${key}\") == null ? null : new ${ref}((Map<String, ?>) get(\"${key}\"))"
+                        }
+                        out << """
+        public ${javaType} get${method}() {
+            return ${expr};
+        }
+"""
+                    }
+                    out << '    }\n'
+                }
+                out << '}\n'
+            }
+        }
+    }
+}
+sourceSets.main.java.srcDir(generateModels)

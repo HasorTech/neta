@@ -1,0 +1,3500 @@
+{
+  "$defs": {
+    "IncompleteDetails": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "MessageStatus": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "completed",
+        "incomplete"
+      ]
+    },
+    "MessageRole": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant",
+        "system",
+        "developer"
+      ]
+    },
+    "InputTextContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "UrlCitationBody": {
+      "type": "object",
+      "required": [
+        "type",
+        "url",
+        "start_index",
+        "end_index",
+        "title"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "url_citation"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "start_index": {
+          "type": "integer"
+        },
+        "end_index": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "Annotation": {
+      "$ref": "#/$defs/UrlCitationBody"
+    },
+    "TopLogProb": {
+      "type": "object",
+      "required": [
+        "token",
+        "logprob",
+        "bytes"
+      ],
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "logprob": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "LogProb": {
+      "type": "object",
+      "required": [
+        "token",
+        "logprob",
+        "bytes",
+        "top_logprobs"
+      ],
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "logprob": {
+          "type": "number"
+        },
+        "bytes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "top_logprobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TopLogProb"
+          }
+        }
+      }
+    },
+    "OutputTextContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "text",
+        "annotations"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "output_text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Annotation"
+          }
+        },
+        "logprobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LogProb"
+          }
+        }
+      }
+    },
+    "TextContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "SummaryTextContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "summary_text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "ReasoningTextContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "reasoning_text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "RefusalContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "refusal"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "refusal"
+          ]
+        },
+        "refusal": {
+          "type": "string"
+        }
+      }
+    },
+    "ImageDetail": {
+      "type": "string",
+      "enum": [
+        "low",
+        "high",
+        "auto"
+      ]
+    },
+    "InputImageContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "image_url",
+        "detail"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_image"
+          ]
+        },
+        "image_url": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "$ref": "#/$defs/ImageDetail"
+        }
+      }
+    },
+    "InputFileContent": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_file"
+          ]
+        },
+        "filename": {
+          "type": "string"
+        },
+        "file_url": {
+          "type": "string"
+        }
+      }
+    },
+    "InputVideoContent": {
+      "type": "object",
+      "required": [
+        "type",
+        "video_url"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_video"
+          ]
+        },
+        "video_url": {
+          "type": "string"
+        }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "status",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MessageStatus"
+        },
+        "role": {
+          "$ref": "#/$defs/MessageRole"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "x-oneOf": [
+              {
+                "$ref": "#/$defs/InputTextContent"
+              },
+              {
+                "$ref": "#/$defs/OutputTextContent"
+              },
+              {
+                "$ref": "#/$defs/TextContent"
+              },
+              {
+                "$ref": "#/$defs/SummaryTextContent"
+              },
+              {
+                "$ref": "#/$defs/ReasoningTextContent"
+              },
+              {
+                "$ref": "#/$defs/RefusalContent"
+              },
+              {
+                "$ref": "#/$defs/InputImageContent"
+              },
+              {
+                "$ref": "#/$defs/InputFileContent"
+              },
+              {
+                "$ref": "#/$defs/InputVideoContent"
+              }
+            ]
+          }
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "commentary",
+            "final_answer"
+          ]
+        }
+      }
+    },
+    "FunctionCallStatus": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "completed",
+        "incomplete"
+      ]
+    },
+    "FunctionCall": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "call_id",
+        "name",
+        "arguments",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "function_call"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/FunctionCallStatus"
+        }
+      }
+    },
+    "FunctionCallOutputStatusEnum": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "completed",
+        "incomplete"
+      ]
+    },
+    "FunctionCallOutput": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "call_id",
+        "output",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "function_call_output"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "output": {
+          "x-oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/InputTextContent"
+                  },
+                  {
+                    "$ref": "#/$defs/InputImageContent"
+                  },
+                  {
+                    "$ref": "#/$defs/InputFileContent"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FunctionCallOutputStatusEnum"
+        }
+      }
+    },
+    "ReasoningBody": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "summary"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "reasoning"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "x-oneOf": [
+              {
+                "$ref": "#/$defs/InputTextContent"
+              },
+              {
+                "$ref": "#/$defs/OutputTextContent"
+              },
+              {
+                "$ref": "#/$defs/TextContent"
+              },
+              {
+                "$ref": "#/$defs/SummaryTextContent"
+              },
+              {
+                "$ref": "#/$defs/ReasoningTextContent"
+              },
+              {
+                "$ref": "#/$defs/RefusalContent"
+              },
+              {
+                "$ref": "#/$defs/InputImageContent"
+              },
+              {
+                "$ref": "#/$defs/InputFileContent"
+              }
+            ]
+          }
+        },
+        "summary": {
+          "type": "array",
+          "items": {
+            "x-oneOf": [
+              {
+                "$ref": "#/$defs/InputTextContent"
+              },
+              {
+                "$ref": "#/$defs/OutputTextContent"
+              },
+              {
+                "$ref": "#/$defs/TextContent"
+              },
+              {
+                "$ref": "#/$defs/SummaryTextContent"
+              },
+              {
+                "$ref": "#/$defs/ReasoningTextContent"
+              },
+              {
+                "$ref": "#/$defs/RefusalContent"
+              },
+              {
+                "$ref": "#/$defs/InputImageContent"
+              },
+              {
+                "$ref": "#/$defs/InputFileContent"
+              }
+            ]
+          }
+        },
+        "encrypted_content": {
+          "type": "string"
+        }
+      }
+    },
+    "CompactionBody": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "encrypted_content"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "compaction"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "encrypted_content": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        }
+      }
+    },
+    "ItemField": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Message"
+        },
+        {
+          "$ref": "#/$defs/FunctionCall"
+        },
+        {
+          "$ref": "#/$defs/FunctionCallOutput"
+        },
+        {
+          "$ref": "#/$defs/ReasoningBody"
+        },
+        {
+          "$ref": "#/$defs/CompactionBody"
+        },
+        {
+          "$ref": "#/$defs/ProviderItem"
+        }
+      ]
+    },
+    "Error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "FunctionTool": {
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "description",
+        "parameters",
+        "strict"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "function"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parameters": {
+          "x-anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strict": {
+          "x-anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Tool": {
+      "$ref": "#/$defs/FunctionTool"
+    },
+    "FunctionToolChoice": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "function"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "ToolChoiceValueEnum": {
+      "type": "string",
+      "enum": [
+        "none",
+        "auto",
+        "required"
+      ]
+    },
+    "AllowedToolChoice": {
+      "type": "object",
+      "required": [
+        "type",
+        "tools",
+        "mode"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "allowed_tools"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FunctionToolChoice"
+          }
+        },
+        "mode": {
+          "$ref": "#/$defs/ToolChoiceValueEnum"
+        }
+      }
+    },
+    "TruncationEnum": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "disabled"
+      ]
+    },
+    "TextResponseFormat": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        }
+      }
+    },
+    "JsonObjectResponseFormat": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "json_object"
+          ]
+        }
+      }
+    },
+    "JsonSchemaResponseFormat": {
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "description",
+        "schema",
+        "strict"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "json_schema"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema": {
+          "type": "null"
+        },
+        "strict": {
+          "type": "boolean"
+        }
+      }
+    },
+    "VerbosityEnum": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "TextField": {
+      "type": "object",
+      "required": [
+        "format"
+      ],
+      "properties": {
+        "format": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/TextResponseFormat"
+            },
+            {
+              "$ref": "#/$defs/JsonObjectResponseFormat"
+            },
+            {
+              "$ref": "#/$defs/JsonSchemaResponseFormat"
+            }
+          ]
+        },
+        "verbosity": {
+          "$ref": "#/$defs/VerbosityEnum"
+        }
+      }
+    },
+    "ReasoningEffortEnum": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "ReasoningSummaryEnum": {
+      "type": "string",
+      "enum": [
+        "concise",
+        "detailed",
+        "auto"
+      ]
+    },
+    "Reasoning": {
+      "type": "object",
+      "required": [
+        "effort",
+        "summary"
+      ],
+      "properties": {
+        "effort": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffortEnum"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningSummaryEnum"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "InputTokensDetails": {
+      "type": "object",
+      "required": [
+        "cached_tokens"
+      ],
+      "properties": {
+        "cached_tokens": {
+          "type": "integer"
+        }
+      }
+    },
+    "OutputTokensDetails": {
+      "type": "object",
+      "required": [
+        "reasoning_tokens"
+      ],
+      "properties": {
+        "reasoning_tokens": {
+          "type": "integer"
+        }
+      }
+    },
+    "Usage": {
+      "type": "object",
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "input_tokens_details",
+        "output_tokens_details"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "input_tokens_details": {
+          "$ref": "#/$defs/InputTokensDetails"
+        },
+        "output_tokens_details": {
+          "$ref": "#/$defs/OutputTokensDetails"
+        }
+      }
+    },
+    "ResponseResource": {
+      "type": "object",
+      "required": [
+        "id",
+        "object",
+        "created_at",
+        "completed_at",
+        "status",
+        "incomplete_details",
+        "model",
+        "previous_response_id",
+        "instructions",
+        "output",
+        "error",
+        "tools",
+        "tool_choice",
+        "truncation",
+        "parallel_tool_calls",
+        "text",
+        "top_p",
+        "presence_penalty",
+        "frequency_penalty",
+        "top_logprobs",
+        "temperature",
+        "reasoning",
+        "usage",
+        "max_output_tokens",
+        "max_tool_calls",
+        "store",
+        "background",
+        "service_tier",
+        "metadata",
+        "safety_identifier",
+        "prompt_cache_key"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "object": {
+          "type": "string",
+          "enum": [
+            "response"
+          ]
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "completed_at": {
+          "x-anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "incomplete_details": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/IncompleteDetails"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "previous_response_id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instructions": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemField"
+          }
+        },
+        "error": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tool"
+          }
+        },
+        "tool_choice": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/FunctionToolChoice"
+            },
+            {
+              "$ref": "#/$defs/ToolChoiceValueEnum"
+            },
+            {
+              "$ref": "#/$defs/AllowedToolChoice"
+            }
+          ]
+        },
+        "truncation": {
+          "$ref": "#/$defs/TruncationEnum"
+        },
+        "parallel_tool_calls": {
+          "type": "boolean"
+        },
+        "text": {
+          "$ref": "#/$defs/TextField"
+        },
+        "top_p": {
+          "type": "number"
+        },
+        "presence_penalty": {
+          "type": "number"
+        },
+        "frequency_penalty": {
+          "type": "number"
+        },
+        "top_logprobs": {
+          "type": "integer"
+        },
+        "temperature": {
+          "type": "number"
+        },
+        "reasoning": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/Reasoning"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usage": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_output_tokens": {
+          "x-anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_tool_calls": {
+          "x-anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "store": {
+          "type": "boolean"
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "service_tier": {
+          "type": "string"
+        },
+        "metadata": {},
+        "safety_identifier": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompt_cache_key": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseCreatedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.created"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseQueuedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.queued"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseInProgressStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.in_progress"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseCompletedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.completed"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseFailedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.failed"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseIncompleteStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "response"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.incomplete"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "response": {
+          "$ref": "#/$defs/ResponseResource"
+        }
+      }
+    },
+    "ResponseOutputItemAddedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "output_index",
+        "item"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.output_item.added"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "item": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ItemField"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseOutputItemDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "output_index",
+        "item"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.output_item.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "item": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ItemField"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseReasoningSummaryPartAddedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "summary_index",
+        "part"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning_summary_part.added"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "summary_index": {
+          "type": "integer"
+        },
+        "part": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/InputTextContent"
+            },
+            {
+              "$ref": "#/$defs/OutputTextContent"
+            },
+            {
+              "$ref": "#/$defs/TextContent"
+            },
+            {
+              "$ref": "#/$defs/SummaryTextContent"
+            },
+            {
+              "$ref": "#/$defs/ReasoningTextContent"
+            },
+            {
+              "$ref": "#/$defs/RefusalContent"
+            },
+            {
+              "$ref": "#/$defs/InputImageContent"
+            },
+            {
+              "$ref": "#/$defs/InputFileContent"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseReasoningSummaryPartDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "summary_index",
+        "part"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning_summary_part.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "summary_index": {
+          "type": "integer"
+        },
+        "part": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/InputTextContent"
+            },
+            {
+              "$ref": "#/$defs/OutputTextContent"
+            },
+            {
+              "$ref": "#/$defs/TextContent"
+            },
+            {
+              "$ref": "#/$defs/SummaryTextContent"
+            },
+            {
+              "$ref": "#/$defs/ReasoningTextContent"
+            },
+            {
+              "$ref": "#/$defs/RefusalContent"
+            },
+            {
+              "$ref": "#/$defs/InputImageContent"
+            },
+            {
+              "$ref": "#/$defs/InputFileContent"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseContentPartAddedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "part"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.content_part.added"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "part": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/InputTextContent"
+            },
+            {
+              "$ref": "#/$defs/OutputTextContent"
+            },
+            {
+              "$ref": "#/$defs/TextContent"
+            },
+            {
+              "$ref": "#/$defs/SummaryTextContent"
+            },
+            {
+              "$ref": "#/$defs/ReasoningTextContent"
+            },
+            {
+              "$ref": "#/$defs/RefusalContent"
+            },
+            {
+              "$ref": "#/$defs/InputImageContent"
+            },
+            {
+              "$ref": "#/$defs/InputFileContent"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseContentPartDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "part"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.content_part.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "part": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/InputTextContent"
+            },
+            {
+              "$ref": "#/$defs/OutputTextContent"
+            },
+            {
+              "$ref": "#/$defs/TextContent"
+            },
+            {
+              "$ref": "#/$defs/SummaryTextContent"
+            },
+            {
+              "$ref": "#/$defs/ReasoningTextContent"
+            },
+            {
+              "$ref": "#/$defs/RefusalContent"
+            },
+            {
+              "$ref": "#/$defs/InputImageContent"
+            },
+            {
+              "$ref": "#/$defs/InputFileContent"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseOutputTextDeltaStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.output_text.delta"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "delta": {
+          "type": "string"
+        },
+        "logprobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LogProb"
+          }
+        },
+        "obfuscation": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseOutputTextDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.output_text.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "logprobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LogProb"
+          }
+        }
+      }
+    },
+    "ResponseRefusalDeltaStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.refusal.delta"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "delta": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseRefusalDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "refusal"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.refusal.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "refusal": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseReasoningDeltaStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning.delta"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "delta": {
+          "type": "string"
+        },
+        "obfuscation": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseReasoningDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseReasoningSummaryDeltaStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "summary_index",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning_summary_text.delta"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "summary_index": {
+          "type": "integer"
+        },
+        "delta": {
+          "type": "string"
+        },
+        "obfuscation": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseReasoningSummaryDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "summary_index",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.reasoning_summary_text.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "summary_index": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseOutputTextAnnotationAddedStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "content_index",
+        "annotation_index",
+        "annotation"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.output_text.annotation.added"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "content_index": {
+          "type": "integer"
+        },
+        "annotation_index": {
+          "type": "integer"
+        },
+        "annotation": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/Annotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ResponseFunctionCallArgumentsDeltaStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.function_call_arguments.delta"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "delta": {
+          "type": "string"
+        },
+        "obfuscation": {
+          "type": "string"
+        }
+      }
+    },
+    "ResponseFunctionCallArgumentsDoneStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "item_id",
+        "output_index",
+        "arguments"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "response.function_call_arguments.done"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "output_index": {
+          "type": "integer"
+        },
+        "arguments": {
+          "type": "string"
+        }
+      }
+    },
+    "ErrorPayload": {
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "message",
+        "param"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "code": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "param": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headers": {
+          "type": "object",
+          "x-additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ErrorStreamingEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "sequence_number",
+        "error"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "error"
+          ]
+        },
+        "sequence_number": {
+          "type": "integer"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorPayload"
+        }
+      }
+    },
+    "ItemReferenceParam": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "item_reference"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "ReasoningSummaryContentParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "summary_text"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "x-maxLength": 10485760
+        }
+      }
+    },
+    "ReasoningItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "summary"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "reasoning"
+          ]
+        },
+        "summary": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReasoningSummaryContentParam"
+          }
+        },
+        "content": {
+          "type": "null"
+        },
+        "encrypted_content": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "CompactionSummaryItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "encrypted_content"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "compaction"
+          ]
+        },
+        "encrypted_content": {
+          "type": "string",
+          "x-maxLength": 10485760
+        }
+      }
+    },
+    "InputTextContentParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_text"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "x-maxLength": 10485760
+        }
+      }
+    },
+    "InputImageContentParamAutoParam": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_image"
+          ]
+        },
+        "image_url": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20971520
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ImageDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "InputFileContentParam": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input_file"
+          ]
+        },
+        "filename": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file_data": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "maxLength": 33554432
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file_url": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "UserMessageItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user"
+          ]
+        },
+        "content": {
+          "x-oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/InputTextContentParam"
+                  },
+                  {
+                    "$ref": "#/$defs/InputImageContentParamAutoParam"
+                  },
+                  {
+                    "$ref": "#/$defs/InputFileContentParam"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "string",
+              "maxLength": 10485760
+            }
+          ]
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SystemMessageItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "system"
+          ]
+        },
+        "content": {
+          "x-oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InputTextContentParam"
+              }
+            },
+            {
+              "type": "string",
+              "maxLength": 10485760
+            }
+          ]
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "DeveloperMessageItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "developer"
+          ]
+        },
+        "content": {
+          "x-oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InputTextContentParam"
+              }
+            },
+            {
+              "type": "string",
+              "maxLength": 10485760
+            }
+          ]
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "UrlCitationParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "start_index",
+        "end_index",
+        "url",
+        "title"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "url_citation"
+          ]
+        },
+        "start_index": {
+          "type": "integer",
+          "x-minimum": 0
+        },
+        "end_index": {
+          "type": "integer",
+          "x-minimum": 0
+        },
+        "url": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "OutputTextContentParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "output_text"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "x-maxLength": 10485760
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UrlCitationParam"
+          }
+        }
+      }
+    },
+    "RefusalContentParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "refusal"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "refusal"
+          ]
+        },
+        "refusal": {
+          "type": "string",
+          "x-maxLength": 10485760
+        }
+      }
+    },
+    "AssistantMessageItemParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "assistant"
+          ]
+        },
+        "content": {
+          "x-oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OutputTextContentParam"
+                  },
+                  {
+                    "$ref": "#/$defs/RefusalContentParam"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "string",
+              "maxLength": 10485760
+            }
+          ]
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "commentary",
+            "final_answer"
+          ]
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FunctionCallItemParam": {
+      "type": "object",
+      "required": [
+        "call_id",
+        "type",
+        "name",
+        "arguments"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call_id": {
+          "type": "string",
+          "x-minLength": 1,
+          "x-maxLength": 64
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "function_call"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "x-minLength": 1,
+          "x-maxLength": 64,
+          "x-pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "arguments": {
+          "type": "string"
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/FunctionCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FunctionCallOutputItemParam": {
+      "type": "object",
+      "required": [
+        "call_id",
+        "type",
+        "output"
+      ],
+      "properties": {
+        "id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call_id": {
+          "type": "string",
+          "x-minLength": 1,
+          "x-maxLength": 64
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "function_call_output"
+          ]
+        },
+        "output": {
+          "x-oneOf": [
+            {
+              "type": "string",
+              "maxLength": 10485760
+            },
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/InputTextContentParam"
+                  },
+                  {
+                    "$ref": "#/$defs/InputImageContentParamAutoParam"
+                  },
+                  {
+                    "$ref": "#/$defs/InputFileContentParam"
+                  },
+                  {
+                    "$ref": "#/$defs/InputVideoContent"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/FunctionCallStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ItemParam": {
+      "x-oneOf": [
+        {
+          "$ref": "#/$defs/ItemReferenceParam"
+        },
+        {
+          "$ref": "#/$defs/ReasoningItemParam"
+        },
+        {
+          "$ref": "#/$defs/CompactionSummaryItemParam"
+        },
+        {
+          "$ref": "#/$defs/UserMessageItemParam"
+        },
+        {
+          "$ref": "#/$defs/SystemMessageItemParam"
+        },
+        {
+          "$ref": "#/$defs/DeveloperMessageItemParam"
+        },
+        {
+          "$ref": "#/$defs/AssistantMessageItemParam"
+        },
+        {
+          "$ref": "#/$defs/FunctionCallItemParam"
+        },
+        {
+          "$ref": "#/$defs/FunctionCallOutputItemParam"
+        },
+        {
+          "$ref": "#/$defs/ProviderItem"
+        }
+      ]
+    },
+    "IncludeEnum": {
+      "type": "string",
+      "enum": [
+        "reasoning.encrypted_content",
+        "message.output_text.logprobs"
+      ]
+    },
+    "EmptyModelParam": {
+      "type": "object"
+    },
+    "FunctionToolParam": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-minLength": 1,
+          "x-maxLength": 64,
+          "x-pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "description": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parameters": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/EmptyModelParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "function"
+          ]
+        }
+      }
+    },
+    "ResponsesToolParam": {
+      "$ref": "#/$defs/FunctionToolParam"
+    },
+    "SpecificFunctionParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "name"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "function"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "SpecificToolChoiceParam": {
+      "$ref": "#/$defs/SpecificFunctionParam"
+    },
+    "AllowedToolsParam": {
+      "type": "object",
+      "required": [
+        "type",
+        "tools"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "allowed_tools"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpecificToolChoiceParam"
+          },
+          "minItems": 1,
+          "x-maxItems": 128
+        },
+        "mode": {
+          "$ref": "#/$defs/ToolChoiceValueEnum"
+        }
+      }
+    },
+    "ToolChoiceParam": {
+      "x-oneOf": [
+        {
+          "$ref": "#/$defs/SpecificToolChoiceParam"
+        },
+        {
+          "$ref": "#/$defs/ToolChoiceValueEnum"
+        },
+        {
+          "$ref": "#/$defs/AllowedToolsParam"
+        }
+      ]
+    },
+    "MetadataParam": {
+      "type": "object",
+      "maxProperties": 16,
+      "x-additionalProperties": {
+        "type": "string",
+        "maxLength": 512
+      }
+    },
+    "JsonSchemaResponseFormatParam": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "json_schema"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "x-pattern": "^[a-zA-Z0-9_-]{1,64}$"
+        },
+        "schema": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "strict": {
+          "x-anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "TextFormatParam": {
+      "x-oneOf": [
+        {
+          "$ref": "#/$defs/TextResponseFormat"
+        },
+        {
+          "$ref": "#/$defs/JsonSchemaResponseFormatParam"
+        }
+      ]
+    },
+    "TextParam": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "x-oneOf": [
+            {
+              "$ref": "#/$defs/TextFormatParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verbosity": {
+          "$ref": "#/$defs/VerbosityEnum"
+        }
+      }
+    },
+    "StreamOptionsParam": {
+      "type": "object",
+      "properties": {
+        "include_obfuscation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ReasoningParam": {
+      "type": "object",
+      "properties": {
+        "effort": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffortEnum"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningSummaryEnum"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ServiceTierEnum": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "default",
+        "flex",
+        "priority"
+      ]
+    },
+    "CreateResponseBody": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "x-anyOf": [
+            {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "maxLength": 10485760
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ItemParam"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "type": [
+            "string",
+            "array",
+            "null"
+          ]
+        },
+        "previous_response_id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IncludeEnum"
+          }
+        },
+        "tools": {
+          "x-anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResponsesToolParam"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_choice": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ToolChoiceParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/MetadataParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/TextParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "temperature": {
+          "x-anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "top_p": {
+          "x-anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "presence_penalty": {
+          "x-anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frequency_penalty": {
+          "x-anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parallel_tool_calls": {
+          "x-anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream": {
+          "type": "boolean"
+        },
+        "stream_options": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/StreamOptionsParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "max_output_tokens": {
+          "x-anyOf": [
+            {
+              "type": "integer",
+              "minimum": 16
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_tool_calls": {
+          "x-anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasoning": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningParam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "safety_identifier": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompt_cache_key": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "truncation": {
+          "$ref": "#/$defs/TruncationEnum"
+        },
+        "instructions": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "store": {
+          "type": "boolean"
+        },
+        "service_tier": {
+          "$ref": "#/$defs/ServiceTierEnum"
+        },
+        "top_logprobs": {
+          "x-anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 20
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "CompactResource": {
+      "type": "object",
+      "required": [
+        "id",
+        "object",
+        "output",
+        "created_at",
+        "usage"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "object": {
+          "type": "string",
+          "enum": [
+            "response.compaction"
+          ]
+        },
+        "output": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemField"
+          }
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      }
+    },
+    "CompactResponseMethodPublicBody": {
+      "type": "object",
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "input": {
+          "x-anyOf": [
+            {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "maxLength": 10485760
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ItemParam"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "previous_response_id": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instructions": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompt_cache_key": {
+          "x-anyOf": [
+            {
+              "type": "string",
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "WebSocketResponseCreateEvent": {
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "response.create"
+              ]
+            },
+            "stream": {
+              "type": "string",
+              "x-maxLength": 0,
+              "x-minLength": 1
+            },
+            "stream_options": {
+              "type": "string",
+              "x-maxLength": 0,
+              "x-minLength": 1
+            },
+            "background": {
+              "type": "string",
+              "x-maxLength": 0,
+              "x-minLength": 1
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CreateResponseBody"
+        }
+      ]
+    },
+    "WebSocketErrorEvent": {
+      "type": "object",
+      "required": [
+        "type",
+        "status",
+        "error"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "error"
+          ]
+        },
+        "status": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "param": {
+              "x-anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": {}
+        }
+      }
+    },
+    "DetailEnum": {
+      "type": "string",
+      "enum": [
+        "low",
+        "high",
+        "auto"
+      ]
+    },
+    "FunctionCallItemStatus": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "completed",
+        "incomplete"
+      ]
+    },
+    "ExtensionEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "x-pattern": "^[a-zA-Z0-9_-]+:.+$"
+        },
+        "sequence_number": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "sequence_number"
+      ]
+    },
+    "HttpError": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorPayload"
+        }
+      },
+      "required": [
+        "error"
+      ]
+    },
+    "ProviderItem": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "x-pattern": "^[a-zA-Z0-9_-]+:.+$",
+          "pattern": ":"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "status"
+      ]
+    }
+  },
+  "x-events": {
+    "response.created": "ResponseCreatedStreamingEvent",
+    "response.queued": "ResponseQueuedStreamingEvent",
+    "response.in_progress": "ResponseInProgressStreamingEvent",
+    "response.completed": "ResponseCompletedStreamingEvent",
+    "response.failed": "ResponseFailedStreamingEvent",
+    "response.incomplete": "ResponseIncompleteStreamingEvent",
+    "response.output_item.added": "ResponseOutputItemAddedStreamingEvent",
+    "response.output_item.done": "ResponseOutputItemDoneStreamingEvent",
+    "response.reasoning_summary_part.added": "ResponseReasoningSummaryPartAddedStreamingEvent",
+    "response.reasoning_summary_part.done": "ResponseReasoningSummaryPartDoneStreamingEvent",
+    "response.content_part.added": "ResponseContentPartAddedStreamingEvent",
+    "response.content_part.done": "ResponseContentPartDoneStreamingEvent",
+    "response.output_text.delta": "ResponseOutputTextDeltaStreamingEvent",
+    "response.output_text.done": "ResponseOutputTextDoneStreamingEvent",
+    "response.refusal.delta": "ResponseRefusalDeltaStreamingEvent",
+    "response.refusal.done": "ResponseRefusalDoneStreamingEvent",
+    "response.reasoning.delta": "ResponseReasoningDeltaStreamingEvent",
+    "response.reasoning.done": "ResponseReasoningDoneStreamingEvent",
+    "response.reasoning_summary_text.delta": "ResponseReasoningSummaryDeltaStreamingEvent",
+    "response.reasoning_summary_text.done": "ResponseReasoningSummaryDoneStreamingEvent",
+    "response.output_text.annotation.added": "ResponseOutputTextAnnotationAddedStreamingEvent",
+    "response.function_call_arguments.delta": "ResponseFunctionCallArgumentsDeltaStreamingEvent",
+    "response.function_call_arguments.done": "ResponseFunctionCallArgumentsDoneStreamingEvent",
+    "error": "WebSocketErrorEvent"
+  }
+}

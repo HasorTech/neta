@@ -1,0 +1,925 @@
+{
+  "$defs": {
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "server_error",
+            "invalid_input",
+            "not_found"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {
+          "x-anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "SessionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "RunId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "RunStatus": {
+      "type": "string",
+      "enum": [
+        "created",
+        "in-progress",
+        "awaiting",
+        "cancelling",
+        "cancelled",
+        "completed",
+        "failed"
+      ]
+    },
+    "RunMode": {
+      "type": "string",
+      "enum": [
+        "sync",
+        "async",
+        "stream"
+      ]
+    },
+    "CitationMetadata": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "citation"
+        },
+        "start_index": {
+          "x-anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_index": {
+          "x-anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "TrajectoryMetadata": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "trajectory"
+        },
+        "message": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_name": {
+          "x-anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_input": {
+          "x-anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_output": {
+          "x-anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "MessagePart": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "content_type": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "content_encoding": {
+          "type": "string",
+          "enum": [
+            "plain",
+            "base64"
+          ]
+        },
+        "content_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "metadata": {
+          "x-anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/CitationMetadata"
+                },
+                {
+                  "$ref": "#/$defs/TrajectoryMetadata"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "content_type"
+      ],
+      "not": {
+        "allOf": [
+          {
+            "required": [
+              "content"
+            ]
+          },
+          {
+            "required": [
+              "content_url"
+            ]
+          }
+        ]
+      },
+      "if": {
+        "required": [
+          "content_encoding"
+        ],
+        "properties": {
+          "content_encoding": {
+            "const": "base64"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "content": {
+            "contentEncoding": "base64"
+          }
+        }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "required": [
+        "parts",
+        "role"
+      ],
+      "properties": {
+        "role": {
+          "type": "string",
+          "x-pattern": "^(user|agent(\\/[a-zA-Z0-9_\\-]+)?)$"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessagePart"
+          },
+          "minItems": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "AwaitRequest": {
+      "type": "object"
+    },
+    "AwaitResume": {
+      "type": "object"
+    },
+    "RunCreateRequest": {
+      "type": "object",
+      "properties": {
+        "agent_name": {
+          "$ref": "#/$defs/AgentName"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "session": {
+          "$ref": "#/$defs/Session"
+        },
+        "input": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "minItems": 1
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode"
+        }
+      },
+      "required": [
+        "agent_name",
+        "input"
+      ]
+    },
+    "RunResumeRequest": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "await_resume": {
+          "$ref": "#/$defs/AwaitResume"
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode"
+        }
+      },
+      "required": [
+        "run_id",
+        "await_resume",
+        "mode"
+      ]
+    },
+    "RunEventsListResponse": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        }
+      },
+      "required": [
+        "events"
+      ]
+    },
+    "AgentsListResponse": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentManifest"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ]
+    },
+    "Run": {
+      "type": "object",
+      "properties": {
+        "agent_name": {
+          "$ref": "#/$defs/AgentName"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "await_request": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/AwaitRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Message"
+          }
+        },
+        "error": {
+          "x-anyOf": [
+            {
+              "$ref": "#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "finished_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "agent_name",
+        "run_id",
+        "status",
+        "output",
+        "created_at"
+      ]
+    },
+    "Session": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "state": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "id",
+        "history"
+      ]
+    },
+    "MessageCreatedEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "message.created"
+        },
+        "message": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    "MessagePartEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "message.part"
+        },
+        "part": {
+          "$ref": "#/$defs/MessagePart"
+        }
+      },
+      "required": [
+        "type",
+        "part"
+      ]
+    },
+    "MessageCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "message.completed"
+        },
+        "message": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ]
+    },
+    "GenericEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "generic"
+        },
+        "generic": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "generic"
+      ]
+    },
+    "RunCreatedEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.created"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "RunInProgressEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.in-progress"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "RunAwaitingEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.awaiting"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "RunCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.completed"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "RunCancelledEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.cancelled"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "RunFailedEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "run.failed"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      },
+      "required": [
+        "type",
+        "run"
+      ]
+    },
+    "ErrorEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "error"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "type",
+        "error"
+      ]
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MessageCreatedEvent"
+        },
+        {
+          "$ref": "#/$defs/MessagePartEvent"
+        },
+        {
+          "$ref": "#/$defs/MessageCompletedEvent"
+        },
+        {
+          "$ref": "#/$defs/GenericEvent"
+        },
+        {
+          "$ref": "#/$defs/RunCreatedEvent"
+        },
+        {
+          "$ref": "#/$defs/RunInProgressEvent"
+        },
+        {
+          "$ref": "#/$defs/RunAwaitingEvent"
+        },
+        {
+          "$ref": "#/$defs/RunCompletedEvent"
+        },
+        {
+          "$ref": "#/$defs/RunFailedEvent"
+        },
+        {
+          "$ref": "#/$defs/RunCancelledEvent"
+        },
+        {
+          "$ref": "#/$defs/ErrorEvent"
+        }
+      ]
+    },
+    "AgentName": {
+      "type": "string",
+      "x-pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "x-minLength": 1,
+      "x-maxLength": 63
+    },
+    "AgentManifest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/AgentName"
+        },
+        "description": {
+          "type": "string"
+        },
+        "input_content_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "output_content_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_content_types",
+        "output_content_types"
+      ]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "avg_run_tokens": {
+          "type": "number",
+          "x-minimum": 0
+        },
+        "avg_run_time_seconds": {
+          "type": "number",
+          "format": "float",
+          "x-minimum": 0
+        },
+        "success_rate": {
+          "type": "number",
+          "x-minimum": 0,
+          "x-maximum": 100
+        }
+      }
+    },
+    "Tag": {
+      "x-anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "Chat",
+            "RAG",
+            "Canvas",
+            "Code",
+            "Researcher",
+            "Orchestrator"
+          ]
+        }
+      ]
+    },
+    "Metadata": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "documentation": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "programming_language": {
+          "type": "string"
+        },
+        "natural_languages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "framework": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "description"
+            ]
+          }
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tag"
+          }
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "author": {
+          "$ref": "#/$defs/Person"
+        },
+        "contributors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Person"
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Link"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentDependency"
+          }
+        },
+        "recommended_models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GeneralSchema": {
+      "x-oneOf": [
+        {
+          "$ref": "#/$defs/JsonSchema"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "chat",
+            "text"
+          ]
+        }
+      ]
+    },
+    "JsonSchema": {
+      "type": "object"
+    },
+    "Link": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "source-code",
+            "container-image",
+            "homepage",
+            "documentation"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ]
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "Person": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "AgentDependency": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "tool",
+            "model"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "PingResponse": {
+      "type": "object",
+      "properties": {}
+    },
+    "RunResumeBody": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        },
+        "await_resume": {
+          "$ref": "#/$defs/AwaitResume"
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode"
+        }
+      },
+      "required": [
+        "await_resume",
+        "mode"
+      ]
+    }
+  }
+}
