@@ -1,10 +1,10 @@
 # Sourced by build.sh. Compile outside the Java build and refresh only selected targets.
 build_native() {
-    local library targets sdk source image previous='' base install_ohos
+    local script library targets sdk source image previous='' base install_ohos
     local -a mounts
     base=$(read_publish_property udpNativeBaseImage)
     base=${base:-mcr.microsoft.com/devcontainers/java:17-bookworm}
-    for library in openssl udp; do
+    for library in openssl udp unix process; do
         source=$(read_publish_property "${library}NativeLibraries")
         if [[ -n "$source" ]]; then
             [[ -d "$source" ]] || { echo "Missing native libraries: $source" >&2; return 1; }
@@ -29,13 +29,17 @@ build_native() {
                 --build-arg "BASE_IMAGE=$base" --build-arg "INSTALL_OHOS=$install_ohos" .devcontainer/native
             previous=$image
         fi
+        script=$library
+        if [[ "$library" == unix || "$library" == process ]]; then
+            script=transport
+        fi
         docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache \
             --mount "type=bind,source=$PWD,target=/workspace" "${mounts[@]}" --entrypoint /bin/sh \
-            "neta-native-build:$image" "/workspace/.devcontainer/native/build-$library.sh" "$targets"
+            "neta-native-build:$image" "/workspace/.devcontainer/native/build-$script.sh" "$targets" "$library"
     done
 
     local file resources destination
-    for library in openssl udp; do
+    for library in openssl udp unix process; do
         source=$(read_publish_property "${library}NativeLibraries")
         source=${source:-build/native-$library/libraries}
         resources="neta-native/native-$library/src/main/resources"
