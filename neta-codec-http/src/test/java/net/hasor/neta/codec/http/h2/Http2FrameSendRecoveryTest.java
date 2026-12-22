@@ -65,18 +65,20 @@ public class Http2FrameSendRecoveryTest {
                     ctx.addLastEncoder("frames", limits, new Http2FrameEncoder());
                 }
             }, VrtSoConfig.asServer());
-            channel.subscribe(p -> p.isSuccess() && p.isOutbound(), SubscribeMode.SYNC, p -> output.add(((ByteBuf) p.getData()).asByteArray()));
-            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> failures.add(p.getError()));
+            channel.subscribe(p -> p.isSuccess() && p.isOutbound(), p -> output.add(((ByteBuf) p.getData()).asByteArray()));
+            channel.subscribe(p -> !p.isSuccess(), p -> failures.add(p.getError()));
             Http2Frame[] first = new Http2Frame[this.slots];
             for (int i = 0; i < first.length; i++)
                 first[i] = ping(i);
             channel.sendData(first).get(3, TimeUnit.SECONDS);
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertTrue(output.isEmpty(), "the lower queue must initially retain the encoded frames");
 
             // No explicit flush/resume: the next send must visit the now-writable consumer.
             writable.set(true);
             channel.sendData(ping(this.slots)).get(3, TimeUnit.SECONDS);
 
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertTrue(failures.isEmpty(), failures.toString());
             assertEquals(this.slots + 1, output.size(), "full frame output stopped the downstream consumer");
             for (int i = 0; i < output.size(); i++) {

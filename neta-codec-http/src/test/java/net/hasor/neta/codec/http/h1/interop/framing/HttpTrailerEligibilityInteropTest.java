@@ -144,7 +144,7 @@ public class HttpTrailerEligibilityInteropTest {
                                 ByteBuf body = ByteBuf.wrap(new byte[] { 'o', 'k' });
                                 bodies.add(body);
                                 if (bad && !h2) {
-                                    context.getChannel().subscribe(p -> p.isOutbound() && !p.isSuccess(), SubscribeMode.SYNC, p -> outboundRejection.complete(p.getError()));
+                                    context.getChannel().subscribe(p -> p.isOutbound() && !p.isSuccess(), p -> outboundRejection.complete(p.getError()));
                                 }
                                 if (staged) {
                                     DefaultHttpResponse start = new DefaultHttpResponse(version, HttpStatus.OK);

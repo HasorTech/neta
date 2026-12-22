@@ -377,14 +377,14 @@ public class WebSocketHandshakeLifecycleTest extends AbstractWebSocketTest {
             AtomicInteger deliveredCount = new AtomicInteger();
             AtomicInteger deliveredAtClose = new AtomicInteger(-1);
             CountDownLatch closedNotification = new CountDownLatch(1);
-            pipe.channel().subscribe(p -> p.isOutbound() && p.getError() == null, SubscribeMode.SYNC, p -> deliveredCount.incrementAndGet());
+            pipe.channel().subscribe(p -> p.isOutbound() && p.getError() == null, p -> deliveredCount.incrementAndGet());
             pipe.channel().onClose(closed -> {
                 deliveredAtClose.set(deliveredCount.get());
                 closedNotification.countDown();
             });
 
             List<Throwable> inboundErrors = new CopyOnWriteArrayList<>();
-            pipe.channel().subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+            pipe.channel().subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
             List<HttpObject> inbound = receiveAndIntBound(pipe, WebSocketUtils.createHandshake(WebSocketVersion.V13, WS_URI));
             assertTrue(pipe.channel().isClose(), "the failed handshake must initiate closure");

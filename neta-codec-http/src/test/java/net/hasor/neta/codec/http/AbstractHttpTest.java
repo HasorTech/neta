@@ -267,8 +267,8 @@ public class AbstractHttpTest {
         transfer.linkTo(client.channel, server.channel, handler);
         transfer.linkTo(server.channel, client.channel, handler);
 
-        client.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> client.inbound.offer(d.getData()));
-        server.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> server.inbound.offer(d.getData()));
+        client.channel.subscribe(PlayLoad::isInbound, d -> client.inbound.offer(d.getData()));
+        server.channel.subscribe(PlayLoad::isInbound, d -> server.inbound.offer(d.getData()));
         client.observeErrors();
         server.observeErrors();
         return new VirtualPipe(client, server);
@@ -277,14 +277,14 @@ public class AbstractHttpTest {
     protected VirtualPipe openVirtualPipe(NetManager neta, ProtoInitializer initializer, VrtSoConfig config) throws Throwable {
         PipeEndpoint local = new PipeEndpoint(neta, 1, initializer, config);
         Queue<Object> outbound = new ConcurrentLinkedQueue<>();
-        local.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+        local.channel.subscribe(PlayLoad::isInbound, d -> {
             if (d.getData() != null) {
                 local.inbound.offer(d.getData());
             }
         });
 
         // A standalone pipe owns its output snapshots until the test drains them.
-        local.channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, d -> {
+        local.channel.subscribe(PlayLoad::isOutbound, d -> {
             Object message = d.getData();
             if (message instanceof ByteBuf) {
                 outbound.offer(((ByteBuf) message).retain());
@@ -449,8 +449,8 @@ public class AbstractHttpTest {
         }
 
         private void observeErrors() {
-            this.channel.subscribe(d -> d.isInbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> this.inboundErrors.offer(d.getError()));
-            this.channel.subscribe(d -> d.isOutbound() && !d.isSuccess(), SubscribeMode.SYNC, d -> this.outboundErrors.offer(d.getError()));
+            this.channel.subscribe(d -> d.isInbound() && !d.isSuccess(), d -> this.inboundErrors.offer(d.getError()));
+            this.channel.subscribe(d -> d.isOutbound() && !d.isSuccess(), d -> this.outboundErrors.offer(d.getError()));
         }
     }
 
@@ -474,23 +474,56 @@ public class AbstractHttpTest {
             this.server = server;
         }
 
+        // A blocked transport write and a slow asynchronous subscriber have different lifetimes.
+        public VrtTransfer interceptWrite(java.util.function.Predicate<PlayLoad> filter, PlayLoadListener listener) throws Exception {
+            NetManager manager = this.channel().getContext().getNetManager();
+            VrtTransfer transfer = new VrtTransfer(manager);
+            VrtChannel sink = (VrtChannel) manager.connectSync(new VrtSocketAddress(3), ctx -> {
+            }, VrtSoConfig.asServer());
+            transfer.linkTo(this.channel(), sink, (source, target) -> {
+                while (source.hasMore()) {
+                    PlayLoad fragment = source.takeMessage();
+                    try {
+                        if (filter.test(fragment)) {
+                            listener.onEvent(fragment);
+                        }
+                    } finally {
+                        if (fragment.getData() instanceof ByteBuf copy) {
+                            copy.release();
+                        }
+                    }
+                }
+            });
+            return transfer;
+        }
+
+        private static void awaitDelivery(PipeEndpoint endpoint) {
+            if (endpoint != null) {
+                endpoint.channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
+            }
+        }
+
         public VrtChannel client() {
             return this.client == null ? null : this.client.channel;
         }
 
         public Queue<Object> clientInbound() {
+            awaitDelivery(this.client);
             return this.client == null ? null : this.client.inbound;
         }
 
         public Queue<Throwable> clientInboundErrors() {
+            awaitDelivery(this.client);
             return this.client == null ? null : this.client.inboundErrors;
         }
 
         public Queue<Throwable> clientOutboundErrors() {
+            awaitDelivery(this.client);
             return this.client == null ? null : this.client.outboundErrors;
         }
 
         public Queue<SoEvent> clientEvents() {
+            awaitDelivery(this.client);
             return this.client == null ? null : this.client.events;
         }
 
@@ -499,18 +532,22 @@ public class AbstractHttpTest {
         }
 
         public Queue<Object> serverInbound() {
+            awaitDelivery(this.server);
             return this.server == null ? null : this.server.inbound;
         }
 
         public Queue<Throwable> serverInboundErrors() {
+            awaitDelivery(this.server);
             return this.server == null ? null : this.server.inboundErrors;
         }
 
         public Queue<Throwable> serverOutboundErrors() {
+            awaitDelivery(this.server);
             return this.server == null ? null : this.server.outboundErrors;
         }
 
         public Queue<SoEvent> serverEvents() {
+            awaitDelivery(this.server);
             return this.server == null ? null : this.server.events;
         }
 
@@ -519,22 +556,27 @@ public class AbstractHttpTest {
         }
 
         public Queue<Object> channelInbound() {
+            awaitDelivery(this.local);
             return this.local == null ? null : this.local.inbound;
         }
 
         public Queue<Object> channelOutbound() {
+            awaitDelivery(this.local);
             return this.outbound;
         }
 
         public Queue<Throwable> channelInboundErrors() {
+            awaitDelivery(this.local);
             return this.local == null ? null : this.local.inboundErrors;
         }
 
         public Queue<Throwable> channelOutboundErrors() {
+            awaitDelivery(this.local);
             return this.local == null ? null : this.local.outboundErrors;
         }
 
         public Queue<SoEvent> channelEvents() {
+            awaitDelivery(this.local);
             return this.local == null ? null : this.local.events;
         }
     }

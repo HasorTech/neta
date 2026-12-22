@@ -178,7 +178,7 @@ public class Http09CompatibilityInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> errors.add(event.getError()));
+            channel.subscribe(event -> event.getError() != null, event -> errors.add(event.getError()));
             channel.onClose(ignored -> closed.complete(null));
             if (tls != null) {
                 assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000));
@@ -292,7 +292,7 @@ public class Http09CompatibilityInteropTest extends AbstractHttpTest {
 
         private NetaServer(boolean staged, boolean routed, boolean observeReads) throws IOException {
             port = manager.bind(new InetSocketAddress("127.0.0.1", 0), stack -> {
-                stack.getChannel().subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> errors.add(event.getError()));
+                stack.getChannel().subscribe(event -> event.getError() != null, event -> errors.add(event.getError()));
                 if (tls != null) {
                     stack.addLast("ssl", limits(), new SslDuplex(ssl(true)));
                 }

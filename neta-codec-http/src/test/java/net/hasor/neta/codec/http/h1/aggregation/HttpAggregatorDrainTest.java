@@ -214,7 +214,7 @@ public class HttpAggregatorDrainTest {
             }
             try {
                 this.channel = (VrtChannel) this.manager.connectSync(new VrtSocketAddress(1), initialize, VrtSoConfig.asServer());
-                this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.errors.add(payload.getError()));
+                this.channel.subscribe(payload -> !payload.isSuccess(), payload -> this.errors.add(payload.getError()));
             } catch (Throwable failure) {
                 this.manager.shutdown();
                 throw failure;

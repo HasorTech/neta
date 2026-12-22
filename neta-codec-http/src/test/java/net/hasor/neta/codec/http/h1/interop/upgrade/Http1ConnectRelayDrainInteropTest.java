@@ -65,7 +65,7 @@ public class Http1ConnectRelayDrainInteropTest {
                 NetChannel sourceChannel = clientClosesFirst ? front : back;
                 NetChannel destinationChannel = clientClosesFirst ? back : front;
                 CompletableFuture<Throwable> readFailure = new CompletableFuture<>();
-                sourceChannel.subscribe(payload -> payload.isInbound() && !payload.isSuccess(), SubscribeMode.SYNC, payload -> readFailure.complete(payload.getError()));
+                sourceChannel.subscribe(payload -> payload.isInbound() && !payload.isSuccess(), payload -> readFailure.complete(payload.getError()));
 
                 byte[] tail = new byte[TAIL_BYTES];
                 for (int i = 0; i < tail.length; i++) {

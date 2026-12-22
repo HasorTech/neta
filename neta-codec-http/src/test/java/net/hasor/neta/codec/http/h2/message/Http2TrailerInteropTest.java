@@ -278,7 +278,7 @@ public class Http2TrailerInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+            channel.subscribe(payload -> !payload.isSuccess(), payload -> errors.add(payload.getError()));
             for (String body : bodies) {
                 DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_2_0, HttpMethod.POST, "/echo", ascii(body));
                 request.scheme("https");

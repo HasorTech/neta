@@ -122,7 +122,7 @@ public class Http2DirectAlpnInteropTest {
             limits.setRcvSlotSize(1);
             limits.setSndSlotSize(1);
             ProtoInitializer initializer = stack -> {
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> failure.complete(payload.getError()));
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> failure.complete(payload.getError()));
                 stack.addLast("ssl", limits, new SslDuplex(config));
                 if ((assembly & 1) == 0) {
                     stack.addLast("frames", limits, new Http2FrameDuplex(server));

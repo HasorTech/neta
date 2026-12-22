@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * Represents a content chunk within an HTTP message body.
@@ -18,11 +19,12 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2022-11-03
  * @see LastHttpContent
  */
-public interface HttpContent extends HttpObject {
+public interface HttpContent extends HttpObject, ByteBufHolder {
     /**
      * Returns the payload carried by this content chunk.
      * @return payload buffer
      */
+    @Override
     ByteBuf content();
 
     /**

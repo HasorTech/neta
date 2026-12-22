@@ -13,7 +13,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.SoUtils;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.multipart.MultipartEncoder;
@@ -38,7 +41,7 @@ public class RealAsClientTest extends AbstractHttpTest {
         private NetaClientHarness(NetChannel channel) {
             this.channel = channel;
             this.inbound = new LinkedBlockingQueue<>();
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+            channel.subscribe(PlayLoad::isInbound, d -> {
                 if (d.getData() != null) {
                     inbound.offer(d.getData());
                 }

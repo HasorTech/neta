@@ -14,23 +14,18 @@ import net.hasor.cobble.ObjectUtils;
 
 /**
  * Pooled memory manager based on the buddy-allocation algorithm.
- * <p>A {@code BufferPool} partitions memory into fixed-size pages and organises
- * them into a chain of six utilisation arenas, modelled after Netty's
- * {@code PooledByteBufAllocator}:
- * <pre>
- *  Arena chain (utilisation thresholds):
- *  qInit(0-25%) → q000(1-50%) → q025(25-75%) → q050(50-100%) → q075(75-100%) → q100(100%+)
- *  Allocation: start search at q000 → q025 → q050 → q075 → q100
- *              fall back to qInit when all others are full.
- *  Deallocation: chunk’s utilisation is re-evaluated and the chunk migrates
- *                to the arena matching its new utilisation level.
- * </pre>
- * <p>Each arena holds a {@link BufferArena} (a ring of {@link PageChunkPool}s).
- * Each {@code PageChunkPool} implements a buddy-tree allocator over a contiguous
+ * <p>Each of the six {@link BufferArena} groups holds a ring of chunks.
+ * A chunk moves to the next group when its utilisation reaches the upper
+ * threshold and back to the previous group when it falls below the lower
+ * threshold. Overlapping ranges reduce moves near a threshold.
+ * <p>After a cache miss, the pool searches {@code q050}, {@code q025},
+ * {@code q000}, {@code qInit} and {@code q075} in that order. Chunks in
+ * {@code q100} are full. If necessary, the pool releases an undersized
+ * cached range and retries the search before allocating a new chunk.
+ * <p>Each {@code PageChunkPool} implements a buddy-tree allocator over a contiguous
  * array of pages (default tree height = 12, so 4096 pages per chunk).
  * <p>{@link BufferPoolUtils} stripes allocation across memory-budgeted,
- * storage-type-specific pools. Each pool can cache one small allocation,
- * avoiding both thread-exit leaks and retention of many otherwise empty chunks.
+ * storage-type-specific pools. Each pool can cache one page range of up to 32 KiB.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  * @see BufferArena
@@ -39,12 +34,12 @@ import net.hasor.cobble.ObjectUtils;
  */
 class BufferPool {
     private static final int                  MAX_CACHED_CAPACITY = 32 * 1024;
-    protected final      BufferArena          qInit;// 000%~025%
-    protected final      BufferArena          q000; // 001%~050%
-    protected final      BufferArena          q025; // 025%~075%
-    protected final      BufferArena          q050; // 050%~100%
-    protected final      BufferArena          q075; // 075%~100%
-    protected final      BufferArena          q100; // 100%~MAX
+    protected final      BufferArena          qInit; // [0%, 25%)
+    protected final      BufferArena          q000;  // [1%, 50%)
+    protected final      BufferArena          q025;  // [25%, 75%)
+    protected final      BufferArena          q050;  // [50%, 100%)
+    protected final      BufferArena          q075;  // [75%, 100%)
+    protected final      BufferArena          q100;  // 100%
     protected final      BufferArena[]        arenaList;
     private final        int                  pageSize;
     private final        int                  buddyTreeHeight;

@@ -160,7 +160,7 @@ public class Http2TlsCompressionInteropTest extends AbstractHttpTest {
                         limits.setRcvSlotSize(1);
                         limits.setSndSlotSize(1);
                     }
-                    stack.getChannel().subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> {
+                    stack.getChannel().subscribe(event -> event.getError() != null, event -> {
                         errors.add(event.getError());
                         failed.complete(event.getError());
                     });

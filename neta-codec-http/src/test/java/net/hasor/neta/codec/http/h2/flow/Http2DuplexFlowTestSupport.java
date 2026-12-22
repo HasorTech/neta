@@ -375,7 +375,7 @@ abstract class Http2DuplexFlowTestSupport extends AbstractHttpTest {
         }
 
         private void initializeNeta(ProtoBuildContext context) {
-            context.getChannel().subscribe(payload -> this.expectTlsTruncation && payload.getError() != null, SubscribeMode.SYNC, payload -> {
+            context.getChannel().subscribe(payload -> this.expectTlsTruncation && payload.getError() != null, payload -> {
                 if (!this.recordTlsTruncation(payload.getError())) {
                     this.errors.add(payload.getError());
                 }

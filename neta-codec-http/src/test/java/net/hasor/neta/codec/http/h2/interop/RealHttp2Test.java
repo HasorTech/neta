@@ -150,7 +150,7 @@ public class RealHttp2Test extends AbstractHttpTest {
         private NetaH2ClientHarness(NetChannel channel) {
             this.channel = channel;
             this.inbound = new ConcurrentLinkedQueue<Object>();
-            this.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+            this.channel.subscribe(PlayLoad::isInbound, data -> {
                 if (data.getData() != null) {
                     this.inbound.offer(data.getData());
                 }

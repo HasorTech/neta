@@ -141,7 +141,7 @@ public class Http1GracefulOutputInteropTest {
                 ctx.addLastDecoder("respond", new ProtoHandler<FullHttpRequest, Object>() {
                     @Override
                     public void onInit(String name, int size, ProtoContext context) {
-                        context.getChannel().subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+                        context.getChannel().subscribe(payload -> !payload.isSuccess(), payload -> errors.add(payload.getError()));
                     }
 
                     @Override

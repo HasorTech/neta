@@ -131,7 +131,7 @@ public class Http1TruncatedPipelineInteropTest extends AbstractHttpTest {
 
                     return ProtoStatus.Next;
                 });
-                ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+                ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             }, TcpProvider.newConfig()).getListenPort();
             try (Socket peer = tls == null ? new Socket() : tls.clientContext.getSocketFactory().createSocket()) {
                 peer.connect(new InetSocketAddress("localhost", port), 5000);

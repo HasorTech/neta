@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 import net.hasor.neta.codec.http.HttpObject;
 
 /**
@@ -18,7 +19,7 @@ import net.hasor.neta.codec.http.HttpObject;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-03-15
  */
-public interface WebSocketMessage extends HttpObject {
+public interface WebSocketMessage extends HttpObject, ByteBufHolder {
     /**
      * Marker for the final chunk.
      * When used alone, it means the entire message consists of this single chunk.
@@ -58,6 +59,7 @@ public interface WebSocketMessage extends HttpObject {
      * {@link ByteBuf#retain()} or {@link ByteBuf#copy()} explicitly.
      * </p>
      */
+    @Override
     ByteBuf content();
 
     /**

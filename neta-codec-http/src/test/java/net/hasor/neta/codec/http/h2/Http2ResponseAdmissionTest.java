@@ -12,7 +12,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoConfig;
 import net.hasor.neta.channel.SubscribeHolder;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
@@ -195,7 +194,7 @@ public class Http2ResponseAdmissionTest extends AbstractHttp2Test {
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
             AtomicReference<Throwable> failure = new AtomicReference<>();
-            SubscribeHolder holder = pipe.channel().subscribe(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.PING, SubscribeMode.SYNC, payload -> {
+            SubscribeHolder holder = pipe.channel().subscribe(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.PING, payload -> {
                 entered.countDown();
                 try {
                     if (!release.await(5, TimeUnit.SECONDS)) {

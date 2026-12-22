@@ -239,7 +239,7 @@ public class Http1PersistenceInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+            channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/last");
             request.addHeader(HttpHeaderNames.HOST, "localhost");
             if (ownClose) {
@@ -291,7 +291,7 @@ public class Http1PersistenceInteropTest extends AbstractHttpTest {
                         public void onInit(String name, int size, ProtoContext context) {
                             channel = (NetChannel) context.getChannel();
                             connections.add(channel);
-                            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+                            channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
                         }
 
                         @Override

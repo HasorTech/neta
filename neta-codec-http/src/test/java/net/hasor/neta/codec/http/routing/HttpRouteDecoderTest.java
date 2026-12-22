@@ -12,7 +12,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.SoReadTimeoutException;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
@@ -248,19 +251,17 @@ public class HttpRouteDecoderTest extends AbstractHttpTest {
             CountDownLatch delivering = new CountDownLatch(1);
             CountDownLatch allowDelivery = new CountDownLatch(1);
             VirtualPipe pipe = openVirtualPipe(manager, stack -> {
-                stack.getChannel().subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> {
-                    if (payload.getData() instanceof ByteBuf) {
-                        delivering.countDown();
-                        try {
-                            assertTrue(allowDelivery.await(5, TimeUnit.SECONDS), "release held response");
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                            throw new AssertionError(interrupted);
-                        }
-                    }
-                });
                 stack.addLastDecoder("probe", new HttpRouteDecoder(64, 8));
             }, VrtSoConfig.asServer());
+            pipe.interceptWrite(payload -> payload.isOutbound() && payload.getData() instanceof ByteBuf, payload -> {
+                delivering.countDown();
+                try {
+                    assertTrue(allowDelivery.await(5, TimeUnit.SECONDS), "release held response");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            });
             ExecutorService sender = Executors.newSingleThreadExecutor();
             ByteBuf input = bytes("GET /\r", true);
             List<Object> response = null;

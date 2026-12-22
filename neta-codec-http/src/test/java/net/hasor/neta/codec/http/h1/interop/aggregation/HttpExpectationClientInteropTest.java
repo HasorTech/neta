@@ -290,7 +290,7 @@ public class HttpExpectationClientInteropTest extends AbstractHttpTest {
                             return ProtoStatus.Next;
                         }
                     });
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> clientErrors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> clientErrors.add(p.getError()));
                 }, TcpProvider.newConfig());
             } catch (Exception | Error failure) {
                 this.manager.shutdown();

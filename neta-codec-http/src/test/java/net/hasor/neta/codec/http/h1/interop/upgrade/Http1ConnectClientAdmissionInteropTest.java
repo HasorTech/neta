@@ -209,7 +209,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                         peer.endResponse(end);
 
                         assertTrue(peer.responses.isEmpty(), "incomplete response was published");
-                        assertFalse(peer.clientErrors.isEmpty(), "missing incomplete response failure");
+                        assertTrue(waitUntil(() -> !peer.clientErrors.isEmpty(), 5000), "missing incomplete response failure");
                         for (Throwable error : peer.clientErrors) {
                             Throwable cause = error;
                             while (cause.getCause() != null)
@@ -271,7 +271,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                     peer.endResponse(end);
                     if (end == 2) {
                         assertTrue(peer.responses.isEmpty(), "TLS truncation completed an unframed response");
-                        assertFalse(peer.clientErrors.isEmpty(), "missing TLS truncation failure");
+                        assertTrue(waitUntil(() -> !peer.clientErrors.isEmpty(), 5000), "missing TLS truncation failure");
                         for (Throwable error : peer.clientErrors) {
                             Throwable cause = error;
                             while (cause.getCause() != null)
@@ -756,7 +756,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                     }
                     initialize.config(context);
                 }, TcpProvider.newConfig());
-                this.client.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> clientErrors.add(p.getError()));
+                this.client.subscribe(p -> !p.isSuccess(), p -> clientErrors.add(p.getError()));
                 this.client.onClose(c -> clientInputFinished.complete(null));
                 this.ready.get(5, TimeUnit.SECONDS);
                 if (staged) {
@@ -918,6 +918,7 @@ public class Http1ConnectClientAdmissionInteropTest extends AbstractHttpTest {
                     client.fireEvent(HttpThroughEvent.class, event);
                 }
             }
+            client.whenEventsDelivered().get(5, TimeUnit.SECONDS);
         }
 
         private void partialResponse(String value) throws Exception {

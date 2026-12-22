@@ -115,14 +115,14 @@ public class HttpTransportShutdownInteropTest {
 
         try (JettyPeer peer = new JettyPeer(); NetaClient client = new NetaClient()) {
             NetChannel channel = client.connect(peer.port()).get(5, TimeUnit.SECONDS);
-            client.ready.get(5, TimeUnit.SECONDS);
+            ProtoContext pipeline = client.ready.get(5, TimeUnit.SECONDS);
             FullHttpRequest first = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/stream", null);
             first.addHeader(HttpHeaderNames.HOST, "localhost:" + peer.port());
             channel.sendData(first).get(5, TimeUnit.SECONDS);
             assertTrue(client.partialBody.await(5, TimeUnit.SECONDS));
-            List<Future<?>> sends = new ArrayList<>();
-            synchronized (channel) {
-                // The real pipeline encodes under this monitor, but transport draining waits for its release.
+            // Encode on a worker while holding the channel lock to defer transport writes until closeNow.
+            FutureTask<Void> shutdown = new FutureTask<>(() -> {
+                List<Future<?>> sends = new ArrayList<>();
                 try {
                     for (int i = 0; i < 16; i++) {
                         FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/unsent-" + i, null);
@@ -150,7 +150,10 @@ public class HttpTransportShutdownInteropTest {
                     throwing.set(false);
                     channel.closeNow();
                 }
-            }
+                return null;
+            });
+            pipeline.schedule(shutdown, 0, TimeUnit.MILLISECONDS);
+            shutdown.get(5, TimeUnit.SECONDS);
             channel.close().get(5, TimeUnit.SECONDS);
             peer.finishResponse();
 
@@ -238,19 +241,19 @@ public class HttpTransportShutdownInteropTest {
     }
 
     private final class NetaClient implements AutoCloseable {
-        private final Queue<Throwable>        failures       = new ConcurrentLinkedQueue<>();
-        private final ThreadGroup             threads        = new ThreadGroup("http-shutdown-interop") {
+        private final Queue<Throwable>                failures       = new ConcurrentLinkedQueue<>();
+        private final ThreadGroup                     threads        = new ThreadGroup("http-shutdown-interop") {
             @Override
             public void uncaughtException(Thread thread, Throwable error) {
                 failures.add(new AssertionError(thread.getName(), error));
             }
         };
-        private final NetManager              manager;
-        private final CompletableFuture<Void> ready          = new CompletableFuture<>();
-        private final CountDownLatch          partialBody    = new CountDownLatch(1);
-        private final AtomicInteger           initialized    = new AtomicInteger();
-        private final AtomicInteger           bodyBytes      = new AtomicInteger();
-        private final AtomicInteger           completeBodies = new AtomicInteger();
+        private final NetManager                      manager;
+        private final CompletableFuture<ProtoContext> ready          = new CompletableFuture<>();
+        private final CountDownLatch                  partialBody    = new CountDownLatch(1);
+        private final AtomicInteger                   initialized    = new AtomicInteger();
+        private final AtomicInteger                   bodyBytes      = new AtomicInteger();
+        private final AtomicInteger                   completeBodies = new AtomicInteger();
 
         private NetaClient() {
             NetConfig config = new NetConfig();
@@ -283,14 +286,14 @@ public class HttpTransportShutdownInteropTest {
                     @Override
                     public void onActive(ProtoContext context) {
                         if (tls == null) {
-                            ready.complete(null);
+                            ready.complete(context);
                         }
                     }
 
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event) {
                         if (event.getEventType() == SslHandshakeEvent.class && ((SslHandshakeEvent) event.getData()).isComplete()) {
-                            ready.complete(null);
+                            ready.complete(context);
                         }
                         return true;
                     }

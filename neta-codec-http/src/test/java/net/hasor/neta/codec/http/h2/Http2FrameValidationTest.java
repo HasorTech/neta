@@ -9,8 +9,6 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.neta.channel.ProtoConfig;
-import net.hasor.neta.channel.SubscribeHolder;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.DefaultFullHttpRequest;
 import net.hasor.neta.codec.http.HttpMethod;
@@ -209,7 +207,7 @@ public class Http2FrameValidationTest extends AbstractHttp2Test {
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
             AtomicReference<Throwable> failure = new AtomicReference<>();
-            SubscribeHolder holder = pipe.channel().subscribe(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.RST_STREAM, SubscribeMode.SYNC, payload -> {
+            var holder = pipe.interceptWrite(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.RST_STREAM, payload -> {
                 entered.countDown();
                 try {
                     if (!release.await(5, TimeUnit.SECONDS)) {
@@ -242,7 +240,7 @@ public class Http2FrameValidationTest extends AbstractHttp2Test {
                 byte[] payload = { (byte) 0xff, 6, 5, 4, 3, 2, 1, 0 };
                 free(receiveAndIntBound(pipe, Http2Frame.ping(0, payload)));
 
-                assertTrue(pipe.channelOutbound().stream().anyMatch(value -> value instanceof Http2Frame && ((Http2Frame) value).type() == Http2FrameType.RST_STREAM));
+                assertFalse(pipe.channelOutbound().stream().anyMatch(value -> value instanceof Http2Frame && ((Http2Frame) value).type() == Http2FrameType.RST_STREAM));
                 assertFalse(pipe.channelOutbound().stream().anyMatch(value -> value instanceof Http2Frame && ((Http2Frame) value).type() == Http2FrameType.PING));
 
                 CountDownLatch checking = new CountDownLatch(1);
@@ -269,7 +267,7 @@ public class Http2FrameValidationTest extends AbstractHttp2Test {
                 verifier.shutdownNow();
                 assertTrue(verifier.awaitTermination(5, TimeUnit.SECONDS));
                 writer.join(5000);
-                holder.unSubscribe();
+                holder.close();
                 pipe.channel().closeNow();
                 free(drainQueue(pipe.channelInbound()));
                 free(drainQueue(pipe.channelOutbound()));

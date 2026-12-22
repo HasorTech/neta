@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 import net.hasor.neta.codec.http.HttpObject;
 
 /**
@@ -30,7 +31,7 @@ import net.hasor.neta.codec.http.HttpObject;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-18
  */
-public interface WebSocketFrame extends HttpObject {
+public interface WebSocketFrame extends HttpObject, ByteBufHolder {
     /**
      * Return the opcode of the current frame.
      */
@@ -76,6 +77,7 @@ public interface WebSocketFrame extends HttpObject {
      * For inbound masked frames produced by the decoder, the returned content
      * has already been unmasked.
      */
+    @Override
     ByteBuf content();
 
     /**

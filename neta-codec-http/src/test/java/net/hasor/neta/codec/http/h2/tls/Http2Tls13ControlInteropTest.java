@@ -451,7 +451,7 @@ public class Http2Tls13ControlInteropTest {
 
         private void initialize(ProtoBuildContext stack) {
             channel = (NetChannel) stack.getChannel();
-            stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> {
+            stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> {
                 errors.add(payload.getError());
                 failureSignal.complete(payload.getError());
             });

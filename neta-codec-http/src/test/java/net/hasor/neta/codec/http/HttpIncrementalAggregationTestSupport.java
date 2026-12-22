@@ -67,7 +67,9 @@ abstract class HttpIncrementalAggregationTestSupport extends AbstractHttpTest {
         }
 
         ProtoStatus run() throws Throwable {
-            return this.aggregator.onMessage(this.context, this.src, this.dst);
+            ProtoStatus status = this.aggregator.onMessage(this.context, this.src, this.dst);
+            this.pipe.channel().flush().get(5, java.util.concurrent.TimeUnit.SECONDS);
+            return status;
         }
 
         @Override

@@ -186,7 +186,7 @@ public class SslTerminalStagingInteropTest {
                 });
                 stack.addLast("http", new HttpServerDuplex());
                 stack.addLast("aggregate", new HttpServerDuplexAggregator(1024));
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> errors.add(payload.getError()));
                 stack.addLastDecoder("reply", new ProtoHandler<FullHttpRequest, FullHttpRequest>() {
                     @Override
                     public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<FullHttpRequest> src, ProtoSndQueue<FullHttpRequest> dst) {
@@ -347,7 +347,7 @@ public class SslTerminalStagingInteropTest {
                 ProtoInitializer initializer = stack -> {
                     this.channel = (NetChannel) stack.getChannel();
                     stack.getChannel().onClose(channel -> closed.complete(null));
-                    stack.getChannel().subscribe(SubscribeMode.SYNC, payload -> {
+                    stack.getChannel().subscribe(payload -> {
                         if (payload.getError() != null) {
                             errors.add(payload.getError());
                         }

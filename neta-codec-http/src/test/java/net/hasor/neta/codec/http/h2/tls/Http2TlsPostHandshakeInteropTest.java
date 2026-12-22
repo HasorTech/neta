@@ -9,7 +9,6 @@ import java.lang.management.ThreadInfo;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -50,7 +49,6 @@ import static org.junit.jupiter.api.Assertions.*;
 @ParameterizedClass(name = "netaServer={0},oneSlot={1},raw={2},separate={3}", quoteTextArguments = false, autoCloseArguments = false)
 @MethodSource("parameters")
 public class Http2TlsPostHandshakeInteropTest {
-    private static final int PREFACE  = -1;
     private static final int SETTINGS = 4;
     private static final int PING     = 6;
 
@@ -373,7 +371,7 @@ public class Http2TlsPostHandshakeInteropTest {
 
         private void initialize(ProtoBuildContext stack) {
             channel = (NetChannel) stack.getChannel();
-            stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+            stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> errors.add(payload.getError()));
             SslConfig ssl = tls.netaConfig(netaServer, "h2");
             ssl.setProtocols(new String[] { version });
             if (!netaServer) {
@@ -432,10 +430,7 @@ public class Http2TlsPostHandshakeInteropTest {
                 @Override
                 public void onActive(ProtoContext context) {
                     if (raw) {
-                        if (!netaServer) {
-                            context.sendData(new Http2Frame(PREFACE, 0, 0, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII)));
-                        }
-                        context.sendData(Http2Frame.settings(0, new byte[0]));
+                        AbstractHttp2Test.sendInitialSettings(context, netaServer, errors);
                     } else {
                         context.flush();
                     }

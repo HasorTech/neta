@@ -537,7 +537,7 @@ public class Http1FieldSyntaxInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> outcome.errors.add(p.getError()));
+            channel.subscribe(p -> !p.isSuccess(), p -> outcome.errors.add(p.getError()));
             channel.onClose(c -> closed.complete(null));
             if (this.tls != null) {
                 assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000), outcome.errors.toString());

@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 import net.hasor.neta.codec.http.AbstractHttpEvent;
 
 /**
@@ -39,7 +40,7 @@ import net.hasor.neta.codec.http.AbstractHttpEvent;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-10-23
  */
-public class PingWebSocketEvent extends AbstractHttpEvent {
+public class PingWebSocketEvent extends AbstractHttpEvent implements ByteBufHolder {
     private final ByteBuf content;
 
     /**
@@ -60,6 +61,7 @@ public class PingWebSocketEvent extends AbstractHttpEvent {
     /**
      * Return the ping event payload.
      */
+    @Override
     public ByteBuf content() {
         return this.content;
     }

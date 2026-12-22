@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoConfig;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
@@ -226,7 +228,7 @@ public class Http2PushStreamTest extends AbstractHttp2Test {
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
             AtomicReference<Throwable> failure = new AtomicReference<>();
-            SubscribeHolder holder = pipe.channel().subscribe(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.PING, SubscribeMode.SYNC, payload -> {
+            var holder = pipe.interceptWrite(payload -> payload.isOutbound() && payload.getData() instanceof Http2Frame && ((Http2Frame) payload.getData()).type() == Http2FrameType.PING, payload -> {
                 entered.countDown();
                 try {
                     if (!release.await(5, TimeUnit.SECONDS)) {
@@ -280,7 +282,7 @@ public class Http2PushStreamTest extends AbstractHttp2Test {
             } finally {
                 release.countDown();
                 writer.join(5000);
-                holder.unSubscribe();
+                holder.close();
                 close(pipe);
             }
         });
@@ -305,7 +307,7 @@ public class Http2PushStreamTest extends AbstractHttp2Test {
                 pipe.channel().fireEvent(Http2ResetEvent.class, new Http2ResetEvent(2, Http2ErrorCode.CANCEL));
                 assertTrue(receiveAndOutBound(pipe).isEmpty());
                 paused.set(false);
-                pipe.channel().flush();
+                pipe.channel().flush().get(5, TimeUnit.SECONDS);
                 all.addAll(receiveAndOutBound(pipe));
                 try {
                     ByteArrayOutputStream block = new ByteArrayOutputStream();

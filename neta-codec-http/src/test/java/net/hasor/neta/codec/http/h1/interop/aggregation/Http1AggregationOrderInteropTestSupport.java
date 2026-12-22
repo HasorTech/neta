@@ -209,7 +209,7 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
 
                     ctx.getChannel().subscribe(p -> {
                         return !p.isSuccess();
-                    }, SubscribeMode.SYNC, p -> {
+                    }, p -> {
                         this.errors.add(p.getError());
                     });
                 }, TcpProvider.newConfig()).getListenPort();
@@ -229,6 +229,9 @@ abstract class Http1AggregationOrderInteropTestSupport extends AbstractHttpTest 
                         } else {
                             this.channel.fireEvent(HttpThroughEvent.class, event);
                         }
+                    }
+                    this.channel.whenEventsDelivered().get(5, java.util.concurrent.TimeUnit.SECONDS);
+                    {
                         Throwable reason = this.errors.poll();
                         assertNotNull(reason, "public reset was not refused: outbound=" + outbound + ", enabled=" + enabled);
                         while (reason.getCause() != null)

@@ -193,7 +193,7 @@ public class Http1TlsPendingOutputInteropTest {
                         http.config(ctx);
                     }
                 }, TcpProvider.newConfig());
-                this.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
+                this.channel.subscribe(p -> !p.isSuccess(), p -> this.errors.add(p.getError()));
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 throw failure;

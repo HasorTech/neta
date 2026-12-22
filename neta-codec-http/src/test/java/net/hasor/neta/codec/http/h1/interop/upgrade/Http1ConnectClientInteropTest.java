@@ -387,7 +387,7 @@ public class Http1ConnectClientInteropTest extends AbstractHttpTest {
                         }
                     });
                 }, TcpProvider.newConfig());
-                this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.failures.add(payload.getError()));
+                this.channel.subscribe(payload -> !payload.isSuccess(), payload -> this.failures.add(payload.getError()));
                 this.channel.onClose(ignored -> this.closed.complete(null));
                 this.ready.get(5, TimeUnit.SECONDS);
             } catch (Exception | Error failure) {

@@ -215,7 +215,7 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
                             responses.add(src.takeMessage());
                         return ProtoStatus.Next;
                     });
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> originErrors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> originErrors.add(p.getError()));
                 }, TcpProvider.newConfig());
                 if (tls != null) {
                     assertTrue(waitUntil(() -> upstream.findProtoContext(SslContext.class).isReady(), 5000), "upstream TLS: " + originErrors);
@@ -250,7 +250,7 @@ public class HttpReceivedTrailerForwardingInteropTest extends AbstractHttpTest {
                             return true;
                         }
                     });
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> relayErrors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> relayErrors.add(p.getError()));
                 }, TcpProvider.newConfig()).getListenPort();
             } catch (Exception | Error failure) {
                 try {

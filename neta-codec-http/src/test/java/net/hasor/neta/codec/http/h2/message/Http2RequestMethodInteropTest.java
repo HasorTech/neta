@@ -83,23 +83,21 @@ public class Http2RequestMethodInteropTest extends AbstractHttpTest {
             IllegalStateException failure = new IllegalStateException("injected after protocol encoding");
             DefaultFullHttpRequest request = full("GET", ByteBuf.EMPTY, 3);
             request.addHeader("x-new-dictionary-entry", "lost-encoded-value");
-            synchronized (peer.channel) {
-                peer.conversionFailure.set(failure);
-                Future<?> sent = peer.channel.sendData(request);
-                assertTrue(sent.isDone());
-                assertSame(failure, sent.getCause());
-                assertNull(peer.conversionFailure.get(), "fault must be consumed by encoded output");
-                assertNotNull(peer.conversionBuffer);
-                assertEquals(1, peer.conversionBuffer.refCnt(), "only test observer retains failed output");
-                assertTrue(peer.channel.isClose(), "lost encoded output must terminate the connection");
-                DefaultFullHttpRequest next = full("GET", ByteBuf.EMPTY, 5);
-                try {
-                    Future<?> rejected = peer.channel.sendData(next);
-                    assertTrue(rejected.isDone());
-                    assertInstanceOf(SoCloseException.class, rejected.getCause(), String.valueOf(rejected.getCause()));
-                } finally {
-                    next.release();
-                }
+            peer.conversionFailure.set(failure);
+            Future<?> sent = peer.channel.sendData(request);
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> sent.get(5, TimeUnit.SECONDS));
+            assertSame(failure, sent.getCause());
+            assertNull(peer.conversionFailure.get(), "fault must be consumed by encoded output");
+            assertNotNull(peer.conversionBuffer);
+            assertEquals(1, peer.conversionBuffer.refCnt(), "only test observer retains failed output");
+            assertTrue(peer.channel.isClose(), "lost encoded output must terminate the connection");
+            DefaultFullHttpRequest next = full("GET", ByteBuf.EMPTY, 5);
+            try {
+                Future<?> rejected = peer.channel.sendData(next);
+                assertTrue(rejected.isDone());
+                assertInstanceOf(SoCloseException.class, rejected.getCause(), String.valueOf(rejected.getCause()));
+            } finally {
+                next.release();
             }
             peer.channel.close().get(5, TimeUnit.SECONDS);
 

@@ -14,7 +14,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -90,7 +89,7 @@ public class Http3RealChannelTest extends AbstractHttpTest {
 
     private static Queue<Object> subscribeInbound(VrtChannel channel) {
         Queue<Object> inbound = new ConcurrentLinkedQueue<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+        channel.subscribe(PlayLoad::isInbound, d -> {
             Object data = d.getData();
             if (data != null) {
                 inbound.offer(data);

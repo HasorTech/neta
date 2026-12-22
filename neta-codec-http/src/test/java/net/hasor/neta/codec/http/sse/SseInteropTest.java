@@ -226,7 +226,7 @@ class SseInteropTest {
         var events = new LinkedBlockingQueue<SseEvent>();
         server.start();
         try (var neta = new NetManager()) {
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (p.getData() instanceof SseEvent event) {
                     events.add(event);
                 }
@@ -281,7 +281,7 @@ class SseInteropTest {
             ctx.addLastDecoder("response", new HttpResponseAggregator(1024));
         }).build();
         try (var neta = new NetManager()) {
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (p.getData() instanceof FullHttpResponse response) {
                     received.add(response.status().code());
                     response.release();

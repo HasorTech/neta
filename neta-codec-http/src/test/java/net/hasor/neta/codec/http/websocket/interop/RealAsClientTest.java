@@ -81,7 +81,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                     ctx.addLast("ws-message", new WebSocketMessageDuplex());
                     ctx.addLastDecoder("ws-event-tap", inboundEventTap(inbound));
                 }, TcpProvider.newConfig());
-                channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+                channel.subscribe(PlayLoad::isInbound, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());
                     }
@@ -125,7 +125,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                     ctx.addLast("ws-message", new WebSocketMessageDuplex());
                     ctx.addLastDecoder("ws-event-tap", inboundEventTap(inbound));
                 }, TcpProvider.newConfig());
-                channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+                channel.subscribe(PlayLoad::isInbound, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());
                     }
@@ -174,7 +174,7 @@ public class RealAsClientTest extends AbstractWebSocketTest {
                         });
                     });
                 }, TcpProvider.newConfig());
-                channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+                channel.subscribe(PlayLoad::isInbound, d -> {
                     if (d.getData() != null) {
                         inbound.offer(d.getData());
                     }

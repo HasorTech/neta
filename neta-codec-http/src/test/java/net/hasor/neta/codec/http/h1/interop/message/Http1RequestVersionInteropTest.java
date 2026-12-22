@@ -259,7 +259,7 @@ public class Http1RequestVersionInteropTest extends AbstractHttpTest {
                         @Override
                         public void onInit(String name, int size, ProtoContext context) {
                             connections.add((NetChannel) context.getChannel());
-                            context.getChannel().subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+                            context.getChannel().subscribe(payload -> !payload.isSuccess(), payload -> errors.add(payload.getError()));
                         }
 
                         @Override

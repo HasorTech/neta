@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.codec.http;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * Wraps raw bytes that pass through the HTTP pipeline without being parsed as a request or response.
@@ -18,11 +19,12 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-03
  */
-public interface HttpByteBuf extends HttpObject {
+public interface HttpByteBuf extends HttpObject, ByteBufHolder {
     /**
      * Returns the raw payload carried by this pass-through object.
      * @return raw payload buffer
      */
+    @Override
     ByteBuf content();
 
     /**

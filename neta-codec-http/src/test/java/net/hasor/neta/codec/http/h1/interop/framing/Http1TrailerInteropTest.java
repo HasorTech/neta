@@ -120,7 +120,7 @@ public class Http1TrailerInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+            channel.subscribe(payload -> !payload.isSuccess(), payload -> errors.add(payload.getError()));
             if (this.secure) {
                 assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000), "TLS handshake: " + errors);
             }

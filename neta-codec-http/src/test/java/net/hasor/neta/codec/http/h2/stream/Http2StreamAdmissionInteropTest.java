@@ -236,7 +236,7 @@ public class Http2StreamAdmissionInteropTest extends AbstractHttpTest {
                         }
                     });
                 }, TcpProvider.newConfig());
-                this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.errors.add(payload.getError()));
+                this.channel.subscribe(payload -> !payload.isSuccess(), payload -> this.errors.add(payload.getError()));
                 this.clientBarrier();
             } catch (Exception | AssertionError e) {
                 close();

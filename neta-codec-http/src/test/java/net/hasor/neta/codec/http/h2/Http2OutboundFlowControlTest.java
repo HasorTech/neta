@@ -444,8 +444,8 @@ public class Http2OutboundFlowControlTest extends AbstractHttp2Test {
 
             List<Http2Frame> partial = receiveAndOutBound(pipe, credit(1, 1), credit(3, 3));
             try {
+                awaitStreamEnd(pipe, partial, 3);
                 assertEquals("atwo", data(partial));
-                assertTrue(ended(partial, 3));
                 assertFalse(ended(partial, 1));
                 assertFalse(firstBody.isFree());
             } finally {
@@ -454,16 +454,24 @@ public class Http2OutboundFlowControlTest extends AbstractHttp2Test {
 
             List<Http2Frame> complete = receiveAndOutBound(pipe, credit(1, 2));
             try {
+                awaitStreamEnd(pipe, complete, 1);
                 assertEquals("bc", data(complete));
                 assertEquals(1, count(complete, Http2FrameType.DATA));
                 assertEquals(1, count(complete, Http2FrameType.HEADERS));
-                assertTrue(ended(complete, 1));
                 assertTrue(firstBody.isFree());
             } finally {
                 free(complete);
                 pipe.channel().closeNow();
             }
         });
+    }
+
+    private void awaitStreamEnd(VirtualPipe pipe, List<Http2Frame> frames, long stream) throws InterruptedException {
+        // WINDOW_UPDATE can resume a pending write after the current delivery snapshot.
+        assertTrue(waitUntil(() -> {
+            frames.addAll(receiveAndOutBound(pipe));
+            return ended(frames, stream);
+        }, 5000), "missing END_STREAM for stream " + stream);
     }
 
     private void openSendingStream(VirtualPipe pipe, long id) throws Throwable {

@@ -16,7 +16,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.codec.http.HttpContent;
 import net.hasor.neta.codec.http.HttpObject;
 import org.junit.jupiter.api.Test;
@@ -76,7 +75,7 @@ public class Http2InboundCreditOwnershipTest extends Http2InboundFlowControlTest
         autoCloseNeta(neta -> {
             VirtualPipe pipe = open(neta, 8, true, null);
             AtomicInteger consumed = new AtomicInteger();
-            pipe.channel().subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            pipe.channel().subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof HttpContent content) {
                     content.release();
                     consumed.incrementAndGet();

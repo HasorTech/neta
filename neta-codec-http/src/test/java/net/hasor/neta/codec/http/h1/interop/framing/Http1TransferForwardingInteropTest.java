@@ -917,7 +917,7 @@ public class Http1TransferForwardingInteropTest extends AbstractHttpTest {
                         }
                         return ProtoStatus.Next;
                     });
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> this.errors.add(p.getError()));
                 }, TcpProvider.newConfig());
                 if (tls != null) {
                     assertTrue(waitUntil(() -> this.client.findProtoContext(SslContext.class).isReady(), 5000), "origin TLS: " + this.errors);
@@ -927,7 +927,7 @@ public class Http1TransferForwardingInteropTest extends AbstractHttpTest {
                     this.incomingConnections.incrementAndGet();
                     addTls(ctx, true);
                     ctx.addLast("http", limits(), new HttpServerDuplex());
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> this.errors.add(p.getError()));
                     if (forwarding == Forwarding.EXPECT_RELAY) {
                         ctx.addLastDecoder("capture", limits(), (ProtoHandler<HttpObject, Object>) (context, src, dst) -> {
                             this.incoming = (NetChannel) context.getChannel();

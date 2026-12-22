@@ -18,7 +18,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,7 +36,7 @@ public class NetaWebSocketClientHarness implements Closeable {
         this.port = port;
         this.channel = channel;
         this.inboundChunks = new ArrayDeque<>();
-        this.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+        this.channel.subscribe(PlayLoad::isInbound, d -> {
             Object data = d.getData();
             if (!(data instanceof ByteBuf buf)) {
                 return;

@@ -4,6 +4,7 @@
  */
 package net.hasor.neta.codec.http.websocket;
 import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -87,7 +88,7 @@ public class WebSocketHttp2ClosingTest extends AbstractWebSocketTest {
                     return ProtoStatus.Next;
                 });
             }, VrtSoConfig.asServer());
-            pipe.channel().subscribeEvent(SubscribeMode.SYNC, payload -> {
+            pipe.channel().subscribeEvent(payload -> {
                 if (payload.getEvent().getData() instanceof Http2ResetEvent) {
                     resets.incrementAndGet();
                 }
@@ -138,6 +139,7 @@ public class WebSocketHttp2ClosingTest extends AbstractWebSocketTest {
                 }
             };
 
+            CountDownLatch frameReady = new CountDownLatch(1);
             openVirtualPipe(neta, ctx -> {
                 context[0] = ctx;
                 ctx.context(HttpVersion.class, HttpVersion.HTTP_2_0);
@@ -149,6 +151,7 @@ public class WebSocketHttp2ClosingTest extends AbstractWebSocketTest {
                     public ProtoStatus onMessage(ProtoContext endpoint, ProtoRcvQueue<WebSocketFrame> src, ProtoSndQueue<Object> dst) {
                         while (src.hasMore()) {
                             assertTrue(frames.offerMessage(src.takeMessage()));
+                            frameReady.countDown();
                         }
                         return ProtoStatus.Next;
                     }
@@ -162,6 +165,7 @@ public class WebSocketHttp2ClosingTest extends AbstractWebSocketTest {
 
             try {
                 InternalUtils.sendCloseReply(context[0], InternalWebSocketMessage.of(7, WebSocketOpcode.CLOSE, ByteBuf.wrap(new byte[] { 3, (byte) 232 })), false);
+                assertTrue(frameReady.await(3, TimeUnit.SECONDS));
                 WebSocketFrame original = frames.peekMessage();
                 assertNotNull(original);
                 extension.onMessage(context[0], false, unused, unused, frames, transformed);

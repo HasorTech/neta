@@ -670,7 +670,7 @@ public class Http2SettingsInteropTest extends AbstractHttpTest {
                         @Override
                         public void onActive(ProtoContext context) {
                             channel.set((NetChannel) context.getChannel());
-                            context.getChannel().subscribe(data -> !data.isSuccess(), SubscribeMode.SYNC, data -> errors.add(data.getError()));
+                            context.getChannel().subscribe(data -> !data.isSuccess(), data -> errors.add(data.getError()));
                         }
 
                         @Override

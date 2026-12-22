@@ -29,10 +29,13 @@ import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.codec.http.*;
 import net.hasor.neta.codec.http.h2.*;
+import net.hasor.neta.codec.http.real.InteropTls;
 import net.hasor.neta.codec.http.routing.HttpAggregatorOverTlsRoute;
 import net.hasor.neta.codec.http.routing.HttpRouteKey;
-import net.hasor.neta.codec.http.real.InteropTls;
-import net.hasor.neta.codec.ssl.*;
+import net.hasor.neta.codec.ssl.SslConfig;
+import net.hasor.neta.codec.ssl.SslContext;
+import net.hasor.neta.codec.ssl.SslDuplex;
+import net.hasor.neta.codec.ssl.SslProtocol;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -281,7 +284,7 @@ public class RealTlsAggregatorOverTlsTest extends AbstractHttp2Test {
         private HttpClient(NetChannel channel) {
             this.channel = channel;
             this.inbound = new ConcurrentLinkedQueue<Object>();
-            this.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+            this.channel.subscribe(PlayLoad::isInbound, data -> {
                 if (data.getData() != null) {
                     this.inbound.offer(data.getData());
                 }

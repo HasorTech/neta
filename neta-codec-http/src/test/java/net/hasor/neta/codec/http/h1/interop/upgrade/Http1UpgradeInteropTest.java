@@ -468,7 +468,7 @@ public class Http1UpgradeInteropTest extends AbstractHttpTest {
                     @Override
                     public void onInit(String name, int size, ProtoContext context) {
                         channel = (NetChannel) context.getChannel();
-                        channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> failures.add(payload.getError()));
+                        channel.subscribe(payload -> !payload.isSuccess(), payload -> failures.add(payload.getError()));
                         channel.onClose(ignored -> closed.complete(null));
                     }
 

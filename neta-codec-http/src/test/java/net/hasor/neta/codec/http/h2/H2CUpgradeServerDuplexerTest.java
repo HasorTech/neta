@@ -167,7 +167,7 @@ public class H2CUpgradeServerDuplexerTest extends AbstractHttp2Test {
         Queue<Throwable> errors = new ConcurrentLinkedQueue<>();
         try (Socket socket = new Socket()) {
             int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
-                ctx.getChannel().subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+                ctx.getChannel().subscribe(payload -> !payload.isSuccess(), payload -> errors.add(payload.getError()));
                 ctx.nextDecoder("http-probe", new HttpRouteDecoder()).nextRouteAsStatic("route", new HttpAggregatorRoute(), routing -> {
                     ProtoRoutingControl control = routing.control();
                     routing.branch(HttpRouteKey.BRANCH_H2C, branch -> branch.nextDuplex("http", new HttpServerDuplex()).nextDuplex("upgrade", new H2CUpgradeServerDuplex(control)));

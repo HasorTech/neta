@@ -188,7 +188,7 @@ public class HttpsIdnIdentityInteropTest {
                 ssl.setEndpointAlgorithm("HTTPS");
                 try {
                     manager.connectSync(new InetSocketAddress("127.0.0.1", peer.connector.getLocalPort()), stack -> {
-                        stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> result.completeExceptionally(payload.getError()));
+                        stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> result.completeExceptionally(payload.getError()));
                         ProtoConfig limits = new ProtoConfig();
                         limits.setRcvSlotSize(1);
                         limits.setSndSlotSize(1);

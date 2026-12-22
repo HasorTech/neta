@@ -7,6 +7,8 @@
  */
 package net.hasor.neta.codec.http;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,7 +100,12 @@ public class HttpAggregationExpectContinueTest extends HttpIncrementalAggregatio
                     headers.addHeader(HttpHeaderNames.EXPECT, "unsupported");
                     headers.addHeader(HttpHeaderNames.CONNECTION, "keep-alive, CLOSE");
                     headers.addHeader(HttpHeaderNames.CONTENT_LENGTH, "4");
-                    h.feed(h.start(), headers);
+
+                    // 417 写完会自动关闭通道，等待实际关闭，避免再向已关闭的通道发起 flush。
+                    var closed = new CountDownLatch(1);
+                    h.pipe.channel().onClose(channel -> closed.countDown());
+                    h.pipe.channel().receiveData(h.start(), headers);
+                    assertTrue(closed.await(5, TimeUnit.SECONDS));
                     List<HttpObject> replies = receiveAndOutBound(h.pipe);
                     try {
                         assertEquals(1, replies.size());
@@ -109,7 +116,7 @@ public class HttpAggregationExpectContinueTest extends HttpIncrementalAggregatio
                     }
 
                     assertTrue(h.context.getChannel().isClose());
-                    assertFalse(h.dst.hasMore());
+                    assertTrue(h.pipe.channelInbound().isEmpty());
                 }
             }
         });

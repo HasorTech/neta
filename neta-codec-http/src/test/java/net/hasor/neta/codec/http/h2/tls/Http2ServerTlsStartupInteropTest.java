@@ -239,7 +239,7 @@ public class Http2ServerTlsStartupInteropTest extends AbstractHttpTest {
             }
             try {
                 NetListen listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), stack -> {
-                    stack.getChannel().subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> {
+                    stack.getChannel().subscribe(event -> event.getError() != null, event -> {
                         errors.add(event.getError());
                         failure.complete(event.getError());
                     });

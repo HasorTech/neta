@@ -444,7 +444,7 @@ public class HttpRequestTrailerForwardingInteropTest extends AbstractHttpTest {
 
         private void configure(ProtoBuildContext context, boolean server) {
             boolean protocolH2 = server ? sourceH2 : h2;
-            context.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+            context.getChannel().subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             if (tls != null) {
                 SslConfig config = tls.netaConfig(server, protocolH2 ? "h2" : "http/1.1");
                 config.setProtocols(new String[] { transport });

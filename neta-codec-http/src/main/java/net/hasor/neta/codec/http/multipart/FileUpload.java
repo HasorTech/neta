@@ -6,8 +6,8 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.codec.http.multipart;
-import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * Represents a single part (field) inside a {@code multipart/form-data} request body, as defined by
@@ -26,7 +26,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2026-02-18
  */
-public interface FileUpload extends Release {
+public interface FileUpload extends ByteBufHolder {
     /**
      * Returns the {@code name} parameter from the {@code Content-Disposition} header,
      * which is the HTML form field name.
@@ -47,6 +47,7 @@ public interface FileUpload extends Release {
     /**
      * Returns the raw body content of the current part.
      */
+    @Override
     ByteBuf content();
 
     /**

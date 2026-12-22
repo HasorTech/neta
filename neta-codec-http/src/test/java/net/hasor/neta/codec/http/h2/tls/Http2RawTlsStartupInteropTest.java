@@ -89,13 +89,6 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
         verifyStartup(true, false, true);
     }
 
-    private void sendPreface(ProtoContext context) {
-        if (!netaServer) {
-            context.sendData(new Http2Frame(-1, 0, 0, PREFACE));
-        }
-        context.sendData(Http2Frame.settings(0, new byte[0]));
-    }
-
     private static void releaseObserved(Set<ByteBuf> observed) {
         synchronized (observed) {
             observed.forEach(ByteBuf::release);
@@ -160,7 +153,7 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
 
         try {
             ProtoInitializer initializer = stack -> {
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> errors.add(payload.getError()));
                 stack.addLast("ssl", limits, new SslDuplex(config) {
                     @Override
                     public boolean onEvent(ProtoContext context, SoEvent event, boolean isRcv) throws Throwable {
@@ -197,7 +190,7 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
                     @Override
                     public void onActive(ProtoContext context) {
                         if (!restartBeforePreface) {
-                            sendPreface(context);
+                            AbstractHttp2Test.sendInitialSettings(context, netaServer, errors);
                         }
                     }
 
@@ -208,7 +201,11 @@ public class Http2RawTlsStartupInteropTest extends AbstractHttpTest {
                             received.complete(frame);
                             if (frame.type() == 4 && frame.flags() == 0) {
                                 if (restartBeforePreface) {
-                                    sendPreface(context);
+                                    // Keep SETTINGS and its ACK in the same inbound traversal.
+                                    if (!netaServer) {
+                                        context.sendData(new Http2Frame(-1, 0, 0, PREFACE));
+                                    }
+                                    context.sendData(Http2Frame.settings(0, new byte[0]));
                                 }
                                 context.sendData(Http2Frame.settingsAck());
                             }

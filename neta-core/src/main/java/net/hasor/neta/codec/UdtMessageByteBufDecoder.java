@@ -20,7 +20,7 @@ public final class UdtMessageByteBufDecoder implements ProtoHandler<UdtMessage, 
     public ProtoStatus onMessage(ProtoContext ctx, ProtoRcvQueue<UdtMessage> inbound, ProtoSndQueue<ByteBuf> decoded) {
         boolean progressed = false;
         while (inbound.hasMore() && decoded.hasSlot()) {
-            ByteBuf payload = inbound.peekMessage().getByteBuf().retain();
+            ByteBuf payload = inbound.peekMessage().content().retain();
             if (!CodecHandlerUtils.offerOwnedBuffer(decoded, payload)) {
                 break;
             }

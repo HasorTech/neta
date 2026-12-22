@@ -336,7 +336,7 @@ public class Http2TlsKeyExchangeInteropTest extends AbstractHttpTest {
                 limits.setRcvSlotSize(1);
                 limits.setSndSlotSize(1);
             }
-            stack.getChannel().subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> errors.add(event.getError()));
+            stack.getChannel().subscribe(event -> event.getError() != null, event -> errors.add(event.getError()));
             stack.addLast("ssl", limits, new SslDuplex(ssl));
             if (split) {
                 stack.addLastDecoder("frame-in", limits, new Http2FrameDecoder(server));

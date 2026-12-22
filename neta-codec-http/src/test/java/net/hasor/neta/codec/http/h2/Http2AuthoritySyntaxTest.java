@@ -16,7 +16,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoConfig;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
@@ -141,7 +140,7 @@ public class Http2AuthoritySyntaxTest extends AbstractHttp2Test {
             ExecutorService sender = Executors.newSingleThreadExecutor();
             CountDownLatch entered = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
-            pipe.channel().subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> {
+            pipe.interceptWrite(PlayLoad::isOutbound, payload -> {
                 if (payload.getData() instanceof Http2Frame frame && frame.type() == Http2FrameType.PING) {
                     entered.countDown();
                     try {

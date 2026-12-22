@@ -3,6 +3,8 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.codec.http.websocket;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.concurrent.future.Future;
@@ -66,6 +68,7 @@ public class WebSocketControlReplyOwnershipTest {
                 });
             }, VrtSoConfig.asClient());
             Future<?> sent = InternalWebSocketMessage.of(0, WebSocketOpcode.PONG, payload.retain()).send(endpoint.get());
+            assertThrows(ExecutionException.class, () -> sent.get(3, TimeUnit.SECONDS));
             assertNotNull(sent.getCause());
             if (consumeBeforeFailure) {
                 channel.close().get();

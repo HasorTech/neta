@@ -217,7 +217,7 @@ public class Http2QueuedTlsRequestInteropTest extends AbstractHttpTest {
                     limits.setSndSlotSize(1);
                 }
                 channel = manager.connectSync(new InetSocketAddress("127.0.0.1", connector.getLocalPort()), stack -> {
-                    stack.getChannel().subscribe(event -> event.getError() != null, SubscribeMode.SYNC, event -> {
+                    stack.getChannel().subscribe(event -> event.getError() != null, event -> {
                         errors.add(event.getError());
                         failed.complete(event.getError());
                     });

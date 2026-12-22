@@ -251,7 +251,7 @@ abstract class Http1EncoderInteropTestSupport extends AbstractHttpTest {
                         }
                     });
                 }, TcpProvider.newConfig());
-                this.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
+                this.channel.subscribe(p -> !p.isSuccess(), p -> this.errors.add(p.getError()));
                 this.channel.onClose(c -> this.closed.complete(null));
                 if (tls != null) {
                     assertTrue(waitUntil(() -> this.channel.findProtoContext(SslContext.class).isReady(), 5000), this.errors.toString());
@@ -309,7 +309,7 @@ abstract class Http1EncoderInteropTestSupport extends AbstractHttpTest {
                         ctx.addLast("ssl", new SslDuplex(tls.netaConfig(true, "http/1.1")));
                     }
                     boundOutput(ctx);
-                    ctx.getChannel().subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+                    ctx.getChannel().subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
                     ctx.addLast("http", new HttpServerDuplex());
                     ctx.addLastDecoder("aggregate", new HttpRequestAggregator());
                     ctx.addLastDecoder("reply", new ProtoHandler<FullHttpRequest, Object>() {

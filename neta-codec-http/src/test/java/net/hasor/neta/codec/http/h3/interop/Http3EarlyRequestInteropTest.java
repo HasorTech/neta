@@ -12,7 +12,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
 import net.hasor.neta.channel.transport.quic.QuicVersion;
@@ -51,7 +50,7 @@ class Http3EarlyRequestInteropTest {
             config.setTicketPolicy(new Http3TicketPolicy(settings));
             ProtoInitializer initializer = Http3ConnectionHandler.withDefaults(settings, ctx -> {
                 if (ctx.getChannel() instanceof QuicStreamChannel stream && stream.isBidi()) {
-                    stream.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> {
+                    stream.subscribe(event -> event.isInbound() && event.isSuccess(), event -> {
                         if (event.getData() instanceof HttpRequest request) {
                             paths.add(request.uri());
                         } else if (event.getData() instanceof HttpContent content && content.content().readableBytes() > 0) {

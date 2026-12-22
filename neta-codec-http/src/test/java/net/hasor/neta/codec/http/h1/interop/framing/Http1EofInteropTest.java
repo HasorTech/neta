@@ -360,7 +360,7 @@ public class Http1EofInteropTest extends AbstractHttpTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> outcome.errors.add(payload.getError()));
+            channel.subscribe(payload -> !payload.isSuccess(), payload -> outcome.errors.add(payload.getError()));
             channel.onClose(c -> closed.complete(null));
             if (this.secure) {
                 assertTrue(waitUntil(() -> channel.findProtoContext(SslContext.class).isReady(), 5000), "TLS handshake failed: " + outcome.errors);

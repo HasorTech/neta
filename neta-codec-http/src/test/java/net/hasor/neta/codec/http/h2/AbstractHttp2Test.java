@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Queue;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
@@ -18,6 +19,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class AbstractHttp2Test extends AbstractHttpTest {
     protected static final byte[] CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+
+    public static void sendInitialSettings(ProtoContext context, boolean netaServer, Queue<Throwable> errors) {
+        Http2Frame settings = Http2Frame.settings(0, new byte[0]);
+        if (netaServer) {
+            context.sendData(settings).onFailed(done -> errors.add(done.getCause()));
+            return;
+        }
+
+        // Activation can run on the I/O thread. Wait for the preface to leave the
+        // single input slot, without waiting for TLS or for a peer response.
+        NetChannel channel = (NetChannel) context.getChannel();
+        context.sendData(new Http2Frame(-1, 0, 0, CLIENT_PREFACE)).onFailed(done -> errors.add(done.getCause()));
+        channel.whenWritable().onCompleted(ready -> channel.sendData(settings).onFailed(done -> errors.add(done.getCause()))).onFailed(done -> errors.add(done.getCause()));
+    }
 
     protected static Http2Settings h2Settings() {
         return new Http2Settings();

@@ -15,8 +15,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeHolder;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.codec.http.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -51,7 +49,7 @@ public class Http2InboundDeliveryBackpressureTest extends Http2InboundFlowContro
             CountDownLatch release = new CountDownLatch(1);
             AtomicBoolean hold = new AtomicBoolean(holdWriter);
             AtomicReference<Throwable> observerFailure = new AtomicReference<>();
-            SubscribeHolder observer = pipe.channel().subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+            var observer = pipe.interceptWrite(PlayLoad::isOutbound, data -> {
                 if (data.getData() instanceof Http2Frame frame && frame.type() == Http2FrameType.PING && hold.compareAndSet(true, false)) {
                     entered.countDown();
                     try {
@@ -109,7 +107,7 @@ public class Http2InboundDeliveryBackpressureTest extends Http2InboundFlowContro
                         writer.get(3, TimeUnit.SECONDS);
                     }
                 } finally {
-                    observer.unSubscribe();
+                    observer.close();
                     executor.shutdownNow();
                     pipe.channel().closeNow();
                     free(receiveAndIntBound(pipe));

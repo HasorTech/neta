@@ -176,7 +176,7 @@ public class Http1SlowReaderCloseInteropTest {
                         @Override
                         public void onInit(String name, int size, ProtoContext context) {
                             channel = (NetChannel) context.getChannel();
-                            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+                            channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
                         }
 
                         @Override

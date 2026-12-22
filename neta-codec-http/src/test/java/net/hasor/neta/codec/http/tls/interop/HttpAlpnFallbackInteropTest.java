@@ -356,7 +356,7 @@ public class HttpAlpnFallbackInteropTest extends AbstractHttpTest {
                     limits.setSndSlotSize(1);
                 }
                 connections.incrementAndGet();
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> {
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> {
                     errors.add(payload.getError());
                 });
                 stack.addLast("ssl", limits, new SslDuplex(config) {

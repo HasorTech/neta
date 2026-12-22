@@ -120,7 +120,7 @@ public class HttpUnknownAlpnInteropTest {
             limits.setRcvSlotSize(1);
             limits.setSndSlotSize(1);
             ProtoInitializer initializer = stack -> {
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> outcome.complete(payload.getError()));
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> outcome.complete(payload.getError()));
                 stack.addLast("ssl", limits, new SslDuplex(config) {
                     @Override
                     public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) throws Throwable {

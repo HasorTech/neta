@@ -132,7 +132,7 @@ public class SslRenegotiationInteropTest {
 
         private void initialize(ProtoBuildContext stack) {
             channel = (NetChannel) stack.getChannel();
-            stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> errors.add(payload.getError()));
+            stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> errors.add(payload.getError()));
             SslConfig config = tls.netaConfig(netaServer);
             config.setProtocols(new String[] { "TLSv1.2" });
             if (!netaServer) {

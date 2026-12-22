@@ -362,7 +362,7 @@ public class HttpsSniInteropTest {
                         events.add("closed channel=" + channelId);
                         closed.complete(null);
                     });
-                    stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> recordError(channelId, payload.getError()));
+                    stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> recordError(channelId, payload.getError()));
                     stack.addLastDecoder("client-hello-observer", limits, new ProtoHandler<ByteBuf, ByteBuf>() {
                         private final ByteArrayOutputStream captured = new ByteArrayOutputStream();
                         private       boolean               complete;

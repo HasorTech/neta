@@ -18,7 +18,6 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.bytebuf.ByteBufAllocatorMetric;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.routing.ProtoRoutingControl;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.AbstractHttpTest;
@@ -65,8 +64,8 @@ public class H2cUpgradeOwnershipInteropTest extends AbstractHttpTest {
         try {
             int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 NetChannel channel = (NetChannel) ctx.getChannel();
-                channel.subscribe(payload -> payload.isInbound() && payload.isSuccess(), SubscribeMode.SYNC, payload -> requests.incrementAndGet());
-                channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> {
+                channel.subscribe(payload -> payload.isInbound() && payload.isSuccess(), payload -> requests.incrementAndGet());
+                channel.subscribe(payload -> !payload.isSuccess(), payload -> {
                     errors.add(payload.getError());
                     channel.closeNow();
                 });

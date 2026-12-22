@@ -195,7 +195,7 @@ public class SslPeerCertificatesInteropTest {
         }
 
         private void initialize(ProtoBuildContext stack) {
-            stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> failure.complete(payload.getError()));
+            stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> failure.complete(payload.getError()));
             stack.addLast("tls", new SslDuplex(config) {
                 @Override
                 public void onInit(String name, int rcvSize, int sndSize, ProtoContext ctx) throws Throwable {

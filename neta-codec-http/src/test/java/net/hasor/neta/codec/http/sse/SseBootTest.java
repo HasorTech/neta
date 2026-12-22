@@ -55,7 +55,7 @@ class SseBootTest {
                     }
                 }
             });
-            caller.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            caller.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof FullHttpResponse response) {
                     try {
                         responses.add(response.getString(HttpHeaderNames.CONTENT_TYPE));
@@ -100,13 +100,13 @@ class SseBootTest {
         }).build();
 
         try (var service = new NetManager(); var caller = new NetManager()) {
-            service.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            service.subscribe(PlayLoad::isInbound, p -> {
                 if (p.getData() instanceof FullHttpRequest request) {
                     requests.add((NetChannel) p.getSource());
                     request.release();
                 }
             });
-            caller.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            caller.subscribe(PlayLoad::isInbound, p -> {
                 if (p.getData() instanceof SseEvent event) {
                     events.add(event);
                 }

@@ -286,7 +286,7 @@ public class Http1ResponseSemanticsInteropTest extends AbstractHttpTest {
                         }
                     });
                 }, TcpProvider.newConfig());
-                this.channel.subscribe(payload -> !payload.isSuccess(), SubscribeMode.SYNC, payload -> this.errors.add(payload.getError()));
+                this.channel.subscribe(payload -> !payload.isSuccess(), payload -> this.errors.add(payload.getError()));
                 if (secure) {
                     assertTrue(waitUntil(() -> this.channel.findProtoContext(SslContext.class).isReady(), 5000), "TLS handshake: " + this.errors);
                 }
