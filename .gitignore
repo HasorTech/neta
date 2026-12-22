@@ -8,6 +8,7 @@ _book
 
 # nodejs
 package-lock.json
+!/neta-doc/package-lock.json
 node_modules
 dist
 npm-debug.log*

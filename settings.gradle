@@ -20,8 +20,11 @@ include 'neta-all'
 include 'neta-core'
 include 'neta-codec-http'
 include 'neta-codec-net'
+include 'neta-codec-ai'
 include 'native-openssl'; project(':native-openssl').projectDir = file('neta-native/native-openssl')
 include 'native-udp'; project(':native-udp').projectDir = file('neta-native/native-udp')
+include 'native-unix'; project(':native-unix').projectDir = file('neta-native/native-unix')
+include 'native-process'; project(':native-process').projectDir = file('neta-native/native-process')
 // for lab
 include 'tconsole'; project(':tconsole').projectDir = file('neta-lab/tconsole')
 include 'raft'; project(':raft').projectDir = file('neta-lab/raft')

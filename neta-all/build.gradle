@@ -12,6 +12,7 @@ dependencies {
     shaded project(':neta-core')
     shaded project(':neta-codec-http')
     shaded project(':neta-codec-net')
+    shaded project(':neta-codec-ai')
 }
 
 tasks.named('jar') {
@@ -35,6 +36,12 @@ publishing.publications.named('mavenJava', MavenPublication) {
 
     pom.withXml {
         def dependenciesNode = asNode().dependencies[0] ?: asNode().appendNode('dependencies')
+        def protobuf = dependenciesNode.appendNode('dependency')
+        protobuf.appendNode('groupId', 'com.google.protobuf')
+        protobuf.appendNode('artifactId', 'protobuf-java')
+        protobuf.appendNode('version', project.property('lib.protobuf'))
+        protobuf.appendNode('optional', 'true')
+
         configurations.shaded.dependencies.withType(ProjectDependency).each { dep ->
             def target = project(dep.path)
             def node = dependenciesNode.appendNode('dependency')

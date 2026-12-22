@@ -4,8 +4,8 @@
 <p align="center"><strong>基于 Java AIO 的高性能异步网络开发框架</strong></p>
 <p align="center">
   <a href="https://www.hasor.net/cn/neta/">官网</a> ·
-  <a href="https://www.hasor.net/cn/neta/docs/guides/overview">文档</a> ·
-  <a href="https://www.hasor.net/en/neta/docs/guides/overview">English</a> ·
+  <a href="https://www.hasor.net/cn/neta/docs/guides/start/overview">文档</a> ·
+  <a href="https://www.hasor.net/en/neta/docs/guides/start/overview">English</a> ·
   <a href="neta-example/">400+ 示例入口</a> ·
   <a href="https://www.hasor.net/cn/neta/docs/releases/latest">版本</a>
 </p>
@@ -17,8 +17,9 @@
 - **通道管理**　同步或异步建连、异步收发、消息与事件订阅、半关闭与优雅关闭
 - **协议管线**　链式组合编解码器与[双工器](neta-doc/static/docs/duplex.svg)，编译时检查收发类型
 - **路由与分区**　按首包或逐条消息选路，按键分组复用管线，各组独立维护状态和队列
-- **读写背压**　接收槽位耗尽时暂停读取，释放后自动恢复。发送端提供高低水位和可写通知
+- **读写背压**　接收槽位耗尽时暂停读取，释放后自动恢复。发送入口槽位耗尽时拒绝新消息，槽位释放后通知发送方
 - **内存池**　堆内与直接内存、共享切片、多段组合、内存复用、引用计数与泄漏检测
+- **本地通道**　Java 单向流和双向流、Unix 域套接字、子进程标准流、命名信号、输出缓存落盘
 - **虚拟通道**　进程内一对多通信、同步或异步投递、批量投递、模拟丢包
 - **平台兼容**　Windows（x86-64）、Linux / macOS（x86-64、ARM64）、OpenHarmony（ARM64）
 
