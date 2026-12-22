@@ -14,7 +14,6 @@ import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -94,7 +93,7 @@ public class NTPCodecTest {
 
         // Capture received data
         Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
+        server.subscribe(d -> rcvData.offer(d.getData()));
 
         // Prepare Data (Manually construct ByteBuf)
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer();
@@ -129,6 +128,7 @@ public class NTPCodecTest {
 
         // Send
         client.sendData(buf).get();
+        server.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // Verify
         assert rcvData.size() == 1;
@@ -216,7 +216,7 @@ public class NTPCodecTest {
         transfer.linkTo(client, server, VrtTransfer.duplicate());
 
         Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
+        server.subscribe(d -> rcvData.offer(d.getData()));
 
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer();
         // Mode 6 (Control), Version 3, LI 0
@@ -244,6 +244,7 @@ public class NTPCodecTest {
         buf.markWriter();
 
         client.sendData(buf).get();
+        server.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         assert rcvData.size() == 1;
         Object msg = rcvData.poll();
@@ -288,7 +289,7 @@ public class NTPCodecTest {
 
         // Capture received data
         Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
+        server.subscribe(d -> rcvData.offer(d.getData()));
 
         // Prepare Data (Manually construct ByteBuf for V4)
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer();
@@ -329,6 +330,7 @@ public class NTPCodecTest {
 
         // Send
         client.sendData(buf).get();
+        server.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // Verify
         assert rcvData.size() == 1;
@@ -405,7 +407,7 @@ public class NTPCodecTest {
         transfer.linkTo(client, server, VrtTransfer.duplicate());
 
         Queue<Object> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer(d.getData()));
+        server.subscribe(d -> rcvData.offer(d.getData()));
 
         // Construct Sticky Buffer
         ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(96);
@@ -426,6 +428,7 @@ public class NTPCodecTest {
 
         // Send
         client.sendData(buf).get();
+        server.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // Verify
         Thread.sleep(100);
@@ -468,9 +471,10 @@ public class NTPCodecTest {
 
             // The subscriber owns each copy delivered by the virtual link.
             Queue<ByteBuf> received = new ArrayDeque<>();
-            server.subscribe(SubscribeMode.SYNC, payload -> received.add((ByteBuf) payload.getData()));
+            server.subscribe(payload -> received.add((ByteBuf) payload.getData()));
             try {
                 client.sendData(packet).get();
+                server.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
                 assertEquals(1, received.size());
                 verify.accept(received.element());
             } finally {

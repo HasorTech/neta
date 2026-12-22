@@ -11,7 +11,6 @@ import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoChannel;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
@@ -47,8 +46,8 @@ class MqttTlsTest {
 
     static void assertCloseNotify(SoChannel<?> client, SoChannel<?> server) throws Exception {
         var alerts = new LinkedBlockingQueue<String>();
-        server.subscribeEvent(event -> event.getEvent().getData() instanceof SslCloseNotifyEvent, SubscribeMode.SYNC, event -> alerts.add("server"));
-        client.subscribeEvent(event -> event.getEvent().getData() instanceof SslCloseNotifyEvent, SubscribeMode.SYNC, event -> alerts.add("client"));
+        server.subscribeEvent(event -> event.getEvent().getData() instanceof SslCloseNotifyEvent, event -> alerts.add("server"));
+        client.subscribeEvent(event -> event.getEvent().getData() instanceof SslCloseNotifyEvent, event -> alerts.add("client"));
 
         client.shutdownOutput().get(5, TimeUnit.SECONDS);
         assertEquals("server", alerts.poll(5, TimeUnit.SECONDS));

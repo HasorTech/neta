@@ -10,7 +10,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -27,7 +26,7 @@ public class NTPDuplexerTest {
         VrtChannel server = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ctx.addLast(new NTPDuplex());
         }, VrtSoConfig.asServer());
-        server.subscribe(SubscribeMode.SYNC, d -> {
+        server.subscribe(d -> {
             if (d.getData() instanceof NTPMessage) {
                 serverReceived.offer((NTPMessage) d.getData());
             }
@@ -38,7 +37,7 @@ public class NTPDuplexerTest {
         VrtChannel client = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             ctx.addLast(new NTPDuplex());
         }, VrtSoConfig.asClient());
-        client.subscribe(SubscribeMode.SYNC, d -> {
+        client.subscribe(d -> {
             if (d.getData() instanceof NTPMessage) {
                 clientReceived.offer((NTPMessage) d.getData());
             }

@@ -8,7 +8,10 @@ import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoChannel;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.http.DefaultHttpHeaders;
 import net.hasor.neta.codec.http.HttpBoot;
@@ -83,7 +86,7 @@ class MqttWebSocketTest {
         NetChannel channel = client.connectSync(address, pipeline, TcpProvider.newConfig());
         HttpBoot.whenProtocolReady(channel).get(5, TimeUnit.SECONDS);
         var opened = new ArrayBlockingQueue<WebSocketHandshakeEvent>(1);
-        var subscription = channel.subscribeEvent(p -> p.getEvent().getData() instanceof WebSocketHandshakeEvent, SubscribeMode.SYNC, p -> opened.offer((WebSocketHandshakeEvent) p.getEvent().getData()));
+        var subscription = channel.subscribeEvent(p -> p.getEvent().getData() instanceof WebSocketHandshakeEvent, p -> opened.offer((WebSocketHandshakeEvent) p.getEvent().getData()));
         try {
             String host = secure ? "wss://localhost" : "ws://" + address.getHostString();
             String uri = host + ":" + address.getPort() + "/mqtt";

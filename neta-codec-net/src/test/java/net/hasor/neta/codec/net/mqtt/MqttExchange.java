@@ -15,7 +15,6 @@ import java.util.function.Consumer;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.codec.net.mqtt.message.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -26,7 +25,7 @@ final class MqttExchange {
 
     private MqttExchange(NetChannel channel) {
         this.channel = channel;
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, event -> {
+        channel.subscribe(PlayLoad::isInbound, event -> {
             this.inbox.add(event.isSuccess() ? event.getData() : event.getError());
         });
     }

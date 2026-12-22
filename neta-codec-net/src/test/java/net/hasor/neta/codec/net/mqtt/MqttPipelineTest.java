@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoStatus;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -46,7 +45,7 @@ public class MqttPipelineTest {
         VrtChannel server = (VrtChannel) this.neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ctx.addLast(new MqttDuplex());
         }, VrtSoConfig.asServer());
-        server.subscribe(SubscribeMode.SYNC, d -> {
+        server.subscribe(d -> {
             if (d.getData() instanceof MqttMessage message) {
                 serverReceived.offer(message);
             }
@@ -55,7 +54,7 @@ public class MqttPipelineTest {
         VrtChannel client = (VrtChannel) this.neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             ctx.addLast(new MqttDuplex());
         }, VrtSoConfig.asClient());
-        client.subscribe(SubscribeMode.SYNC, d -> {
+        client.subscribe(d -> {
             if (d.getData() instanceof MqttMessage message) {
                 clientReceived.offer(message);
             }
@@ -108,7 +107,7 @@ public class MqttPipelineTest {
         VrtChannel server = (VrtChannel) this.neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ctx.addLast(new MqttDuplex());
         }, VrtSoConfig.asServer());
-        server.subscribe(SubscribeMode.SYNC, d -> {
+        server.subscribe(d -> {
             if (d.getData() instanceof MqttMessage message) {
                 serverReceived.offer(message);
             }
@@ -117,7 +116,7 @@ public class MqttPipelineTest {
         VrtChannel client = (VrtChannel) this.neta.connectSync(new VrtSocketAddress(2), (ctx) -> {
             ctx.addLast(new MqttDuplex(MqttVersion.MQTT_5));
         }, VrtSoConfig.asClient());
-        client.subscribe(SubscribeMode.SYNC, d -> {
+        client.subscribe(d -> {
             if (d.getData() instanceof MqttMessage message) {
                 clientReceived.offer(message);
             }
@@ -171,7 +170,7 @@ public class MqttPipelineTest {
         VrtChannel server = (VrtChannel) this.neta.connectSync(new VrtSocketAddress(1), (ctx) -> {
             ctx.addLastDecoder(new MqttDecoder());
         }, VrtSoConfig.asServer());
-        server.subscribe(SubscribeMode.SYNC, d -> {
+        server.subscribe(d -> {
             if (d.getData() instanceof MqttMessage message) {
                 serverReceived.offer(message);
             }
