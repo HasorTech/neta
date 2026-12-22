@@ -1,0 +1,513 @@
+/*
+ * Copyright 2015-2026 the original author or authors.
+ * Licensed under the Apache License, Version 2.0.
+ */
+package net.hasor.neta.channel.transport.process;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoStatus;
+import net.hasor.neta.channel.SoCloseException;
+import net.hasor.neta.channel.SoWriteTimeoutException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(25)
+public class ProcessChannelTest {
+    private final ProcessSoConfig                       config = new ProcessSoConfig();
+    private final ByteArrayOutputStream                 out    = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream                 err    = new ByteArrayOutputStream();
+    private final CompletableFuture<ProcessExitMessage> exit   = new CompletableFuture<>();
+    private final AtomicInteger                         exits  = new AtomicInteger();
+
+    private ProcessChannel connect(NetManager manager, String mode) throws Exception {
+        return this.connect(manager, this.command(mode));
+    }
+
+    private ProcessSocketAddress command(String mode) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classes = Path.of(Child.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        return new ProcessSocketAddress(java, "-cp", classes, Child.class.getName(), mode, "a b");
+    }
+
+    private ProcessChannel connect(NetManager manager, ProcessSocketAddress address) throws Exception {
+        return (ProcessChannel) manager.connectSync(address, ctx -> ctx.<ProcessMessage, ByteBuf>nextDecoder((c, src, dst) -> {
+            while (src.hasMore()) {
+                ProcessMessage message = src.takeMessage();
+                if (message instanceof ProcessDataMessage data) {
+                    try {
+                        (data.getType() == ProcessMessageType.STDOUT ? this.out : this.err).write(data.content().asByteArray());
+                    } finally {
+                        data.release();
+                    }
+                } else {
+                    this.exits.incrementAndGet();
+                    this.exit.complete((ProcessExitMessage) message);
+                }
+            }
+            return ProtoStatus.Next;
+        }), this.config);
+    }
+
+    @Test
+    void separatePipesAndNormalExit(@TempDir Path directory) throws Exception {
+        this.config.setWorkingDirectory(directory.toFile());
+        this.config.setEnvironment(Map.of("NETA_CHILD_VAR", "env"));
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "env");
+            ProcessExitMessage message = this.exit.get(8, TimeUnit.SECONDS);
+            assertEquals("a b:env:" + directory.toRealPath(), this.out.toString());
+            assertEquals("err", this.err.toString());
+            assertTrue(message.isNormalExit());
+            assertEquals(7, message.getExitCode());
+            assertNull(message.getSignal());
+            assertEquals(channel.getPid(), message.getPid());
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertFalse(channel.signal(ProcessSignal.CHECK));
+        }
+    }
+
+    @Test
+    void exitCallbackCannotEnqueueStdinAfterTheChildIsGone() throws Exception {
+        var rejected = new CompletableFuture<Boolean>();
+        try (NetManager manager = new NetManager()) {
+            manager.subscribe(p -> p.isInbound() && p.getData() instanceof ProcessExitMessage, p -> {
+                ProcessChannel channel = (ProcessChannel) p.getSource();
+                ByteBuf value = ByteBuf.wrap(new byte[] { 1 });
+                var send = channel.sendData(value);
+                if (send.isDone() && send.getCause() != null) {
+                    value.release();
+                    rejected.complete(channel.isOutputClosed());
+                } else {
+                    rejected.complete(false);
+                }
+            });
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var channel = manager.connectSync(new ProcessSocketAddress(java, "-version"), ctx -> {
+            }, this.config);
+            assertTrue(rejected.get(5, TimeUnit.SECONDS));
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertEquals(0, channel.getPendingSendBytes());
+        }
+    }
+
+    @Test
+    void mergeStderrIntoStdout() throws Exception {
+        this.config.setRedirectErrorStream(true);
+        try (NetManager manager = new NetManager()) {
+            this.connect(manager, "env");
+            assertEquals(7, this.exit.get(8, TimeUnit.SECONDS).getExitCode());
+            assertTrue(this.out.toString().endsWith("err"));
+            assertEquals(0, this.err.size());
+        }
+    }
+
+    @Test
+    void drainStdinAndBothOutputPipesBeforeGracefulClose() throws Exception {
+        this.config.setSwapEnabled(true);
+        this.config.setSwapMemoryThreshold(1024);
+        this.config.setSwapMaxBytes(65536);
+        byte[] content = new byte[10 * 1024 * 1024];
+        Arrays.fill(content, (byte) 42);
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "echo");
+            assertTrue(channel.signal(ProcessSignal.CHECK));
+            assertTrue(channel.getProcessInfo().isAlive());
+            var send = channel.sendData(new ProcessDataMessage(ByteBuf.wrap(content)));
+            channel.close().get(15, TimeUnit.SECONDS);
+            send.get(1, TimeUnit.SECONDS);
+            assertEquals(0, this.exit.get(1, TimeUnit.SECONDS).getExitCode());
+            assertArrayEquals(content, this.out.toByteArray());
+            assertEquals("end", this.err.toString());
+            assertEquals(0, channel.getPendingSendBytes());
+        }
+    }
+
+    @Test
+    void killDoesNotWaitForBlockedStdin() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "wait");
+            var send = channel.sendData(new ProcessDataMessage(ByteBuf.wrap(new byte[10 * 1024 * 1024])));
+            assertThrows(TimeoutException.class, () -> send.get(200, TimeUnit.MILLISECONDS));
+            assertTrue(channel.signal(ProcessSignal.KILL));
+            var reason = this.exit.get(5, TimeUnit.SECONDS);
+            if (ProcessSignal.TERM.isSupported()) {
+                assertEquals(9, reason.getSignal());
+            }
+            assertThrows(ExecutionException.class, () -> send.get(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void graceDeadlineUsesProcessSelector() throws Exception {
+        this.config.setProcessExitTimeoutMs(100);
+        CompletableFuture<Long> selected = new CompletableFuture<>();
+        this.config.setProcessTree((signal, process) -> {
+            if (signal == ProcessSignal.KILL) {
+                selected.complete(process.getPid());
+            }
+            return true;
+        });
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "wait");
+            channel.close().get(6, TimeUnit.SECONDS);
+            assertEquals(channel.getPid(), selected.get(1, TimeUnit.SECONDS));
+            assertEquals(channel.getPid(), this.exit.get(1, TimeUnit.SECONDS).getPid());
+        }
+    }
+
+    @Test
+    void closeNowDiscardsPendingDataAndReapsChild() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "wait");
+            var send = channel.sendData(new ProcessDataMessage(ByteBuf.wrap(new byte[1024 * 1024])));
+            assertThrows(TimeoutException.class, () -> send.get(150, TimeUnit.MILLISECONDS));
+            assertEquals(1024 * 1024, channel.getPendingSendBytes());
+            channel.closeNow();
+            assertThrows(ExecutionException.class, () -> send.get(2, TimeUnit.SECONDS));
+            assertEquals(0, channel.getPendingSendBytes());
+            this.awaitReaped(channel);
+            assertFalse(this.exit.isDone());
+        }
+    }
+
+    @Test
+    void filterReceivesEachMemberAndCanExcludeTheRoot() throws Exception {
+        this.config.setProcessTree((signal, member) -> signal != ProcessSignal.KILL || !member.isRoot());
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "tree");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+            while (channel.getProcessTree().size() < 2 && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertEquals(2, channel.getProcessTree().size());
+            assertTrue(channel.signal(ProcessSignal.KILL));
+            assertEquals(0, this.exit.get(6, TimeUnit.SECONDS).getExitCode());
+            assertEquals("child exited", this.out.toString());
+        }
+    }
+
+    @Test
+    void shutdownOutputStillDeliversResponseAndExit() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "echo");
+            assertInstanceOf(UnsupportedOperationException.class, channel.shutdownInput().getCause());
+            channel.sendData(ByteBuf.wrap("hello".getBytes())).get(3, TimeUnit.SECONDS);
+            channel.shutdownOutput().get(4, TimeUnit.SECONDS);
+            ByteBuf data = ByteBuf.wrap(new byte[1]);
+            try {
+                assertInstanceOf(SoCloseException.class, channel.sendData(data).getCause());
+            } finally {
+                data.release();
+            }
+            assertEquals(0, this.exit.get(5, TimeUnit.SECONDS).getExitCode());
+            assertEquals("hello", this.out.toString());
+            assertEquals("end", this.err.toString());
+        }
+    }
+
+    @ParameterizedTest
+    @EnabledOnOs(OS.LINUX)
+    @ValueSource(strings = { "tree", "root", "descendant" })
+    void stopAndContinueOnlySelectedProcesses(String scope) throws Exception {
+        if (scope.equals("root")) {
+            this.config.setProcessTree(false);
+        } else if (scope.equals("descendant")) {
+            this.config.setProcessTree((signal, member) -> !member.isRoot());
+        }
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "tree");
+            ProcessHandle root = ProcessHandle.of(channel.getPid()).orElseThrow();
+            ProcessHandle nested = this.awaitChild(root);
+            try {
+                var members = channel.getProcessTree();
+                assertEquals(scope.equals("root") ? 1 : 2, members.size());
+                var info = members.get(0);
+                assertTrue(info.isRoot());
+                assertEquals(root.pid(), info.getPid());
+                assertEquals(ProcessHandle.current().pid(), info.getParentPid());
+                assertTrue(info.getThreads() > 0);
+                assertTrue(info.getOpenDescriptors() > 0);
+                assertTrue(info.getPeakResidentBytes() >= info.getResidentBytes());
+                if (members.size() > 1) {
+                    assertFalse(members.get(1).isRoot());
+                    assertEquals(nested.pid(), members.get(1).getPid());
+                    assertEquals(root.pid(), members.get(1).getParentPid());
+                }
+                assertTrue(channel.signal(ProcessSignal.STOP));
+                this.awaitStopped(root, !scope.equals("descendant"));
+                this.awaitStopped(nested, !scope.equals("root"));
+                assertTrue(channel.signal(ProcessSignal.CONT));
+                this.awaitStopped(root, false);
+                this.awaitStopped(nested, false);
+            } finally {
+                channel.signal(ProcessSignal.CONT);
+                nested.destroyForcibly();
+            }
+            assertEquals(0, this.exit.get(6, TimeUnit.SECONDS).getExitCode());
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertTrue(channel.getProcessTree().isEmpty());
+            assertFalse(channel.getProcessInfo().isAlive());
+        }
+    }
+
+    private ProcessHandle awaitChild(ProcessHandle root) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            try (var children = root.children()) {
+                var child = children.findFirst();
+                if (child.isPresent()) {
+                    return child.get();
+                }
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        return fail("no descendant for " + root.pid());
+    }
+
+    private void awaitStopped(ProcessHandle member, boolean expected) throws Exception {
+        Path status = Path.of("/proc", Long.toString(member.pid()), "status");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        do {
+            if (Files.readString(status).contains("State:\tT") == expected) {
+                return;
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        fail("unexpected process state for " + member.pid());
+    }
+
+    @ParameterizedTest
+    @EnabledOnOs(OS.LINUX)
+    @CsvSource({ "HUP,1", "INT,2", "KILL,9", "PIPE,13", "TERM,15" })
+    void signalExitReportedExactlyOnce(ProcessSignal signal, int number) throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, new ProcessSocketAddress("sleep", "20"));
+            assertTrue(channel.signal(signal));
+            var status = this.exit.get(5, TimeUnit.SECONDS);
+            assertEquals(ProcessMessageType.EXIT, status.getType());
+            assertNull(status.getExitCode());
+            assertEquals(number, status.getSignal());
+            assertFalse(status.isNormalExit());
+            assertNotEquals(Boolean.TRUE, status.isCoreDumped());
+            assertTrue(status.getElapsedMillis() >= 0);
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertEquals(1, this.exits.get());
+        }
+    }
+
+    @Test
+    void selectorCanRetainRootAfterGracePeriod() throws Exception {
+        this.config.setProcessTree((signal, member) -> false);
+        this.config.setProcessExitTimeoutMs(0);
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "wait");
+            ProcessHandle root = ProcessHandle.of(channel.getPid()).orElseThrow();
+            try {
+                assertFalse(channel.signal(ProcessSignal.KILL));
+                var close = channel.close();
+                assertSame(close, channel.close());
+                close.get(3, TimeUnit.SECONDS);
+                assertTrue(root.isAlive());
+                assertFalse(this.exit.isDone());
+            } finally {
+                root.destroyForcibly();
+                root.onExit().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void bothOutputPipesCanReachEofBeforeStdinAndExit() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "closedPipes");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (this.out.size() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals("ready", this.out.toString());
+            assertFalse(this.exit.isDone());
+            channel.sendData(ByteBuf.wrap(new byte[] { 23 })).get(3, TimeUnit.SECONDS);
+            assertEquals(23, this.exit.get(5, TimeUnit.SECONDS).getExitCode());
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertEquals(1, this.exits.get());
+        }
+    }
+
+    @Test
+    void closedStdinFailsWriteButDrainsBothPipesAndExit() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            ProcessChannel channel = this.connect(manager, "refuseInput");
+            var send = channel.sendData(ByteBuf.wrap(new byte[2 * 1024 * 1024]));
+            assertThrows(ExecutionException.class, () -> send.get(5, TimeUnit.SECONDS));
+            assertEquals(0, this.exit.get(5, TimeUnit.SECONDS).getExitCode());
+            assertEquals("response", this.out.toString());
+            assertEquals("diagnostic", this.err.toString());
+            assertEquals(0, channel.getPendingSendBytes());
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void lookupUsesChildPathAndPassesArgumentsLiterally(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("test bin"));
+        Path executable = Files.createSymbolicLink(bin.resolve("java"), Path.of(System.getProperty("java.home"), "bin", "java"));
+        this.config.setWorkingDirectory(directory.toFile());
+        this.config.setEnvironment(Map.of("PATH", "missing:test bin"));
+        String classes = Path.of(Child.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        var command = new ProcessSocketAddress("java", "-cp", classes, Child.class.getName(), "args", //
+                "", "$HOME", "a b", "x\"y", "中文");
+        try (NetManager manager = new NetManager()) {
+            this.connect(manager, command);
+            assertEquals(0, this.exit.get(5, TimeUnit.SECONDS).getExitCode());
+            assertEquals("[][$HOME][a b][x\"y][中文]", this.out.toString());
+        } finally {
+            Files.deleteIfExists(executable);
+        }
+    }
+
+    @Test
+    void cancelledConnectReapsChildAndUnregistersPartiallyInitializedChannel() throws Exception {
+        var launched = new CompletableFuture<ProcessChannel>();
+        var resume = new CountDownLatch(1);
+        var closed = new CountDownLatch(1);
+        try (NetManager manager = new NetManager()) {
+            var pending = manager.connectAsync(this.command("wait"), ctx -> {
+                var channel = (ProcessChannel) ctx.getChannel();
+                channel.onClose(c -> closed.countDown());
+                launched.complete(channel);
+                try {
+                    if (!resume.await(6, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("initializer was not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            }, this.config);
+            ProcessChannel channel;
+            try {
+                channel = launched.get(5, TimeUnit.SECONDS);
+                assertTrue(channel.signal(ProcessSignal.CHECK));
+                assertTrue(pending.cancel(false));
+            } finally {
+                resume.countDown();
+            }
+            assertTrue(closed.await(3, TimeUnit.SECONDS));
+            assertTrue(pending.isCancelled());
+            assertNull(manager.findChannel(channel.getChannelId()));
+            this.awaitReaped(channel);
+        }
+    }
+
+    @Test
+    void blockedStdinTimeoutFailsQueuedWritesAndReapsProcess() throws Exception {
+        this.config.setSoWriteTimeoutMs(300);
+        try (NetManager manager = new NetManager()) {
+            var channel = this.connect(manager, "wait");
+            ByteBuf body = ByteBuf.wrap(new byte[2 * 1024 * 1024]);
+            ByteBuf tail = ByteBuf.wrap(new byte[8]);
+            var first = channel.sendData(new ProcessDataMessage(body));
+            var last = channel.sendData(tail);
+            var failed = assertThrows(ExecutionException.class, () -> first.get(4, TimeUnit.SECONDS));
+            assertInstanceOf(SoWriteTimeoutException.class, failed.getCause());
+            assertThrows(ExecutionException.class, () -> last.get(3, TimeUnit.SECONDS));
+            channel.close().get(3, TimeUnit.SECONDS);
+            assertEquals(0, channel.getPendingSendBytes());
+            assertEquals(0, body.refCnt());
+            assertEquals(0, tail.refCnt());
+            this.awaitReaped(channel);
+        }
+    }
+
+    @Test
+    void forceCloseCanInterruptGracefulDrainBeforeProcessDeadlineStarts() throws Exception {
+        this.config.setProcessExitTimeoutMs(0);
+        try (NetManager manager = new NetManager()) {
+            var channel = this.connect(manager, "wait");
+            var pending = channel.sendData(ByteBuf.wrap(new byte[2 * 1024 * 1024]));
+            var close = channel.close();
+            assertThrows(TimeoutException.class, () -> close.get(200, TimeUnit.MILLISECONDS));
+            assertFalse(pending.isDone());
+            assertTrue(channel.signal(ProcessSignal.CHECK));
+            channel.closeNow();
+            close.get(3, TimeUnit.SECONDS);
+            assertThrows(ExecutionException.class, () -> pending.get(3, TimeUnit.SECONDS));
+            this.awaitReaped(channel);
+        }
+    }
+
+    private void awaitReaped(ProcessChannel channel) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (ProcessHandle.of(channel.getPid()).isPresent() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertTrue(ProcessHandle.of(channel.getPid()).isEmpty());
+    }
+
+    @Test
+    void failedLaunchHasNoUsableChannel() throws Exception {
+        try (NetManager manager = new NetManager()) {
+            var address = new ProcessSocketAddress("/missing/neta-child");
+            assertThrows(IOException.class, () -> manager.connectSync(address, ctx -> {
+            }, this.config));
+        }
+    }
+
+    public static class Child {
+        public static void main(String[] args) throws Exception {
+            switch (args[0]) {
+                case "args":
+                    for (int i = 1; i < args.length; i++) {
+                        System.out.print("[" + args[i] + "]");
+                    }
+                    break;
+                case "env":
+                    System.out.print(args[1] + ":" + System.getenv("NETA_CHILD_VAR") + ":" + Path.of(".").toRealPath());
+                    System.err.print("err");
+                    System.exit(7);
+                    break;
+                case "echo":
+                    System.in.transferTo(System.out);
+                    System.err.print("end");
+                    break;
+                case "closedPipes":
+                    System.err.close();
+                    System.out.print("ready");
+                    System.out.close();
+                    System.exit(System.in.read());
+                    break;
+                case "refuseInput":
+                    System.in.close();
+                    System.out.print("response");
+                    System.err.print("diagnostic");
+                    break;
+                case "tree":
+                    Process nested = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"), Child.class.getName(), "wait").start();
+                    if (nested.waitFor(10, TimeUnit.SECONDS)) {
+                        System.out.print("child exited");
+                    } else {
+                        nested.destroyForcibly();
+                    }
+                    break;
+                case "wait":
+                    Thread.sleep(30000);
+                    break;
+            }
+        }
+    }
+}
