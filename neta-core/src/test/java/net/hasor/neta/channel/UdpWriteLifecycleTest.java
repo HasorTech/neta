@@ -51,7 +51,9 @@ class UdpWriteLifecycleTest {
             resumed.complete();
             second.future.get(1, TimeUnit.SECONDS);
 
-            assertTrue(second.buffer.isFree());
+            // SoSndData releases buffers in finally after completing the future. Check on
+            // the fixture's sole worker, behind that completion, rather than racing it.
+            assertTrue(WriteRetryTestHelper.onWorker(fixture.channel, second.buffer::isFree));
             assertTrue(fixture.queue.isEmpty());
         }
     }
@@ -129,8 +131,8 @@ class UdpWriteLifecycleTest {
             first.future.get(1, TimeUnit.SECONDS);
             second.future.get(1, TimeUnit.SECONDS);
             assertEquals(4, task.attempts);
-            assertTrue(first.buffer.isFree());
-            assertTrue(second.buffer.isFree());
+            assertTrue(WriteRetryTestHelper.onWorker(fixture.channel, first.buffer::isFree));
+            assertTrue(WriteRetryTestHelper.onWorker(fixture.channel, second.buffer::isFree));
             assertTrue(fixture.queue.isEmpty());
 
             fixture.receiver.setSoTimeout(1000);

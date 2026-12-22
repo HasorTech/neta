@@ -9,10 +9,9 @@ package net.hasor.neta.channel;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Strategy interface for creating named {@link ThreadFactory} instances for Neta I/O and worker thread pools.
- * <p>Within each context, Neta calls {@link #newFactory} twice: once for the I/O thread pool using
- * the template {@code "Neta-IO-%s"}, and once for the worker thread pool using
- * {@code "Neta-Worker-%s"}. The {@code %s} placeholder is replaced with a monotonically
+ * Creates named thread factories for I/O, pipeline work and event delivery.
+ * Neta requests factories for {@code Neta-IO-%s}, {@code Neta-Worker-%s} and {@code Neta-Timer}.
+ * The {@code %s} placeholder is replaced with a monotonically
  * increasing thread index.</p>
  * <p>The default implementation, used when no explicit factory is configured, creates daemon
  * threads that inherit the context class loader. To customize priority or integrate with framework

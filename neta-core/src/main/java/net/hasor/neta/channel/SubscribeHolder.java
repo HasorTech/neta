@@ -7,22 +7,18 @@
  */
 package net.hasor.neta.channel;
 /**
- * Subscription handle returned by {@link SoChannel#subscribe} and its overloads.
- * <p>Calling {@link #unSubscribe()} deactivates the current registration and removes it from the
- * listener list owned by {@link SoContextService}. For asynchronous subscriptions, any events that
- * have already been queued but not yet dispatched are discarded as well.</p>
+ * Handle for one message or event subscription, either on a channel or in the global context.
+ * <p>Closing the channel detaches its subscriptions and allows accepted notifications to finish.
+ * Calling {@link #unSubscribe()} explicitly also discards pending notifications for this registration.
+ * Other registrations of the same listener remain independent.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2025-09-24
  * @see SoChannel#subscribe
- * @see SubscribeMode
  */
 public interface SubscribeHolder {
     /**
      * Cancel the subscription associated with the channel or event.
-     * After this method returns, the subscription is considered inactive and no further events are delivered.
+     * A callback already in progress can finish.
      */
     void unSubscribe();
-
-    /** Return the delivery mode used by the current subscription. */
-    SubscribeMode getSubscribeMode();
 }

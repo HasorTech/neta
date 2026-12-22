@@ -196,6 +196,7 @@ public class ProtoPartitionEventTest extends ProtoPartitionTestSupport {
             managed.getChannel().fireEvent(Integer.class, 1);
             managed.getChannel().receiveData(new PartitionMessage(1, "B", true));
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(1, outbound.size());
             Assertions.assertEquals(1, outbound.get(0).getPartitionId());
             Assertions.assertEquals("B", outbound.get(0).getBody());

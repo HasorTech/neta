@@ -118,7 +118,7 @@ abstract class PipelineInputCloseTestSupport {
             };
         }
         try (Fixture fixture = new Fixture(initialize)) {
-            fixture.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> {
+            fixture.channel.subscribe(p -> !p.isSuccess(), p -> {
                 assertInstanceOf(SoInputCloseException.class, p.getError());
                 order.add("error");
             });
@@ -131,6 +131,7 @@ abstract class PipelineInputCloseTestSupport {
             open.set(true);
             TestReceiveEvent.publish(consumerContext.get());
 
+            fixture.channel.whenEventsDelivered().orTimeout(3, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of("message:7", "error"), order);
             assertTrue(fixture.channel.isClose(), "deferred EOF error never completed the input");
         }

@@ -5,6 +5,7 @@
 package net.hasor.neta.channel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -16,6 +17,80 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SoTaskExecutorWakeupTest {
+    @Test
+    @Timeout(10)
+    void preferredIdleWorkerRunsSendAndBusyWorkerDoesNotHoldItUp() throws Exception {
+        List<Thread> workers = new ArrayList<>();
+        SoThreadFactory factory = (loader, template) -> task -> {
+            Thread worker = new Thread(task);
+            workers.add(worker);
+            return worker;
+        };
+        try (SoTaskExecutor pool = new SoTaskExecutor(new NetConfig(), getClass().getClassLoader(), factory, 2)) {
+            // 两个工作线程都已停泊，依次指定不同的首选线程，排除启动顺序的影响。
+            for (int preferred = 0; preferred < 2; preferred++) {
+                for (Thread worker : workers) {
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    while (worker.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+                        Thread.yield();
+                    }
+                    assertEquals(Thread.State.WAITING, worker.getState());
+                }
+
+                CompletableFuture<Thread> started = new CompletableFuture<>();
+                CompletableFuture<Thread> fallback = new CompletableFuture<>();
+                CompletableFuture<Void> release = new CompletableFuture<>();
+                CompletableFuture<Void> returned = new CompletableFuture<>();
+                try {
+                    assertTrue(pool.tryExecute(() -> {
+                        started.complete(Thread.currentThread());
+                        release.join();
+                        returned.complete(null);
+                    }, preferred));
+                    assertSame(workers.get(preferred), started.get(2, TimeUnit.SECONDS));
+
+                    // 同一首选线程正在执行任务，后续任务由另一个空闲线程接手。
+                    assertTrue(pool.tryExecute(() -> fallback.complete(Thread.currentThread()), preferred));
+                    assertSame(workers.get(1 - preferred), fallback.get(2, TimeUnit.SECONDS));
+                } finally {
+                    release.complete(null);
+                }
+                // release.join() also reports WAITING. Leave it before checking for idle workers.
+                returned.get(2, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void repeatedTaskCanWakeBothWorkersAfterAnotherTask() throws Exception {
+        NetConfig config = new NetConfig();
+        try (SoTaskExecutor pool = new SoTaskExecutor(config, getClass().getClassLoader(), (loader, name) -> Thread::new, 2)) {
+            for (int i = 0; i < 256; i++) {
+                CountDownLatch dispatched = new CountDownLatch(1);
+                CountDownLatch started = new CountDownLatch(2);
+                CountDownLatch release = new CountDownLatch(1);
+                Runnable task = () -> {
+                    started.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                };
+                try {
+                    assertTrue(pool.tryExecute(dispatched::countDown));
+                    assertTrue(dispatched.await(3, TimeUnit.SECONDS));
+                    assertTrue(pool.tryExecute(task));
+                    assertTrue(pool.tryExecute(task));
+                    assertTrue(started.await(3, TimeUnit.SECONDS));
+                } finally {
+                    release.countDown();
+                }
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = { 64, 65, 130 })
     @Timeout(20)

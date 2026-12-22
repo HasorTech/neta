@@ -73,6 +73,7 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
             managed.getChannel().receiveData(new PartitionMessage(1, "B", true));
             managed.getChannel().receiveData(new PartitionMessage(2, "Y", true));
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(2, outbound.size());
             Assertions.assertEquals("B", outbound.get(0).getBody());
             Assertions.assertEquals("XY", outbound.get(1).getBody());
@@ -111,6 +112,7 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
             controlRef[0].unlockCreation();
             managed.getChannel().receiveData(new PartitionMessage(2, "OK", true));
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(2, outbound.size());
             Assertions.assertEquals("OK", outbound.get(1).getBody());
             Assertions.assertTrue(controlRef[0].contains(PartitionKey.newKey("2")));
@@ -141,6 +143,7 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
 
             Assertions.assertFalse(controlRef[0].contains(key1));
             Assertions.assertFalse(controlRef[0].isClose(key1));
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(1, outbound.size());
             Assertions.assertEquals(2, outbound.get(0).getPartitionId());
             Assertions.assertEquals("B", outbound.get(0).getBody());

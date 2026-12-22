@@ -12,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.codec.string.StringDuplex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -41,7 +40,7 @@ class UdpRemoteOnlyTest {
             a.setSoTimeout(3000);
             NetChannel channel = client.connectSync(a.getLocalSocketAddress(), pip -> pip.addLast("text", new StringDuplex()), config);
             var received = new LinkedBlockingQueue<String>();
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> received.add((String) payload.getData()));
+            channel.subscribe(PlayLoad::isInbound, payload -> received.add((String) payload.getData()));
 
             // Use the actual source of an outbound datagram even if the socket is bound to a wildcard.
             channel.sendData("hello").get(3, TimeUnit.SECONDS);

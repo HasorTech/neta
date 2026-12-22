@@ -73,7 +73,7 @@ public class ProtoErrorRecoveryTest {
 
         try {
             NetChannel channel = manager.connectSync(new VrtSocketAddress(0), pipeline.wrap(stack -> {
-                stack.getChannel().subscribe(payload -> payload.getError() != null, SubscribeMode.SYNC, payload -> published.add(payload.getError()));
+                stack.getChannel().subscribe(payload -> payload.getError() != null, payload -> published.add(payload.getError()));
                 stack.addLast("observer", new ProtoDuplex<Object, Object, Object, Object>() {
                     @Override
                     public ProtoStatus onMessage(ProtoContext context, boolean receive, ProtoRcvQueue<Object> rcvUp, ProtoSndQueue<Object> rcvDown, ProtoRcvQueue<Object> sndUp, ProtoSndQueue<Object> sndDown) throws Throwable {
@@ -119,6 +119,7 @@ public class ProtoErrorRecoveryTest {
                 }
 
                 assertEquals(invocation, errorCallbacks.get(), "one error traversal per explicit invocation");
+                channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
                 assertEquals(consume ? 0 : invocation, published.size());
                 if (consume) {
                     assertTrue(recoveries.get() > before, "handled errors must not suppress recovery");

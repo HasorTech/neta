@@ -85,11 +85,12 @@ public class ProtoSndTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asDefault());
 
         ArrayList<Object> output = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             output.add(data.getData());
         });
 
-        channel.sendData(123);// SND -> NET
+        WriteRetryTestHelper.awaitCompletion(channel.sendData(123));// SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoNext,1EncDoNext");
         assert output.size() == 1 && output.get(0).equals(123);
@@ -112,11 +113,12 @@ public class ProtoSndTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asDefault());
 
         ArrayList<Object> output = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             output.add(data.getError());
         });
 
-        channel.sendData(123);// SND -> NET
+        WriteRetryTestHelper.awaitCompletion(channel.sendData(123));// SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoThrow");
@@ -141,11 +143,12 @@ public class ProtoSndTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> output = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             output.add(data.getData());
         });
 
-        channel.sendData(123);// SND -> NET
+        WriteRetryTestHelper.awaitCompletion(channel.sendData(123));// SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoRetry,2EncDoRetry,2EncDoRetry,1EncDoNext");
@@ -170,11 +173,12 @@ public class ProtoSndTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> output = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             output.add(data.getData());
         });
 
-        channel.sendData(123);// SND -> NET
+        WriteRetryTestHelper.awaitCompletion(channel.sendData(123));// SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoExit");

@@ -44,13 +44,16 @@ public class ProtoReceiveResumeTest {
     public void externalEventNeedsNeitherNewInputNorAFullQueue() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.channel.receiveData(1, 2, 3);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(fixture.received.isEmpty());
             fixture.gate.open = true;
             assertTrue(fixture.received.isEmpty(), "the readiness change has not been published");
             TestReceiveEvent.publish(fixture.gate.context);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of(1, 2, 3), fixture.received);
 
             TestReceiveEvent.publish(fixture.gate.context);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of(1, 2, 3), fixture.received);
         }
     }
@@ -60,6 +63,7 @@ public class ProtoReceiveResumeTest {
         try (Fixture fixture = new Fixture()) {
             fixture.channel.receiveData(1, 2, 3);
             fixture.channel.sendData(99).get();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of(1, 2, 3), fixture.received);
         }
     }
@@ -69,6 +73,7 @@ public class ProtoReceiveResumeTest {
         try (Fixture fixture = new Fixture()) {
             fixture.channel.receiveData(1, 2, 3);
             fixture.channel.fireEvent(Ready.class, new Ready());
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of(1, 2, 3), fixture.received);
         }
     }
@@ -78,15 +83,18 @@ public class ProtoReceiveResumeTest {
         try (Fixture fixture = new Fixture()) {
             fixture.channel.receiveData(1, 2, 3);
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertFalse(fixture.channel.isClose());
             fixture.gate.open = true;
             TestReceiveEvent.publish(fixture.gate.context);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertEquals(List.of(1, 2, 3), fixture.received);
             assertEquals(1, fixture.gate.ends);
             assertTrue(fixture.channel.isHalfClosed());
 
             TestReceiveEvent.publish(fixture.gate.context);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(1, fixture.gate.ends);
         }
     }
@@ -97,6 +105,7 @@ public class ProtoReceiveResumeTest {
             fixture.channel.receiveData(1, 2, 3);
             fixture.channel.notifyInputClosed();
             fixture.channel.sendData(99).get();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertEquals(List.of(1, 2, 3), fixture.received);
             assertEquals(1, fixture.gate.ends);
@@ -111,6 +120,7 @@ public class ProtoReceiveResumeTest {
             fixture.channel.closeNow();
             fixture.gate.open = true;
             TestReceiveEvent.publish(fixture.gate.context);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(fixture.received.isEmpty());
         }
     }
@@ -149,8 +159,8 @@ public class ProtoReceiveResumeTest {
             }
             try {
                 this.channel = (VrtChannel) this.manager.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
-                this.channel.subscribe(p -> p.isInbound() && p.isSuccess(), SubscribeMode.SYNC, p -> this.received.add(p.getData()));
-                this.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> this.failures.add(p.getError()));
+                this.channel.subscribe(p -> p.isInbound() && p.isSuccess(), p -> this.received.add(p.getData()));
+                this.channel.subscribe(p -> !p.isSuccess(), p -> this.failures.add(p.getError()));
             } catch (Exception | Error failure) {
                 this.manager.shutdown();
                 throw failure;

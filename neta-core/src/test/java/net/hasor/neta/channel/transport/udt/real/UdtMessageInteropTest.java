@@ -159,7 +159,7 @@ class UdtMessageInteropTest {
             while (src.hasMore()) {
                 UdtMessage message = src.takeMessage();
                 try {
-                    incoming.add(new Message(message.getByteBuf().asByteArray(), message.isOrdered()));
+                    incoming.add(new Message(message.content().asByteArray(), message.isOrdered()));
                 } finally {
                     message.release();
                 }

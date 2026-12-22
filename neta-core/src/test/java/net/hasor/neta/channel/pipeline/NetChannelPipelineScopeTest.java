@@ -50,6 +50,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         });
 
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert subscribeLatch.await(2, TimeUnit.SECONDS);
         assert inHandlerAny.get();
         assert inHandlerSelf.get();
@@ -77,43 +78,16 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(111), initializer, VrtSoConfig.asServer());
         channel.subscribe(PlayLoad::isInbound, data -> {
             Future<?> future = channel.sendData(99);
-            sendCause.set(future.getCause());
-            subscribeLatch.countDown();
+            future.onFinal(done -> {
+                sendCause.set(done.getCause());
+                subscribeLatch.countDown();
+            });
         });
 
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert subscribeLatch.await(2, TimeUnit.SECONDS);
         assert sendCause.get() == null;
-
-        channel.closeNow();
-        neta.shutdown();
-    }
-
-    @Test
-    public void sameChannelSendInsideSyncSubscribe_isRejected() throws Throwable {
-        CountDownLatch subscribeLatch = new CountDownLatch(1);
-        AtomicReference<Throwable> sendCause = new AtomicReference<>();
-
-        ProtoInitializer initializer = ctx -> ctx.nextDecoder("L1", new ProtoHandler<Integer, Integer>() {
-            @Override
-            public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<Integer> src, ProtoSndQueue<Integer> dst) {
-                dst.offerMessage(src.takeMessage(src.queueSize()));
-                return ProtoStatus.Next;
-            }
-        });
-
-        NetManager neta = new NetManager();
-        VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1111), initializer, VrtSoConfig.asServer());
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
-            Future<?> future = channel.sendData(99);
-            sendCause.set(future.getCause());
-            subscribeLatch.countDown();
-        });
-
-        channel.receiveData(1);
-        assert subscribeLatch.await(2, TimeUnit.SECONDS);
-        assert sendCause.get() instanceof IllegalStateException;
-        assert sendCause.get().getMessage().contains("this channel's pipeline call chain");
 
         channel.closeNow();
         neta.shutdown();
@@ -140,6 +114,7 @@ public class NetChannelPipelineScopeTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(12), initializer, VrtSoConfig.asServer());
 
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert handlerLatch.await(2, TimeUnit.SECONDS);
         assert sendCause.get() instanceof IllegalStateException;
         assert sendCause.get().getMessage().contains("this channel's pipeline call chain");

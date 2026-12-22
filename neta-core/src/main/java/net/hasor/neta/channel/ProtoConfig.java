@@ -11,16 +11,16 @@ package net.hasor.neta.channel;
  * <ul>
  *  <li>{@code rcvSlotSize} - maximum number of elements in the RCV endpoint queue</li>
  *  <li>{@code sndSlotSize} - maximum number of elements in the SND endpoint queue</li>
- *  <li>the default value {@code -1} means unbounded capacity</li>
+ *  <li>each unset direction inherits the main pipeline default from {@link SoConfig}</li>
  * </ul>
  * <p>Each {@link ProtoDuplex} layer may have its own {@code ProtoConfig}. Use {@link #DEFAULT}
- * when an immutable unbounded singleton is needed.</p>
+ * to inherit both limits. Set either limit to {@code -1} to explicitly allow unlimited messages.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  * @see ProtoDuplex
  */
 public class ProtoConfig {
-    /** Immutable default configuration with unbounded capacity. */
+    /** Immutable configuration with no node overrides. */
     public static final ProtoConfig DEFAULT = new ProtoConfig() {
         @Override
         public void setRcvSlotSize(int rcvSlotSize) {
@@ -33,12 +33,16 @@ public class ProtoConfig {
         }
     };
 
-    private int rcvSlotSize = -1;
-    private int sndSlotSize = -1;
+    private Integer rcvSlotSize;
+    private Integer sndSlotSize;
 
-    /** Return the inbound queue capacity, where {@code -1} means unbounded. */
+    /** Return the inbound override, or {@code -1} if unset. */
     public int getRcvSlotSize() {
-        return this.rcvSlotSize;
+        return rcvSlotSize(-1);
+    }
+
+    int rcvSlotSize(int fallback) {
+        return this.rcvSlotSize == null ? fallback : this.rcvSlotSize;
     }
 
     /**
@@ -49,9 +53,13 @@ public class ProtoConfig {
         this.rcvSlotSize = rcvSlotSize;
     }
 
-    /** Return the outbound queue capacity, where {@code -1} means unbounded. */
+    /** Return the outbound override, or {@code -1} if unset. */
     public int getSndSlotSize() {
-        return this.sndSlotSize;
+        return sndSlotSize(-1);
+    }
+
+    int sndSlotSize(int fallback) {
+        return this.sndSlotSize == null ? fallback : this.sndSlotSize;
     }
 
     /** Set the outbound queue capacity, where {@code -1} means unbounded. */

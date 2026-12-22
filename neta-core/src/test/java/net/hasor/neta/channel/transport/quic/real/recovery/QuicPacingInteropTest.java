@@ -8,9 +8,9 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
@@ -31,8 +31,7 @@ import tech.kwik.core.packet.QuicPacket;
 import tech.kwik.core.packet.ShortHeaderPacket;
 import tech.kwik.core.server.ApplicationProtocolConnection;
 import tech.kwik.core.server.ServerConnector;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class QuicPacingInteropTest {
     private static final long   WINDOW            = 96_000;
@@ -69,7 +68,7 @@ class QuicPacingInteropTest {
                 @Override
                 public void received(Instant arrival, int datagram, QuicPacket packet) {
                     if (socket.hold && packet instanceof ShortHeaderPacket && packet.getFrames().stream().anyMatch(StreamFrame.class::isInstance)) {
-                        arrivals.add(new long[] { Duration.between(Instant.EPOCH, arrival).toNanos(), packet.getSize(), packet.getPacketNumber() });
+                        arrivals.add(new long[] { 0, packet.getSize(), packet.getPacketNumber() });
                     }
                 }
             };
@@ -109,10 +108,19 @@ class QuicPacingInteropTest {
                     packets.add(packet);
                 }
                 assertEquals(48, packets.size());
+                // Kwik can read a backlog in one burst. While ACKs are withheld, match the
+                // peer's STREAM packets to the sender's recovery timestamps by packet number.
+                var sent = QuicPacketNumberTestSupport.applicationSendTimesMillis(connection);
+                packets.sort(Comparator.comparingLong(packet -> packet[2]));
+                for (long[] packet : packets) {
+                    Long millis = sent.remove(packet[2]);
+                    assertNotNull(millis, "Missing or duplicate STREAM packet " + packet[2]);
+                    packet[0] = TimeUnit.MILLISECONDS.toNanos(millis);
+                }
                 long peak5ms = peakBytes(packets, TimeUnit.MILLISECONDS.toNanos(5));
                 // The first burst is at most 12 KB. At 1.25 * 96 KB / 100.5 ms,
                 // 5 ms can add 6 KB. Allow three full-sized packets for scheduler
-                // and timestamp quantization at the receiving process.
+                // and millisecond quantization in the recovery clock.
                 long bound5ms = BASE_BURST + (long) Math.ceil(WINDOW * 1.25 * 5 / RTT_MILLIS) + 3_600;
                 long bytes = packets.stream().mapToLong(packet -> packet[1]).sum();
                 long elapsed = packets.get(packets.size() - 1)[0] - packets.get(0)[0];
@@ -132,7 +140,7 @@ class QuicPacingInteropTest {
                     client.close();
                 }
                 if (listener != null) {
-                    listener.close();
+                    KwikEndpoints.closeTestServer(listener);
                 }
             }
         } finally {

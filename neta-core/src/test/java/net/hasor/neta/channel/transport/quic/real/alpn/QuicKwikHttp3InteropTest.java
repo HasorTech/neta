@@ -42,7 +42,7 @@ class QuicKwikHttp3InteropTest {
                     return;
                 }
                 var request = new java.io.ByteArrayOutputStream();
-                ch.subscribe(event -> event.isInbound() && event.isSuccess(), net.hasor.neta.channel.SubscribeMode.ASYNC, event -> {
+                ch.subscribe(event -> event.isInbound() && event.isSuccess(), event -> {
                     if (!(event.getData() instanceof net.hasor.neta.channel.transport.quic.QuicMessage msg)) {
                         return;
                     }

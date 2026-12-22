@@ -19,13 +19,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.*;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
@@ -83,7 +82,7 @@ class OpenSslPipelineTest {
         var clientEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         var serverEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslHandshakeEvent, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslHandshakeEvent, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
@@ -114,11 +113,11 @@ class OpenSslPipelineTest {
         }
 
         try (NetManager neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
-            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslCloseNotifyEvent, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslCloseNotifyEvent, payload -> {
                 closeNotifications.add(((SslCloseNotifyEvent) payload.getEvent().getData()).context());
             });
             neta.subscribe(PlayLoad::isInbound, payload -> {
@@ -191,7 +190,7 @@ class OpenSslPipelineTest {
         var serverEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         var clientEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
@@ -216,7 +215,7 @@ class OpenSslPipelineTest {
         var serverEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         var clientEvents = new LinkedBlockingQueue<SslHandshakeEvent>();
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
@@ -275,7 +274,7 @@ class OpenSslPipelineTest {
 
         var completions = new LinkedBlockingQueue<SslHandshakeEvent>();
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 if (event.isComplete()) {
                     completions.add(event);
@@ -336,7 +335,7 @@ class OpenSslPipelineTest {
 
         try (var neta = new NetManager(); var relay = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
             relay.setSoTimeout(200);
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 (event.context().isClient() ? clientEvents : serverEvents).add(event);
             });
@@ -427,7 +426,7 @@ class OpenSslPipelineTest {
         var peerOutput = new LinkedBlockingQueue<String>();
 
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 serverEvents.add((SslHandshakeEvent) payload.getEvent().getData());
             });
             neta.subscribe(PlayLoad::isInbound, payload -> {
@@ -504,7 +503,7 @@ class OpenSslPipelineTest {
             assertTrue(awaitLine(output, "ACCEPT"), "OpenSSL server did not start");
             var events = new LinkedBlockingQueue<SslHandshakeEvent>();
             var messages = new LinkedBlockingQueue<String>();
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == SslHandshakeEvent.class, payload -> {
                 events.add((SslHandshakeEvent) payload.getEvent().getData());
             });
             neta.subscribe(PlayLoad::isInbound, payload -> {

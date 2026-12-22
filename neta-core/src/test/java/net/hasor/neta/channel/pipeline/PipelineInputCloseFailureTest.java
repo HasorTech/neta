@@ -168,6 +168,7 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
             fixture.channel.closeNow();
             fixture.channel.close().get(5, TimeUnit.SECONDS);
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(0, source.ends);
         }
     }
@@ -202,6 +203,7 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
 
         try (Fixture fixture = new Fixture(ctx -> ctx.addLastDecoder("abort", abort))) {
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(fixture.channel.isClose());
         }
     }
@@ -218,9 +220,10 @@ public class PipelineInputCloseFailureTest extends PipelineInputCloseTestSupport
         };
 
         try (Fixture fixture = new Fixture(ctx -> ctx.nextDecoder("partial", truncated).nextDecoder("sink", sink(new ArrayList<>(), ended)))) {
-            fixture.channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+            fixture.channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             fixture.channel.receiveData(1);
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertEquals(0, ended.get());
             assertEquals(1, errors.size());

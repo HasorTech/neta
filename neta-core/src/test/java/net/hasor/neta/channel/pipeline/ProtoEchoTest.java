@@ -103,7 +103,7 @@ public class ProtoEchoTest {
 
         Queue<TypeRequest> in = new ArrayDeque<>();
         Queue<String> out = new ArrayDeque<>();
-        channel.subscribe(SubscribeMode.SYNC, d -> {
+        channel.subscribe(d -> {
             if (d.isInbound()) {
                 in.offer((TypeRequest) d.getData());
             } else {
@@ -112,11 +112,13 @@ public class ProtoEchoTest {
         });
 
         channel.receiveData("hello");
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         TypeRequest request = in.poll();
         assert StringUtils.equals(request.getHeader(), "TypeFrame>TypeRequest");
         assert StringUtils.equals(request.getMessage(), "hello");
 
-        channel.sendData(new TypeResponse(request.getHeader(), "echo hello"));
+        channel.sendData(new TypeResponse(request.getHeader(), "echo hello")).get(3, java.util.concurrent.TimeUnit.SECONDS);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         String response = out.poll();
         assert StringUtils.equals(response, "TypeFrame>TypeRequest>TypeResponse>TypeFrame echo hello");
     }

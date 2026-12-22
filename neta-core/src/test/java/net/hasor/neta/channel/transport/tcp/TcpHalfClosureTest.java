@@ -274,6 +274,7 @@ public class TcpHalfClosureTest {
 
             assertSame(failure, shutdown.getCause());
             assertEquals(0, pending.refCnt());
+            f.channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertTrue(f.errors.contains(failure), f.errors.toString());
             f.errors.clear();
         }
@@ -293,6 +294,7 @@ public class TcpHalfClosureTest {
             closed.get(3, TimeUnit.SECONDS);
             assertEquals(1, f.outputEvents.get());
             assertEquals(0, f.inputEvents.get());
+            f.channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertTrue(f.errors.isEmpty(), f.errors.toString());
         }
     }
@@ -307,6 +309,7 @@ public class TcpHalfClosureTest {
             f.peer.setSoLinger(true, 0);
             f.peer.close();
             f.closed.get(3, TimeUnit.SECONDS);
+            f.channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertEquals(1, f.errors.size(), f.errors.toString());
             assertInstanceOf(SoRcvException.class, f.errors.get(0));
             f.errors.clear();
@@ -395,7 +398,7 @@ public class TcpHalfClosureTest {
                     }
                 });
                 ctx.getChannel().onClose(ignored -> this.closed.complete(null));
-                ctx.getChannel().subscribe(data -> !data.isSuccess(), SubscribeMode.SYNC, data -> this.errors.add(data.getError()));
+                ctx.getChannel().subscribe(data -> !data.isSuccess(), data -> this.errors.add(data.getError()));
             }, TcpProvider.newConfig()).get(3, TimeUnit.SECONDS);
             this.peer = this.listener.accept();
             this.peer.setSoTimeout(3000);

@@ -31,7 +31,7 @@ public class VrtSubscribeTest {
     @Test
     public void filteredInboundReleasesTransferredReference() throws Throwable {
         AtomicInteger callbacks = new AtomicInteger();
-        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, payload -> callbacks.incrementAndGet()));
+        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isOutbound, payload -> callbacks.incrementAndGet()));
         org.junit.jupiter.api.Assertions.assertEquals(0, callbacks.get());
     }
 
@@ -39,12 +39,12 @@ public class VrtSubscribeTest {
     public void throwingSelectorReleasesUndeliveredInput() throws Throwable {
         verifyTransfer(false, channel -> channel.subscribe(payload -> {
             throw new IllegalStateException("selector failure");
-        }, SubscribeMode.SYNC, payload -> org.junit.jupiter.api.Assertions.fail("not selected")));
+        }, payload -> org.junit.jupiter.api.Assertions.fail("not selected")));
     }
 
     @Test
     public void unsubscribedListenerDoesNotKeepInput() throws Throwable {
-        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> org.junit.jupiter.api.Assertions.fail("unsubscribed")).unSubscribe());
+        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, payload -> org.junit.jupiter.api.Assertions.fail("unsubscribed")).unSubscribe());
     }
 
     @Test
@@ -55,12 +55,12 @@ public class VrtSubscribeTest {
 
     @Test
     public void filteredVirtualSendRetainsSendRequestOwnership() throws Throwable {
-        verifyTransfer(true, channel -> channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> org.junit.jupiter.api.Assertions.fail("wrong direction")));
+        verifyTransfer(true, channel -> channel.subscribe(PlayLoad::isInbound, payload -> org.junit.jupiter.api.Assertions.fail("wrong direction")));
     }
 
     @Test
     public void throwingCallbackKeepsDeliveredOwnership() throws Throwable {
-        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, payload -> {
             ((ByteBuf) payload.getData()).release();
             throw new IllegalStateException("callback failure after consuming input");
         }));
@@ -69,16 +69,16 @@ public class VrtSubscribeTest {
     @Test
     public void laterSelectorFailureDoesNotReleaseDeliveredInput() throws Throwable {
         verifyTransfer(false, channel -> {
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> ((ByteBuf) payload.getData()).release());
+            channel.subscribe(PlayLoad::isInbound, payload -> ((ByteBuf) payload.getData()).release());
             channel.subscribe(payload -> {
                 throw new IllegalStateException("later selector failure");
-            }, SubscribeMode.SYNC, payload -> org.junit.jupiter.api.Assertions.fail("not selected"));
+            }, payload -> org.junit.jupiter.api.Assertions.fail("not selected"));
         });
     }
 
     @Test
     public void callbackCanCloseChannelAndReleaseInput() throws Throwable {
-        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+        verifyTransfer(false, channel -> channel.subscribe(PlayLoad::isInbound, payload -> {
             channel.closeNow();
             ((ByteBuf) payload.getData()).release();
             throw new IllegalStateException("callback failure after close");
@@ -93,7 +93,7 @@ public class VrtSubscribeTest {
                 holder[0].unSubscribe();
                 channel.closeNow();
                 return false;
-            }, SubscribeMode.SYNC, payload -> org.junit.jupiter.api.Assertions.fail("not selected"));
+            }, payload -> org.junit.jupiter.api.Assertions.fail("not selected"));
         });
     }
 
@@ -127,7 +127,7 @@ public class VrtSubscribeTest {
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
             }, VrtSoConfig.asDefault());
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.ASYNC, payload -> {
+            channel.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof ByteBuf) {
                     ((ByteBuf) payload.getData()).release();
                 } else {
@@ -141,6 +141,7 @@ public class VrtSubscribeTest {
             channel.receiveData("barrier");
             drained.get(5, TimeUnit.SECONDS);
             channel.closeNow();
+            channel.whenEventsDelivered().get(5, TimeUnit.SECONDS);
 
             org.junit.jupiter.api.Assertions.assertEquals(1, input.refCnt());
             org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] { 1, 2, 3 }, input.asByteArray());
@@ -170,6 +171,7 @@ public class VrtSubscribeTest {
                 channel.receiveData(input);
             }
             channel.closeNow();
+            channel.whenEventsDelivered().get(5, TimeUnit.SECONDS);
 
             org.junit.jupiter.api.Assertions.assertEquals(1, input.refCnt(), "only the explicitly retained test reference survives");
             org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] { 1, 2, 3 }, input.asByteArray());
@@ -191,11 +193,12 @@ public class VrtSubscribeTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> event = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             event.add(data.getData());
         });
 
-        channel.sendData("Hello Vrt");
+        channel.sendData("Hello Vrt").get(3, TimeUnit.SECONDS);
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert ObjectUtils.equals(event.get(0), "Hello Vrt");
 
         neta.shutdown();
@@ -212,11 +215,12 @@ public class VrtSubscribeTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> event = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isOutbound, data -> {
             event.add(data.getData());
         });
 
-        channel.sendData("Hello Vrt");
+        channel.sendData("Hello Vrt").get(3, TimeUnit.SECONDS);
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert ObjectUtils.equals(event.get(0), "Data: Hello Vrt");
 
         neta.shutdown();

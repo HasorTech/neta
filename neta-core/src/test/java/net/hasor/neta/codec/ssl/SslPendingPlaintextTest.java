@@ -137,26 +137,29 @@ public class SslPendingPlaintextTest {
                     expected.writeBytes(bytes);
                 }
                 ByteBuf afterTls = ByteBuf.wrap(plaintext);
-                byte[] tlsBytes = expected.toByteArray();
-                synchronized (channel) {
-                    gate.open = false;
-                    SslContext context = channel.findProtoContext(SslContext.class);
-                    SSLEngine engine = tls.engine();
-                    SSLParameters parameters = engine.getSSLParameters();
-                    parameters.setMaximumPacketSize(1024);
-                    engine.setSSLParameters(parameters);
-                    channel.sendData(sources.toArray());
-                    assertTrue(gate.blocked, "TLS output did not fill the cipher queue");
-                    ByteBuf last = sources.get(sources.size() - 1);
-                    assertTrue(last.readableBytes() < 32777 && last.readableBytes() > 0, "large source was not partially consumed");
-                    if (closeEngine) {
-                        tlsBytes = Arrays.copyOf(tlsBytes, tlsBytes.length - last.readableBytes());
-                        engine.closeOutbound();
+                byte[] tlsBytes = WriteRetryTestHelper.onWorker(channel, () -> {
+                    synchronized (channel) {
+                        byte[] encodedBytes = expected.toByteArray();
+                        gate.open = false;
+                        SslContext context = channel.findProtoContext(SslContext.class);
+                        SSLEngine engine = tls.engine();
+                        SSLParameters parameters = engine.getSSLParameters();
+                        parameters.setMaximumPacketSize(1024);
+                        engine.setSSLParameters(parameters);
+                        channel.sendData(sources.toArray());
+                        assertTrue(gate.blocked, "TLS output did not fill the cipher queue");
+                        ByteBuf last = sources.get(sources.size() - 1);
+                        assertTrue(last.readableBytes() < 32777 && last.readableBytes() > 0, "large source was not partially consumed");
+                        if (closeEngine) {
+                            encodedBytes = Arrays.copyOf(encodedBytes, encodedBytes.length - last.readableBytes());
+                            engine.closeOutbound();
+                        }
+                        context.closeSSL();
+                        channel.sendData(afterTls);
+                        assertEquals(plaintext.length, afterTls.readableBytes());
+                        return encodedBytes;
                     }
-                    context.closeSSL();
-                    channel.sendData(afterTls);
-                    assertEquals(plaintext.length, afterTls.readableBytes());
-                }
+                });
                 gate.open = true;
                 channel.flush();
 
@@ -237,36 +240,39 @@ public class SslPendingPlaintextTest {
                     sources.add(source);
                     expected.writeBytes(bytes);
                 }
-                synchronized (channel) {
-                    gate.open = false;
-                    SSLEngine engine = tls.engine();
-                    if (keyUpdate) {
-                        // JSSE starts a real TLS 1.3 KeyUpdate after the initial handshake.
-                        engine.beginHandshake();
-                    } else {
-                        // Keep the existing staging buffer, but force wrap to consume only part of it.
-                        SSLParameters parameters = engine.getSSLParameters();
-                        parameters.setMaximumPacketSize(1024);
-                        engine.setSSLParameters(parameters);
-                    }
-                    channel.sendData(sources.toArray());
-                    assertTrue(gate.blocked, "TLS output did not fill the cipher queue");
-                    if (keyUpdate) {
-                        for (ByteBuf source : sources) {
-                            assertEquals(1, source.refCnt(), "unconsumed source was released");
-                            assertEquals(0, source.readerIndex(), "copying was counted as encryption");
+                WriteRetryTestHelper.onWorker(channel, () -> {
+                    synchronized (channel) {
+                        gate.open = false;
+                        SSLEngine engine = tls.engine();
+                        if (keyUpdate) {
+                            // JSSE starts a real TLS 1.3 KeyUpdate after the initial handshake.
+                            engine.beginHandshake();
+                        } else {
+                            // Keep the existing staging buffer, but force wrap to consume only part of it.
+                            SSLParameters parameters = engine.getSSLParameters();
+                            parameters.setMaximumPacketSize(1024);
+                            engine.setSSLParameters(parameters);
                         }
-                    } else {
-                        ByteBuf partial = sources.get(0);
-                        assertEquals(1, partial.refCnt(), "partially consumed source was released");
-                        assertTrue(partial.readableBytes() < lengths[0], "wrap did not consume application data");
-                        assertTrue(partial.readableBytes() > 0, "wrap did not stop inside the first message");
-                        for (int i = 1; i < sources.size(); i++) {
-                            assertEquals(1, sources.get(i).refCnt(), "following source was released");
-                            assertEquals(lengths[i], sources.get(i).readableBytes(), "following source was consumed early");
+                        channel.sendData(sources.toArray());
+                        assertTrue(gate.blocked, "TLS output did not fill the cipher queue");
+                        if (keyUpdate) {
+                            for (ByteBuf source : sources) {
+                                assertEquals(1, source.refCnt(), "unconsumed source was released");
+                                assertEquals(0, source.readerIndex(), "copying was counted as encryption");
+                            }
+                        } else {
+                            ByteBuf partial = sources.get(0);
+                            assertEquals(1, partial.refCnt(), "partially consumed source was released");
+                            assertTrue(partial.readableBytes() < lengths[0], "wrap did not consume application data");
+                            assertTrue(partial.readableBytes() > 0, "wrap did not stop inside the first message");
+                            for (int i = 1; i < sources.size(); i++) {
+                                assertEquals(1, sources.get(i).refCnt(), "following source was released");
+                                assertEquals(lengths[i], sources.get(i).readableBytes(), "following source was consumed early");
+                            }
                         }
                     }
-                }
+                    return null;
+                });
                 if (force) {
                     channel.closeNow();
                 } else {

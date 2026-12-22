@@ -49,8 +49,9 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
 
         try (NetManager manager = new NetManager()) {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add((Integer) data.getData()));
+            channel.subscribe(PlayLoad::isInbound, data -> received.add((Integer) data.getData()));
             channel.receiveData(10);
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(List.of(10), received);
         }
     }
@@ -67,7 +68,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
 
@@ -79,6 +80,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
 
         channel.receiveData(20);
 
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));
         Assertions.assertEquals(5, stepLog.size());
@@ -98,7 +100,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
 
@@ -108,6 +110,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
 
         channel.receiveData(20);
 
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));
         Assertions.assertEquals(3, stepLog.size());
@@ -154,7 +157,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         });
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
 
@@ -163,6 +166,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
 
         channel.receiveData(20);
 
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));
         Assertions.assertEquals(2, stepLog.size());
@@ -188,7 +192,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
         Assertions.assertEquals(1, seedA.refCnt());
@@ -201,6 +205,7 @@ public class ProtoRouteSeedTest extends ProtoRoutingTestSupport {
         channel.receiveData(30);
 
         Assertions.assertEquals(0, seedB.refCnt());
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(30, received.get(0));
         Assertions.assertEquals(2, stepLog.size());

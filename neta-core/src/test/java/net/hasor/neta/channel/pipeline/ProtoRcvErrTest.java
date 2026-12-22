@@ -37,7 +37,7 @@ public class ProtoRcvErrTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getError());
         });
 
@@ -66,7 +66,7 @@ public class ProtoRcvErrTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getError());
         });
 
@@ -95,7 +95,7 @@ public class ProtoRcvErrTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getError());
         });
 
@@ -124,7 +124,7 @@ public class ProtoRcvErrTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getError());
         });
 

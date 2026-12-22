@@ -81,7 +81,15 @@ class QuicKwikLateAckInteropTest {
                 long original = socket.held.get(3, TimeUnit.SECONDS);
                 long copy = socket.copy.get(5, TimeUnit.SECONDS);
                 assertTrue(copy > original);
-                if (!pto) {
+                if (pto) {
+                    // The gate withholds newer packets. Kwik may defer its ACK until another
+                    // packet arrives, so acknowledge the original once Kwik has received it.
+                    log.awaitReceived(frame -> frame instanceof StreamFrame data && data.getStreamId() == stream.getStreamId() && data.getOffset() == 0);
+                    if (!socket.ackedOriginal) {
+                        peer.send(new AckFrame(original), lost -> {
+                        }, true);
+                    }
+                } else {
                     // Wake the receive gate even if Kwik sent the threshold ACK after the first burst ended.
                     for (int i = 0; i < 6 && !socket.ackedOriginal; i++)
                         channel.ping(3000).get(4, TimeUnit.SECONDS);

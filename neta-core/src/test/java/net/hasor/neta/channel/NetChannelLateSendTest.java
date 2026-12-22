@@ -47,6 +47,7 @@ public class NetChannelLateSendTest {
                 };
 
                 Future<?> result = channel.sendData(encoded);
+                assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(3, TimeUnit.SECONDS));
                 channel.close().get(3, TimeUnit.SECONDS);
 
                 assertTrue(closedDuringConversion.get());

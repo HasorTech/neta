@@ -36,17 +36,17 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
     private static final Logger                                          logger        = Logger.getLogger(ProtoInvocation.class);
     private final        ProtoQueueView                                  rcvUp;
     private final        ProtoQueueView                                  sndUp;
+    private final        SendInput                                       sendInput;
     private final        String                                          name;
     private final        ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler;
-
-    private final ProtoStackChain                                 chainRoot;
-    private       SoInputCloseEvent                               inputClose;
-    private       boolean                                         inputFinishRequested;
-    private       boolean                                         inputEnded;
-    private       boolean                                         receiveWaitingForSend;
-    private       Throwable                                       inputError;
-    protected     ProtoInvocation<Object, Object, Object, Object> previous;
-    protected     ProtoInvocation<Object, Object, Object, Object> next;
+    private final        ProtoStackChain                                 chainRoot;
+    private              SoInputCloseEvent                               inputClose;
+    private              boolean                                         inputFinishRequested;
+    private              boolean                                         inputEnded;
+    private              boolean                                         receiveWaitingForSend;
+    private              Throwable                                       inputError;
+    protected            ProtoInvocation<Object, Object, Object, Object> previous;
+    protected            ProtoInvocation<Object, Object, Object, Object> next;
 
     ProtoInvocation(String name, ProtoConfig config, ProtoDuplex<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> handler, ProtoStackChain chainRoot) {
         Objects.requireNonNull(handler, "handler is null.");
@@ -55,12 +55,15 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
         this.handler = handler;
         this.chainRoot = chainRoot;
 
-        this.rcvUp = new ProtoQueueView(config.getRcvSlotSize());
-        this.sndUp = new ProtoQueueView(config.getSndSlotSize());
+        this.rcvUp = new ProtoQueueView(config.rcvSlotSize(chainRoot.defaultRcvSlots()));
+        this.sendInput = new SendInput(config.sndSlotSize(chainRoot.defaultSndSlots()));
+        this.sndUp = new ProtoQueueView(this.sendInput);
     }
 
     void bindReceiveRecovery(ProtoContextService context, boolean upstream) {
-        this.rcvUp.bindReceiveRecovery(context, upstream);
+        this.rcvUp.bindSlotRecovery(context, upstream);
+        // A handler can hold a send view past the traversal and consume it later.
+        this.sndUp.bindSlotRecovery(context, false);
     }
 
     /**
@@ -103,6 +106,10 @@ class ProtoInvocation<RCV_UP, RCV_DOWN, SND_UP, SND_DOWN> {
      */
     public int sndUpSlotSize() {
         return this.sndUp.slotSize();
+    }
+
+    SendInput sendInput() {
+        return this.sendInput;
     }
 
     /** Return the name of the current {@link ProtoDuplex}. */

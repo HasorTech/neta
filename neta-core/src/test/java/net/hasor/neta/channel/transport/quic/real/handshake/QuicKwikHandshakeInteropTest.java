@@ -333,9 +333,7 @@ class QuicKwikHandshakeInteropTest {
             if (netaServer) {
                 exchangeWithNetaServer(version, socket, settings, certificate, trace, grease);
             } else {
-                try (var peer = server(socket, version, trace)) {
-                    exchangeWithNetaClient(version, socket, settings, certificate, peer);
-                }
+                exchangeWithTracedServer(version, socket, settings, certificate, trace);
             }
         }
         // Agent15 rejects any non-null legacy compression during both decodes.
@@ -719,12 +717,21 @@ class QuicKwikHandshakeInteropTest {
                 }
             }
         };
-        try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var peer = server(socket, version, trace)) {
+        try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
             var settings = config(version, false).setConnectionIdLength(length);
-            exchangeWithNetaClient(version, socket, settings, QuicTlsTestSupport.certificate()[0], peer);
+            exchangeWithTracedServer(version, socket, settings, QuicTlsTestSupport.certificate()[0], trace);
             var initial = first.get(2, TimeUnit.SECONDS);
             assertEquals(length, initial.getSourceConnectionId().length);
             assertEquals(Math.max(8, length), initial.getDestinationConnectionId().length);
+        }
+    }
+
+    private void exchangeWithTracedServer(QuicConnection.QuicVersion version, DatagramSocket socket, QuicSoConfig settings, X509Certificate certificate, Logger trace) throws Exception {
+        var peer = server(socket, version, trace);
+        try {
+            exchangeWithNetaClient(version, socket, settings, certificate, peer);
+        } finally {
+            closeTestServer(peer);
         }
     }
 
@@ -2160,7 +2167,8 @@ class QuicKwikHandshakeInteropTest {
                 }
             }
         };
-        try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var server = serverBuilder(socket, version, trace).build()) {
+        // Keep Retry enabled without letting a wall-clock step expire the token before TLS verification.
+        try (var socket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0)); var server = serverWithRetryClock(socket, version, trace)) {
             server.registerApplicationProtocol(ALPN, (protocol, connection) -> new ApplicationProtocolConnection() {
             });
             server.start();

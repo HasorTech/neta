@@ -9,9 +9,9 @@ package net.hasor.neta.codec.frame;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -34,9 +34,10 @@ public class LengthFieldFrameDecodeTest extends LengthFieldFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
-        client.sendData(ByteBuf.wrap(new byte[] { 0, 4, 1, 2, 3, 4 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 0, 4, 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
 
         assertNextFrame(rcvData, 4, new byte[] { 1, 2, 3, 4 });
@@ -56,12 +57,13 @@ public class LengthFieldFrameDecodeTest extends LengthFieldFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         // two frames in one send
         client.sendData(ByteBuf.wrap(new byte[] {//
                 0, 3, 10, 20, 30,  //
-                0, 2, 40, 50 }));
+                0, 2, 40, 50 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
 
         assertNextFrame(rcvData, 5, new byte[] { 0, 3, 10, 20, 30 });
@@ -82,13 +84,14 @@ public class LengthFieldFrameDecodeTest extends LengthFieldFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         // send byte by byte
         byte[] data = new byte[] { 0, 3, 10, 20, 30 };
         for (byte b : data) {
-            client.sendData(ByteBuf.wrap(new byte[] { b }));
+            client.sendData(ByteBuf.wrap(new byte[] { b })).get(3, TimeUnit.SECONDS);
         }
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
 
         assertNextFrame(rcvData, 3, new byte[] { 10, 20, 30 });

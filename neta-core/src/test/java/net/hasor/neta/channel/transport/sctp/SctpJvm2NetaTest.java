@@ -48,7 +48,7 @@ public class SctpJvm2NetaTest {
         ProtoInitializer initializer = ctx -> ctx.<SctpMessage, String>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 SctpMessage msg = src.takeMessage();
-                ByteBuf data = msg.getByteBuf();
+                ByteBuf data = msg.content();
                 observed.set(data.retain());
                 try {
                     int len = data.readableBytes();

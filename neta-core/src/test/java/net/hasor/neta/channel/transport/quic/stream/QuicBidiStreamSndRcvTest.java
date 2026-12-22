@@ -7,8 +7,8 @@
  */
 package net.hasor.neta.channel.transport.quic.stream;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.AbstractSoTest;
@@ -44,8 +44,8 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testBidiStreamClient2ServerEcho() throws Throwable {
-        List<String> serverRcvData = new ArrayList<>();
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         PlayLoadListener serverListener = data -> {
             serverRcvData.add((String) data.getData());
             ((NetChannel) data.getSource()).sendData("echo:" + data.getData() + "\n");
@@ -94,9 +94,9 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testBidiMultipleStreamClient2ServerEcho() throws Throwable {
-        List<String> serverRcvData = new ArrayList<>();
-        List<String> client1RcvData = new ArrayList<>();
-        List<String> client2RcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
+        List<String> client1RcvData = new CopyOnWriteArrayList<>();
+        List<String> client2RcvData = new CopyOnWriteArrayList<>();
         PlayLoadListener serverListener = data -> {
             serverRcvData.add((String) data.getData());
             ((NetChannel) data.getSource()).sendData("echo:" + data.getData() + "\n");
@@ -138,7 +138,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
         clientStream2.subscribe(client2Listener);
         clientStream2.sendData("hello stream 2\n");
 
-        waitFor(() -> !serverRcvData.isEmpty() && !client1RcvData.isEmpty() && !client2RcvData.isEmpty(), 8000);
+        waitFor(() -> serverRcvData.size() >= 2 && !client1RcvData.isEmpty() && !client2RcvData.isEmpty(), 8000);
 
         assert serverRcvData.size() == 2;
         assert client1RcvData.size() == 1;
@@ -154,7 +154,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testBidiStreamServer2ClientMultipleMessages() throws Throwable {
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         // neta
@@ -205,7 +205,7 @@ public class QuicBidiStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testBidiStreamClient2ServerMultipleMessages() throws Throwable {
-        List<String> serverRcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
 
         // neta
         QuicSoConfig quicCfg = quicConfig();

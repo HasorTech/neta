@@ -31,7 +31,7 @@ public class TcpCloseBufferLifetimeTest {
 
         try (Endpoint endpoint = new Endpoint(allocator); ServerSocket server = server()) {
             TcpChannel channel = endpoint.connect(server);
-            channel.subscribe(p -> p.isInbound() && p.isSuccess(), SubscribeMode.SYNC, p -> {
+            channel.subscribe(p -> p.isInbound() && p.isSuccess(), p -> {
                 delivered.add((ByteBuf) p.getData());
                 received.countDown();
             });
@@ -94,7 +94,7 @@ public class TcpCloseBufferLifetimeTest {
                     await(resumeClose);
                 }
             }));
-            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+            channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             try (Socket peer = server.accept()) {
                 ByteBuf body = new ByteBufProxy(source) {
                     @Override

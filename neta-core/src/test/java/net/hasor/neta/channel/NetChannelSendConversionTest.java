@@ -140,7 +140,7 @@ public class NetChannelSendConversionTest {
                     probe.start(channel).step();
                 } else {
                     Future<?> result = StringUtils.equals(this.path, "encoded") ? channel.sendEncoded(parts) : channel.sendData(parts);
-                    assertTrue(result.isDone());
+                    assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(3, TimeUnit.SECONDS));
                     assertSame(failure, result.getCause());
                 }
                 assertTrue(channel.wContext.isEmpty(), "failed conversion left transport output");

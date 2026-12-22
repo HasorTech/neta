@@ -9,15 +9,20 @@ package net.hasor.neta.codec.frame;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import net.hasor.neta.channel.transport.virtual.VrtTransfer;
+import net.hasor.neta.codec.BadFrameException;
 import net.hasor.neta.codec.LengthFieldBasedFrameHandler;
+import net.hasor.neta.codec.TooLongFrameException;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class LengthFieldFrameBoundsTest extends LengthFieldFrameTestSupport {
     @Test
@@ -38,11 +43,11 @@ public class LengthFieldFrameBoundsTest extends LengthFieldFrameTestSupport {
 
             transfer = new VrtTransfer(neta);
             transfer.linkTo(client, server, VrtTransfer.duplicate());
-            server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+            server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
             // frame says length=10, exceeds maxSize=5
-            // the handler throws TooLongFrameException internally, no data produced
-            client.sendData(ByteBuf.wrap(new byte[] { 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }));
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> client.sendData(ByteBuf.wrap(new byte[] { 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })).get(3, TimeUnit.SECONDS));
+            assertInstanceOf(TooLongFrameException.class, failure.getCause());
             assert rcvData.isEmpty();
         } finally {
             try {
@@ -74,11 +79,11 @@ public class LengthFieldFrameBoundsTest extends LengthFieldFrameTestSupport {
 
             transfer = new VrtTransfer(neta);
             transfer.linkTo(client, server, VrtTransfer.duplicate());
-            server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+            server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
             // field says length=2, adjusted = 2 + (-100) = -98
-            // the handler throws BadFrameException internally, no data produced
-            client.sendData(ByteBuf.wrap(new byte[] { 0, 2, 1, 2 }));
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> client.sendData(ByteBuf.wrap(new byte[] { 0, 2, 1, 2 })).get(3, TimeUnit.SECONDS));
+            assertInstanceOf(BadFrameException.class, failure.getCause());
             assert rcvData.isEmpty();
         } finally {
             try {

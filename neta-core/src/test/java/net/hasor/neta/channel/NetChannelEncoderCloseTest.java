@@ -86,7 +86,7 @@ public class NetChannelEncoderCloseTest {
         }
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initialize, VrtSoConfig.asServer());
-            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), SubscribeMode.SYNC, p -> {
+            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), p -> {
                 if (p.getData() instanceof ByteBuf bytes) {
                     wire.add(bytes.getString(0, bytes.readableBytes(), StandardCharsets.US_ASCII));
                 }

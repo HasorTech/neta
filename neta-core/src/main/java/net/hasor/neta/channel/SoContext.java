@@ -16,6 +16,10 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
  * listeners, and external business code.</p>
  * <p>Callers can use it to read global configuration and the buffer allocator, query connection
  * state by channel ID, or subscribe to {@link PlayLoad} events on the event bus.</p>
+ * <p>For both messages and events, the ID overloads register on the channel returned by
+ * {@link #findChannel(long)}. The predicate overloads register globally. Matching subscriptions
+ * are dispatched in registration order within each scope, channel first, then global.
+ * Filters and listeners run asynchronously in publication order per channel.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
@@ -83,29 +87,16 @@ public interface SoContext {
     NetManager getNetManager();
 
     /**
-     * Subscribe to events on the specified channel.
-     * <p>This overload uses {@link SubscribeMode#ASYNC} by default. Only {@link PlayLoad}
-     * instances whose source channel ID equals {@code channelId} are delivered to the listener.</p>
+     * Subscribe to messages on the specified channel asynchronously.
      * @param channelId target channel ID
-     * @param listener event listener; returns {@code null} when the listener is {@code null}
-     * @return subscription handle that can later be used to unsubscribe
+     * @param listener message listener
+     * @return subscription handle, or {@code null} if the channel is unavailable or the listener is null
      */
     SubscribeHolder subscribe(long channelId, PlayLoadListener listener);
 
     /**
-     * Subscribe to events on the specified channel using the given delivery mode.
-     * <p>Only {@link PlayLoad} instances whose source channel ID equals {@code channelId} enter
-     * this subscription.</p>
-     * @param channelId target channel ID
-     * @param mode delivery mode; {@code null} is treated as {@link SubscribeMode#ASYNC}
-     * @param listener event listener; returns {@code null} when the listener is {@code null}
-     * @return subscription handle that can later be used to unsubscribe
-     */
-    SubscribeHolder subscribe(long channelId, SubscribeMode mode, PlayLoadListener listener);
-
-    /**
-     * Subscribe to events using a custom filter.
-     * <p>This overload uses {@link SubscribeMode#ASYNC} by default. Whenever a new
+     * Subscribe to messages across all channels using a custom filter.
+     * <p>Whenever a new
      * {@link PlayLoad} is published, the context first evaluates {@code select}; only events for
      * which it returns {@code true} are delivered to the listener.</p>
      * @param select event selection predicate
@@ -115,31 +106,12 @@ public interface SoContext {
     SubscribeHolder subscribe(Predicate<PlayLoad> select, PlayLoadListener listener);
 
     /**
-     * Subscribe to events using both a filter and an explicit delivery mode.
-     * <p>This is the most complete subscription entry point. Callers can define both the event
-     * matching rule and the delivery threading model.</p>
-     * @param select event selection predicate
-     * @param mode delivery mode; {@code null} is treated as {@link SubscribeMode#ASYNC}
-     * @param listener event listener; returns {@code null} when the listener is {@code null}
-     * @return subscription handle that can later be used to unsubscribe
+     * Observe application events from the specified channel asynchronously.
+     * @return subscription handle, or {@code null} if the channel is unavailable or the listener is null
      */
-    SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
-
-    /** Observe application events from the specified channel. Delivery defaults to ASYNC. */
     SubscribeHolder subscribeEvent(long channelId, PlayLoadListener listener);
 
-    /** Observe application events from the specified channel using the given delivery mode. */
-    SubscribeHolder subscribeEvent(long channelId, SubscribeMode mode, PlayLoadListener listener);
-
-    /** Observe application events that match the predicate. Delivery defaults to ASYNC. */
+    /** Observe application events that match the predicate. Delivery is asynchronous. */
     SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener);
 
-    /**
-     * Observe events after pipeline propagation. The callback receives a successful
-     * {@link PlayLoad} carrying the {@link SoEvent}. Its inbound and outbound flags are false.
-     * A null predicate observes all events. SYNC callbacks run on the publishing thread and
-     * must return promptly. Events carrying release-only resources require SYNC observation.
-     * Reference-counted payloads are borrowed for the callback and must be retained for later use.
-     */
-    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
 }

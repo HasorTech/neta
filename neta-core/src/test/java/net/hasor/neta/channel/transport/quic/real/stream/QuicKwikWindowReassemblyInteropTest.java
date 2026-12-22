@@ -12,7 +12,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicChannelMode;
 import net.hasor.neta.channel.transport.quic.QuicMessage;
@@ -42,7 +41,7 @@ class QuicKwikWindowReassemblyInteropTest {
         var deliveries = new AtomicInteger();
         ProtoInitializer init = ctx -> {
             if (ctx.getChannel() instanceof QuicChannel channel) {
-                channel.subscribe(SubscribeMode.SYNC, event -> {
+                channel.subscribe(event -> {
                     if (event.getData() instanceof QuicMessage message) {
                         try {
                             received.writeBytes(message.content().asByteArray());

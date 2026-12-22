@@ -14,7 +14,6 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.concurrent.timer.Timeout;
-import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 
 /**
@@ -38,15 +37,14 @@ class ProtoContextService implements ProtoBuildContext {
     private final        ProtoContextService                    parentCtx;
     private final        String                                 parentPrevStackName; // node before Router in parent chain (SND direction); null if Router is head-most
     private final        String                                 parentNextStackName; // node after Router in parent chain (RCV direction); null if Router is tail-most
-
-    private final    Map<String, Object>     flashMap;
-    private          InvocationFrame         freeStatus;
-    private volatile InvocationFrame         statusCurrent;
-    private final    ProtoRecoveryState      recoveryState;
-    private          ProtoDuplex<?, ?, ?, ?> recoveryOwner;
-    private          String                  recoveryBranchName;
-    private          boolean                 closingOutput;
-    private          Set<Timeout>            scheduled;
+    private final        Map<String, Object>                    flashMap;
+    private              InvocationFrame                        freeStatus;
+    private volatile     InvocationFrame                        statusCurrent;
+    private final        ProtoRecoveryState                     recoveryState;
+    private              ProtoDuplex<?, ?, ?, ?>                recoveryOwner;
+    private              String                                 recoveryBranchName;
+    private              boolean                                closingOutput;
+    private              Set<Timeout>                           scheduled;
 
     ProtoContextService(SoChannel<?> channel, SoContext soContext) {
         this.channel = channel;
@@ -536,11 +534,7 @@ class ProtoContextService implements ProtoBuildContext {
                 this.scheduled = Collections.newSetFromMap(new WeakHashMap<>());
             }
 
-            // Never run application code or wait for the channel lock on the shared timer thread.
-            Timeout timeout = service.scheduleTimeout(expired -> {
-                SimpleTask callback = new SimpleTask(() -> this.runScheduled(expired, task));
-                service.submitSoTask(callback, null).onFailed(f -> Logger.getLogger(ProtoContextService.class).error("Scheduled pipeline task failed", f.getCause()));
-            }, delay, unit);
+            Timeout timeout = service.scheduleTimeout(expired -> this.runScheduled(expired, task), delay, unit);
             this.scheduled.add(timeout);
             return timeout;
         }

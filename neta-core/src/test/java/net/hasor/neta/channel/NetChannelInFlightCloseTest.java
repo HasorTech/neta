@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class NetChannelInFlightCloseTest {
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void normalCloseWaitsForTheEntireDequeuedVirtualBatch() throws Throwable {
+    public void normalClosePreservesAcceptedNotificationsWithoutWaitingForListeners() throws Throwable {
         verifyClose(false);
     }
 
@@ -44,7 +44,7 @@ public class NetChannelInFlightCloseTest {
         try {
             NetChannel channel = probe.connect(ctx -> {
             }, VrtSoConfig.asServer());
-            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), SubscribeMode.SYNC, p -> {
+            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), p -> {
                 if (p.getData() instanceof ByteBuf data) {
                     try {
                         if (data == head) {
@@ -59,32 +59,22 @@ public class NetChannelInFlightCloseTest {
             });
             java.util.concurrent.Future<Future<NetChannel>> sending = sender.submit(() -> channel.sendEncoded(new Object[] { head, body }));
             assertTrue(firstEntered.await(3, TimeUnit.SECONDS));
-            assertTrue(channel.wContext.isEmpty(), "batch should already have left the transport queue");
-            CloseTaskProbe.Attempt closing = force ? null : probe.start(channel);
+            sending.get(3, TimeUnit.SECONDS).get(3, TimeUnit.SECONDS);
+            assertTrue(channel.wContext.isEmpty());
             if (force) {
                 channel.closeNow();
-                assertEquals(1, head.refCnt(), "borrowed head was released during delivery");
             } else {
-                for (int i = 0; i < 100; i++) {
-                    assertEquals(DefaultSoTask.SoTaskStatus.Continue, closing.step(), "close forgot a dequeued but unfinished batch");
-                }
-
-                assertFalse(closing.isClosed());
-                assertFalse(sending.isDone());
-                assertEquals(1, body.refCnt());
-            }
-            continueSend.countDown();
-            Future<NetChannel> sent = sending.get(3, TimeUnit.SECONDS);
-            if (!force) {
-                sent.get(3, TimeUnit.SECONDS);
+                CloseTaskProbe.Attempt closing = probe.start(channel);
                 for (int i = 0; i < 100 && !closing.isClosed(); i++) {
                     closing.step();
                 }
-
                 assertTrue(closing.isClosed());
-                assertEquals(List.of("head", "body"), received);
             }
-
+            assertEquals(1, head.refCnt());
+            assertEquals(1, body.refCnt());
+            continueSend.countDown();
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
+            assertEquals(List.of("head", "body"), received);
             assertNull(deliveryError.get());
             assertEquals(0, head.refCnt());
             assertEquals(0, body.refCnt());

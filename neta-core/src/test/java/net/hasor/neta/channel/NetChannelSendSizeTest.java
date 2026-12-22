@@ -85,40 +85,43 @@ public class NetChannelSendSizeTest {
                             expected += buffer.readableBytes();
                         }
                     }
+                    long batchSize = expected;
                     RuntimeException cancelled = new RuntimeException("discard unsent size probe");
                     try {
                         // Nested sends queue under this lock; no transport write occurs until it is released.
-                        synchronized (channel) {
-                            try {
-                                channel.setSendBufferWatermarks(0, Integer.MAX_VALUE);
-                                Future<?> result = this.encoded ? channel.sendEncoded(parts) : channel.sendData(parts);
-                                assertFalse(result.isDone());
-                                SoSndData queued = channel.wContext.peekData();
-                                assertNotNull(queued);
-                                assertEquals(expected, queued.getDataSize(), "batch size for " + count + " parts");
-                                assertEquals(expected, channel.getPendingSendBytes());
-                                Future<?> writable = channel.whenWritable();
-                                assertEquals(expected < Integer.MAX_VALUE, channel.isWritable());
-                                assertEquals(channel.isWritable(), writable.isDone());
-                                assertEquals(7, queued.transferTo(ByteBuffer.allocate(7)));
-                                assertEquals(expected, queued.getDataSize(), "original size must survive partial consumption");
-                                assertEquals(expected, channel.getPendingSendBytes());
-                                channel.wContext.purge(cancelled);
+                        WriteRetryTestHelper.onWorker(channel, () -> {
+                            synchronized (channel) {
+                                try {
+                                    Future<?> result = this.encoded ? channel.sendEncoded(parts) : channel.sendData(parts);
+                                    assertFalse(result.isDone());
+                                    SoSndData queued = channel.wContext.peekData();
+                                    assertNotNull(queued);
+                                    assertEquals(batchSize, queued.getDataSize(), "batch size for " + count + " parts");
+                                    assertEquals(batchSize, channel.getPendingSendBytes());
+                                    Future<?> writable = channel.whenWritable();
+                                    assertTrue(channel.isWritable());
+                                    assertEquals(channel.isWritable(), writable.isDone());
+                                    assertEquals(7, queued.transferTo(ByteBuffer.allocate(7)));
+                                    assertEquals(batchSize, queued.getDataSize(), "original size must survive partial consumption");
+                                    assertEquals(batchSize, channel.getPendingSendBytes());
+                                    channel.wContext.purge(cancelled);
 
-                                assertTrue(result.isDone());
-                                assertSame(cancelled, result.getCause());
-                                assertFalse(queued.hasReadable());
-                                assertFalse(channel.wContext.hasPendingData());
-                                assertEquals(0, channel.getPendingSendBytes());
-                                assertTrue(writable.isDone());
-                                assertNull(writable.getCause());
-                                assertSame(channel, writable.getResult());
-                                for (ByteBuf source : observed)
-                                    assertEquals(1, source.refCnt());
-                            } finally {
-                                channel.wContext.purge(cancelled);
+                                    assertTrue(result.isDone());
+                                    assertSame(cancelled, result.getCause());
+                                    assertFalse(queued.hasReadable());
+                                    assertFalse(channel.wContext.hasPendingData());
+                                    assertEquals(0, channel.getPendingSendBytes());
+                                    assertTrue(writable.isDone());
+                                    assertNull(writable.getCause());
+                                    assertSame(channel, writable.getResult());
+                                    for (ByteBuf source : observed)
+                                        assertEquals(1, source.refCnt());
+                                } finally {
+                                    channel.wContext.purge(cancelled);
+                                }
                             }
-                        }
+                            return null;
+                        });
                     } finally {
                         for (ByteBuf source : observed)
                             source.release();

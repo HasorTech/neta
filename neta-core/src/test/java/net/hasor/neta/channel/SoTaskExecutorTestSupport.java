@@ -204,7 +204,7 @@ abstract class SoTaskExecutorTestSupport {
 
         Fixture(RuntimeException timerStartupFailure) {
             this.executor = new SoTaskExecutor(new NetConfig(), getClass().getClassLoader(), (loader, name) -> work -> {
-                boolean timer = StringUtils.equals("Neta-TaskTimer-%s", name);
+                boolean timer = StringUtils.equals("Neta-Timer", name);
                 Thread thread;
                 if (timer && timerStartupFailure != null) {
                     thread = new Thread(work, "shutdown-test-timer") {

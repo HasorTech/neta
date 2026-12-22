@@ -7,8 +7,10 @@
  */
 package net.hasor.neta.codec.ssl.tcp;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.concurrent.ThreadUtils;
 import net.hasor.cobble.concurrent.future.Future;
@@ -20,6 +22,7 @@ import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.MyRcvToListProtoHandler;
 import net.hasor.neta.codec.ssl.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import static net.hasor.neta.codec.AbstractSoTest.globalConf;
 import static net.hasor.neta.codec.AbstractSoTest.tcpConfig;
 
@@ -27,6 +30,7 @@ import static net.hasor.neta.codec.AbstractSoTest.tcpConfig;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2022-11-01
  */
+@Timeout(15)
 public class TcpNeta2NetaTest extends AbstractSslTest {
     @Test
     public void neta_2_neta_1() throws Throwable {
@@ -35,18 +39,20 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
 
-        List<String> serverRcvData = new ArrayList<>();
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         ProtoInitializer clientProto = SoSslUtils.tcpSslSocketProtoStack(sslConf, new MyRcvToListProtoHandler(clientRcvData));
         ProtoInitializer serverProto = SoSslUtils.tcpSslSocketProtoStack(sslConf, new MyRcvToListProtoHandler(serverRcvData));
 
         // server
         NetListen listen = neta.bind(address, serverProto, tcpConf);
 
+        CompletableFuture<NetChannel> accepted = new CompletableFuture<>();
+        listen.onAccept(channel -> accepted.complete((NetChannel) channel));
+
         // client
         NetChannel clientSide = neta.connectAsync(listen.getLocalAddr(), clientProto, tcpConf).get();
-        listen.waitAnyAccept();
-        NetChannel serverSide = (NetChannel) neta.getContext().findChannel(3);
+        NetChannel serverSide = accepted.get(5, TimeUnit.SECONDS);
 
         // shake hands
         SslContext clientSslCtx = SslUtils.getSslContextFromRoot(clientSide);
@@ -70,13 +76,16 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         SslConfig sslConf = SoSslUtils.sslConfig(SslProtocol.TLS_v1_2);
         TcpSoConfig tcpConf = tcpConfig(128, 4096);
 
-        List<String> serverRcvData = new ArrayList<>();
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         ProtoInitializer clientProto = SoSslUtils.tcpSslSocketProtoStack(sslConf, new MyRcvToListProtoHandler(clientRcvData));
         ProtoInitializer serverProto = SoSslUtils.tcpSslSocketProtoStack(sslConf, new MyRcvToListProtoHandler(serverRcvData));
 
         // server
         NetListen listen = neta.bind(address, serverProto, tcpConf);
+
+        CompletableFuture<NetChannel> accepted = new CompletableFuture<>();
+        listen.onAccept(channel -> accepted.complete((NetChannel) channel));
 
         // client
         NetChannel clientSide = neta.connectAsync(listen.getLocalAddr(), clientProto, tcpConf).get();
@@ -84,8 +93,11 @@ public class TcpNeta2NetaTest extends AbstractSslTest {
         Future<?> send1 = clientSide.sendData("Hello Server, this message form client.\n");
 
         // server
-        NetChannel serverSide = (NetChannel) neta.getContext().findChannel(3);
+        NetChannel serverSide = accepted.get(5, TimeUnit.SECONDS);
         Future<?> send2 = serverSide.sendData("Hello Client, this message form server.\n");
+
+        send1.get(5, TimeUnit.SECONDS);
+        send2.get(5, TimeUnit.SECONDS);
 
         // wait finish
         while (serverRcvData.isEmpty() || clientRcvData.isEmpty()) {

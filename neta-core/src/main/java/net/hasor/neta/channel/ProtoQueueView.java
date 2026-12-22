@@ -15,22 +15,26 @@ import net.hasor.neta.channel.data.*;
 class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
     private final ProtoQueue<Object>  queue;
     private       Runnable            writableCallback;
-    private       ProtoContextService receiveContext;
+    private       ProtoContextService slotContext;
 
     public ProtoQueueView(int capacity) {
-        this.queue = new ProtoQueue<>(capacity < 0 ? -1 : capacity);
+        this(new ProtoQueue<>(capacity));
+    }
+
+    ProtoQueueView(ProtoQueue<Object> queue) {
+        this.queue = queue;
     }
 
     public void onRecoveredWritable(Runnable callback) {
         this.writableCallback = callback;
     }
 
-    void bindReceiveRecovery(ProtoContextService context, boolean upstream) {
+    void bindSlotRecovery(ProtoContextService context, boolean upstream) {
         if (this.queue.getCapacity() == Integer.MAX_VALUE) {
             return;
         }
 
-        this.receiveContext = context;
+        this.slotContext = context;
         if (upstream) {
             this.onRecoveredWritable(() -> context.registerRecovery(true));
         }
@@ -178,7 +182,7 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
     }
 
     private <T> T releaseSlots(Supplier<T> consume) {
-        ProtoContextService context = this.receiveContext;
+        ProtoContextService context = this.slotContext;
         if (context == null || Thread.holdsLock(context.getChannel())) {
             boolean wasFull = this.queue.wasFull();
             try {
@@ -316,7 +320,9 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
         @Override
         public boolean offerMessage(Object[] values) {
-            return this.delegate.offerMessage(values);
+            synchronized (queue) {
+                return this.delegate.offerMessage(values);
+            }
         }
 
         @Override
@@ -326,12 +332,16 @@ class ProtoQueueView implements ProtoRcvQueue<Object>, ProtoSndQueue<Object> {
 
         @Override
         public boolean offerMessage(List<Object> values) {
-            return this.delegate.offerMessage(values);
+            synchronized (queue) {
+                return this.delegate.offerMessage(values);
+            }
         }
 
         @Override
         public boolean offerMessage(ProtoRcvQueue<Object> values) {
-            return this.delegate.offerMessage(values);
+            synchronized (queue) {
+                return this.delegate.offerMessage(values);
+            }
         }
 
         @Override

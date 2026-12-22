@@ -316,7 +316,7 @@ class QuicKwikPeerOpenedStreamInteropTest {
         var allFinished = new CompletableFuture<Void>();
         ProtoInitializer setup = ctx -> {
             if (ctx.getChannel() instanceof QuicChannel channel) {
-                channel.subscribe(SubscribeMode.SYNC, event -> {
+                channel.subscribe(event -> {
                     if (event.getData() instanceof QuicMessage message) {
                         try {
                             if (message.isFin()) {

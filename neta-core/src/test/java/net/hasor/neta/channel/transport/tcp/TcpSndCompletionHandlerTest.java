@@ -33,7 +33,7 @@ public class TcpSndCompletionHandlerTest {
 
             try {
                 ByteBuf original = ByteBuf.wrap(new byte[] { 1, 2, 3, 4 });
-                Future<?> originalSend = channel.sendData(original);
+                Future<?> originalSend = WriteRetryTestHelper.onWorker(channel, () -> channel.sendData(original));
                 assertEquals(1, transport.submissions);
                 assertFalse(originalSend.isDone());
 
@@ -45,7 +45,7 @@ public class TcpSndCompletionHandlerTest {
                 transport.completeWrite();
 
                 ByteBuf next = ByteBuf.wrap(new byte[] { 5, 6, 7 });
-                Future<?> nextSend = channel.sendData(next);
+                Future<?> nextSend = WriteRetryTestHelper.onWorker(channel, () -> channel.sendData(next));
                 assertEquals(2, transport.submissions, "late completion stranded the writer flag");
                 assertFalse(nextSend.isDone());
                 transport.completeWrite();

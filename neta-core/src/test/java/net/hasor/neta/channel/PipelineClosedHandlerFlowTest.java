@@ -136,7 +136,7 @@ public class PipelineClosedHandlerFlowTest extends PipelineClosedHandlerTestSupp
     }
 
     @Test
-    public void heldWireOutputIsReleasedWhenSubscriberForcesClose() throws Throwable {
+    public void heldWireOutputIsReleasedWhenPipelineForcesClose() throws Throwable {
         NetManager manager = new NetManager();
         ByteBuf output = ByteBuf.wrap(new byte[] { 1 });
 
@@ -148,11 +148,11 @@ public class PipelineClosedHandlerFlowTest extends PipelineClosedHandlerTestSupp
                     rcvUp.skipMessage(rcvUp.queueSize());
                     assertTrue(rcvDown.offerMessage(new Object()));
                     assertTrue(sndDown.offerMessage(output));
+                    context.getChannel().closeNow();
                 }
                 return ProtoStatus.Next;
             })), VrtSoConfig.asServer());
 
-            channel.subscribe(p -> p.isInbound() && p.isSuccess(), SubscribeMode.SYNC, p -> channel.closeNow());
             ChainResult result = channel.protoStack.onRcv(pipeline.service(), null, new Object[] { new Object() }, null);
             assertEquals(0, result.dataSize());
             assertEquals(0, output.refCnt());
@@ -165,7 +165,7 @@ public class PipelineClosedHandlerFlowTest extends PipelineClosedHandlerTestSupp
     }
 
     @Test
-    public void emptyChainReleasesRemainderWhenSubscriberCloses() throws Throwable {
+    public void acceptedBatchSurvivesChannelClose() throws Throwable {
         NetManager manager = new NetManager();
         ByteBuf first = ByteBuf.wrap(new byte[] { 1 });
         ByteBuf second = ByteBuf.wrap(new byte[] { 2 });
@@ -175,14 +175,15 @@ public class PipelineClosedHandlerFlowTest extends PipelineClosedHandlerTestSupp
 
         try {
             NetChannel channel = manager.connectSync(new VrtSocketAddress(1), pipeline::capture, VrtSoConfig.asServer());
-            channel.subscribe(p -> p.isInbound() && p.isSuccess(), SubscribeMode.SYNC, p -> {
+            channel.subscribe(p -> p.isInbound() && p.isSuccess(), p -> {
                 deliveries.incrementAndGet();
                 ((ByteBuf) p.getData()).release();
-                channel.closeNow();
             });
             channel.protoStack.onRcv(pipeline.service(), null, new Object[] { first, second }, null);
 
-            assertEquals(1, deliveries.get());
+            channel.closeNow();
+            channel.whenEventsDelivered().orTimeout(3, java.util.concurrent.TimeUnit.SECONDS).join();
+            assertEquals(2, deliveries.get());
             assertEquals(0, first.refCnt());
             assertEquals(0, second.refCnt());
         } finally {

@@ -4,6 +4,7 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.util.List;
+import java.util.Map;
 import net.hasor.cobble.concurrent.future.Future;
 
 public final class QuicPacketNumberTestSupport {
@@ -60,6 +61,14 @@ public final class QuicPacketNumberTestSupport {
         QuicSentPacketTracker tracker = channel.asyncChannel().getSentPacketTracker();
         synchronized (tracker) {
             return tracker.getBackedOffApplicationProbeTimeout() > tracker.getApplicationProbeTimeout();
+        }
+    }
+
+    public static Map<Long, Long> applicationSendTimesMillis(QuicChannel channel) {
+        QuicChannelAsync transport = channel.asyncChannel();
+        // A loopback peer can observe a datagram before the sender records it.
+        synchronized (transport.getHandshake()) {
+            return transport.getSentPacketTracker().unackedSendTimesMillis(QuicSentPacketTracker.APPLICATION);
         }
     }
 

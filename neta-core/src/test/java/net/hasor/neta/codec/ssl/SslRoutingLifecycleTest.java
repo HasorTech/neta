@@ -28,13 +28,14 @@ public class SslRoutingLifecycleTest extends SslRoutingTestSupport {
         this.autoCloseNeta(neta -> {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> ctx.addLast("tag", createTagHandler("http/1.1", new ArrayList<>())), VrtSoConfig.asDefault());
             Queue<ByteBuf> received = new ArrayDeque<>();
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> received.add((ByteBuf) payload.getData()));
+            channel.subscribe(PlayLoad::isInbound, payload -> received.add((ByteBuf) payload.getData()));
             ByteBuf input = net.hasor.neta.bytebuf.ByteBufAllocator.DEFAULT.buffer(3);
             input.writeBytes(new byte[] { 'a', 'b', 'c' });
             input.markWriter();
             input.retain();
             try {
                 channel.receiveData(input);
+                channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
                 org.junit.jupiter.api.Assertions.assertEquals(1, input.refCnt(), "the handler owns one reference, the application owns the other");
                 org.junit.jupiter.api.Assertions.assertEquals(1, received.size());
                 ByteBuf output = received.remove();

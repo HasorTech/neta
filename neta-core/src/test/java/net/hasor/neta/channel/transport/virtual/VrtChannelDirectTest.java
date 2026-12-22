@@ -41,7 +41,7 @@ public class VrtChannelDirectTest {
 
             // a subscription must NOT observe data produced by the direct entry point
             List<Object> subRcv = new ArrayList<>();
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> subRcv.add(data.getData()));
+            channel.subscribe(PlayLoad::isInbound, data -> subRcv.add(data.getData()));
 
             Object[] out = channel.receiveDataAndReturning("Hello Direct");
             assert out.length == 1;
@@ -85,7 +85,7 @@ public class VrtChannelDirectTest {
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(3), proto, VrtSoConfig.asDefault());
 
             List<Object> subRcv = new ArrayList<>();
-            channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> subRcv.add(data.getData()));
+            channel.subscribe(PlayLoad::isOutbound, data -> subRcv.add(data.getData()));
 
             Object[] out = channel.sendDataAndReturning("Hello Send");
             assert out.length == 1;

@@ -8,8 +8,8 @@
 package net.hasor.neta.codec.frame;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -31,10 +31,11 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
 
         ByteBuf buf1 = rcvData.poll();
@@ -72,10 +73,11 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
 
         ByteBuf buf1 = rcvData.poll();
@@ -113,10 +115,11 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
 
         ByteBuf buf1 = rcvData.poll();
@@ -147,12 +150,13 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
 
         ByteBuf buf1 = rcvData.poll();
@@ -192,12 +196,13 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
 
         ByteBuf buf1 = rcvData.poll();
@@ -228,15 +233,16 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
 
         ByteBuf buf1 = rcvData.poll();
@@ -260,15 +266,16 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 7, 8, 9, 10 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
 
         ByteBuf buf1 = rcvData.poll();
@@ -305,9 +312,10 @@ public class LimitFrameEncoderTest extends LimitFrameTestSupport {
         VrtTransfer transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        server.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        server.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
 
         assert rcvData.poll().getByte(0) == 1;

@@ -15,9 +15,9 @@ import net.hasor.cobble.logging.Logger;
 /**
  * Skeleton base class of {@link NetManager}. It initializes and owns the shared {@link NetConfig},
  * {@link SoContextService}, and shutdown lifecycle state.
- * <p>This class also exposes the subscription APIs inherited by {@link NetManager}, allowing
- * callers to observe pipeline events by channel ID or custom predicates without holding a specific
- * {@link SoChannel} reference.</p>
+ * <p>For {@code subscribe} and {@code subscribeEvent}, a channel ID registers directly on the
+ * channel and returns {@code null} if it is unavailable. A predicate registers globally.
+ * {@link SoContext} dispatches to channel subscriptions first, then global subscriptions.</p>
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  * @see NetManager
@@ -62,33 +62,9 @@ public abstract class AbstractNetManager implements Closeable {
         return this.context.subscribe(channelId, listener);
     }
 
-    /**
-     * Subscribe to all messages emitted by the specified channel using the given delivery mode.
-     * @param channelId target channel ID
-     * @param mode delivery mode
-     * @param listener callback invoked for each {@link PlayLoad} event
-     */
-    public SubscribeHolder subscribe(long channelId, SubscribeMode mode, PlayLoadListener listener) {
-        return this.context.subscribe(channelId, mode, listener);
-    }
-
-    /**
-     * Subscribe to messages across all channels that match the given predicate.
-     * @param select filter predicate
-     * @param listener callback invoked for each matching {@link PlayLoad} event
-     */
+    /** Subscribe to matching messages across channels. */
     public SubscribeHolder subscribe(Predicate<PlayLoad> select, PlayLoadListener listener) {
         return this.context.subscribe(select, listener);
-    }
-
-    /**
-     * Subscribe to messages matching the given predicate using the specified delivery mode.
-     * @param select filter predicate
-     * @param mode delivery mode
-     * @param listener callback invoked for each matching {@link PlayLoad} event
-     */
-    public SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
-        return this.context.subscribe(select, mode, listener);
     }
 
     /** Subscribe to application events emitted by the specified channel. */
@@ -96,19 +72,9 @@ public abstract class AbstractNetManager implements Closeable {
         return this.context.subscribeEvent(channelId, listener);
     }
 
-    /** Subscribe to application events emitted by the specified channel using the given delivery mode. */
-    public SubscribeHolder subscribeEvent(long channelId, SubscribeMode mode, PlayLoadListener listener) {
-        return this.context.subscribeEvent(channelId, mode, listener);
-    }
-
-    /** Subscribe to application events across channels that match the given predicate. */
+    /** Subscribe to matching application events across channels. */
     public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener) {
         return this.context.subscribeEvent(select, listener);
-    }
-
-    /** Subscribe to matching application events using the given delivery mode. */
-    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
-        return this.context.subscribeEvent(select, mode, listener);
     }
 
     @Override

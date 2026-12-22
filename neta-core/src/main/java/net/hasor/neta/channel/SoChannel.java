@@ -27,14 +27,15 @@ import net.hasor.cobble.concurrent.future.Futures;
  * {@link #getAttribute}, for arbitrary application data that remains valid for the lifetime of the
  * channel.
  * <h3>Event Bus</h3>
- * The {@code subscribe} methods let callers observe decoded pipeline events ({@link PlayLoad})
- * without modifying the handler chain. The subscription scope is limited to the current channel and
- * is removed automatically when the channel closes.
- * <p>Payload objects remain owned by the pipeline or transport that produced them. Unless the
- * concrete payload type states otherwise, listeners should treat {@link PlayLoad#getData()} as a
- * one-shot observation. In particular, outbound events from virtual channels may expose the same
- * {@code ByteBuf} instance still owned by the current send operation. If a listener needs to keep
- * using that buffer after the callback returns, it must retain or copy it inside the callback.</p>
+ * {@code subscribe} observes messages and {@code subscribeEvent} observes events. Both register
+ * on this channel, in the same order as subscriptions made through its ID. Each notification goes
+ * to matching channel subscriptions first, then to matching global subscriptions.
+ * Closing the channel detaches its subscriptions. Registering after close returns {@code null}.
+ * Filters and listeners run asynchronously in publication order per channel.
+ * <p>Matching subscribers share the inbound message. The recipient owns it and must arrange
+ * to release it once after use. Unmatched inbound messages are released automatically.
+ * Virtual output and event buffers are borrowed during delivery. Retain or copy buffers
+ * that must outlive a callback. Use pipeline handlers for immediate protocol decisions.</p>
  * <h3>Close</h3>
  * <ul>
  *   <li>{@link #close()}: graceful close, flush the send queue first and then close.</li>
@@ -155,14 +156,6 @@ public interface SoChannel<T> {
     SubscribeHolder subscribe(PlayLoadListener listener);
 
     /**
-     * Subscribe to current-channel events using the specified delivery mode.
-     * <p>Ownership of emitted {@link PlayLoad} data remains with the channel pipeline. If a
-     * listener needs to keep a reference-counted payload after the callback returns, it should
-     * retain or copy it before returning.</p>
-     */
-    SubscribeHolder subscribe(SubscribeMode mode, PlayLoadListener listener);
-
-    /**
      * Subscribe to messages belonging to the current channel using the given predicate to filter events.
      * <p>Ownership of emitted {@link PlayLoad} data remains with the channel pipeline. If a
      * listener needs to keep a reference-counted payload after the callback returns, it should
@@ -172,26 +165,10 @@ public interface SoChannel<T> {
      */
     SubscribeHolder subscribe(Predicate<PlayLoad> select, PlayLoadListener listener);
 
-    /**
-     * Subscribe to messages belonging to the current channel using both a filter and a delivery mode.
-     * <p>Ownership of emitted {@link PlayLoad} data remains with the channel pipeline. If a
-     * listener needs to keep a reference-counted payload after the callback returns, it should
-     * retain or copy it before returning.</p>
-     * @param select event filter predicate
-     * @param mode delivery mode
-     * @param listener listener that handles filtered events
-     */
-    SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
-
-    /** Observe events published by the current channel using the default delivery mode. */
+    /** Observe events published by the current channel asynchronously. */
     SubscribeHolder subscribeEvent(PlayLoadListener listener);
-
-    /** Observe events published by the current channel using the given delivery mode. */
-    SubscribeHolder subscribeEvent(SubscribeMode mode, PlayLoadListener listener);
 
     /** Observe events published by the current channel that match the predicate. */
     SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener);
 
-    /** Observe matching events published by the current channel using the given delivery mode. */
-    SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener);
 }

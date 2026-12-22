@@ -124,9 +124,7 @@ public class SoSndDataLifecycleTest {
             BasicFuture<NetChannel> result = new BasicFuture<>();
             SoSndData data = new SoSndData(4, new Object[] { source }, result, null);
             SoSndContext queue = new SoSndContext();
-            queue.setWatermarks(0, 4);
             queue.offer(data);
-            var writable = queue.whenWritable();
             java.util.concurrent.Future<?> copying = thread.submit(() -> {
                 if (pull) {
                     assertArrayEquals(new byte[] { 1, 2, 3, 4 }, data.transferPull());
@@ -145,7 +143,6 @@ public class SoSndDataLifecycleTest {
 
                 assertTrue(queue.isEmpty());
                 assertFalse(result.isDone(), "future completed while the source was still in use");
-                assertFalse(writable.isDone());
                 assertEquals(4, queue.pendingBytes());
                 assertEquals(0, source.releases.get());
 
@@ -155,7 +152,6 @@ public class SoSndDataLifecycleTest {
                 assertSame(failure, result.getCause());
                 assertEquals(1, source.releases.get());
                 assertEquals(1, source.refCnt());
-                assertTrue(writable.isDone());
                 assertEquals(0, queue.pendingBytes());
             } finally {
                 resume.countDown();

@@ -38,11 +38,12 @@ class PartitionSendRecoveryTest {
         try (var neta = new NetManager()) {
             var channel = neta.connectSync(new VrtSocketAddress(1), app, VrtSoConfig.asServer());
             var output = new ArrayList<Integer>();
-            channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, p -> {
+            channel.subscribe(PlayLoad::isOutbound, p -> {
                 ByteBuf bytes = (ByteBuf) p.getData();
                 output.add((int) bytes.getUInt8(bytes.readerIndex()));
             });
             channel.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3 })).get(3, TimeUnit.SECONDS);
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(List.of(1, 2, 3), output);
         }
     }

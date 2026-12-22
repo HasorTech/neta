@@ -8,6 +8,7 @@
 package net.hasor.neta.channel;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.function.Function;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 
@@ -80,6 +81,11 @@ public class SoSndData {
      * Copy packet content into the destination buffer.
      */
     public int transferTo(ByteBuffer dst) {
+        return this.transferTo(dst, null);
+    }
+
+    /** Borrow a transport-specific payload only while its enclosing message is protected from queue purge. */
+    public int transferTo(ByteBuffer dst, Function<Object, ByteBuf> unwrap) {
         if (!this.beginTransfer()) {
             return 0;
         }
@@ -88,7 +94,8 @@ public class SoSndData {
             int len = 0;
             do {
                 Object raw = this.data[this.readIdx];
-                if (!(raw instanceof ByteBuf srcBuf)) {
+                ByteBuf srcBuf = raw instanceof ByteBuf buf ? buf : unwrap == null ? null : unwrap.apply(raw);
+                if (srcBuf == null) {
                     throw new ClassCastException("SoSndData element at index " + this.readIdx + " is " + (raw == null ? "null" : raw.getClass().getName()) + ", expected ByteBuf. Ensure the protocol pipeline encodes all data to ByteBuf.");
                 }
 
@@ -137,12 +144,25 @@ public class SoSndData {
      * it remains owned by this send request until completion or failure.
      */
     public Object transferTake() {
+        return this.transferTake(false);
+    }
+
+    /** Transfer ownership of a fragment to the caller instead of releasing it on send completion. */
+    public Object takeOwned() {
+        return this.transferTake(true);
+    }
+
+    private Object transferTake(boolean detach) {
         if (!this.beginTransfer()) {
             return null;
         }
 
         try {
-            return this.data[this.readIdx];
+            Object fragment = this.data[this.readIdx];
+            if (detach) {
+                this.data[this.readIdx] = null;
+            }
+            return fragment;
         } finally {
             this.readIdx++;
             this.endTransfer();

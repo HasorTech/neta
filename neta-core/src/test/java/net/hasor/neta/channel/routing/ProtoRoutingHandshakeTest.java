@@ -8,7 +8,10 @@
 package net.hasor.neta.channel.routing;
 import java.util.ArrayList;
 import java.util.List;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.AbstractStackTest;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -38,7 +41,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         // onActive → size=0 → null
@@ -46,18 +49,21 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         // onReceive(20) → size=2 → null
         // onReceive(30) → size=3 → "main"，三条数据一起 flush
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step1: 路由未生效，selector 已调用 2 次，received 仍空
         Assertions.assertEquals(2, selectorSeenSizes.size());
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step2: 路由未生效，selector 已调用 3 次，received 仍空
         Assertions.assertEquals(3, selectorSeenSizes.size());
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(30);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         // step3: 路由生效，3 条积累数据一次性 flush
 
         Assertions.assertEquals(4, selectorSeenSizes.size());
@@ -90,25 +96,28 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         // onActive → size=0 → null
         // onReceive(1) → size=1 → null
         // onReceive(2) → size=2 → null
         // onReceive(3) → size=3 → null
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step1: 路由未生效，selector 已调用 2 次，received 仍空
         Assertions.assertEquals(2, selectorSeenSizes.size());
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(2);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step2: 路由未生效，selector 已调用 3 次，received 仍空
         Assertions.assertEquals(3, selectorSeenSizes.size());
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(3);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         // step3: selector 仍返回 null，路由始终未生效，received 仍空
 
         Assertions.assertEquals(4, selectorSeenSizes.size());
@@ -142,7 +151,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         // onActive    → size=0 → null
         // onReceive(10) → size=1, consume → count=1 → null
@@ -151,6 +160,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         // onReceive(40) → fast-path，不再调用 selector → branch
         // onReceive(50) → fast-path → branch
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step1: 握手包已消费，路由未生效，count=1，received 仍空
         Assertions.assertEquals(2, selectorSeenSizes.size());
@@ -158,6 +168,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step2: 握手包已消费，路由未生效，count=2，received 仍空
         Assertions.assertEquals(3, selectorSeenSizes.size());
@@ -165,6 +176,7 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(30);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step3: 握手包已消费，路由锁定，但 30 被 selector 丢弃，received 仍空
         Assertions.assertEquals(4, selectorSeenSizes.size());
@@ -172,12 +184,14 @@ public class ProtoRoutingHandshakeTest extends AbstractStackTest {
         Assertions.assertTrue(received.isEmpty());
 
         channel.receiveData(40);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // step4: fast-path，40 流入分支
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(40, received.get(0));
 
         channel.receiveData(50);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         // selector 仅被调用 4 次（onActive + 3 次握手），路由锁定后不再调用
         Assertions.assertEquals(4, selectorSeenSizes.size());

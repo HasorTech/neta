@@ -91,7 +91,7 @@ class UdtNettyInteropTest {
         ProtoInitializer initializer = ctx -> ctx.nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
                 Object message = src.takeMessage();
-                ByteBuf body = messageMode ? ((UdtMessage) message).getByteBuf() : (ByteBuf) message;
+                ByteBuf body = messageMode ? ((UdtMessage) message).content() : (ByteBuf) message;
                 try {
                     byte[] bytes = new byte[body.readableBytes()];
                     body.readBytes(bytes);

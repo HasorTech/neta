@@ -68,8 +68,11 @@ public class SslHandshakeFailureTest {
             manager.bind(address, pipeline(server, receive, events, errors, closed), transport);
             manager.connectSync(address, pipeline(client, !receive, events, errors, closed), transport);
 
-            assertTrue(closed.await(5, TimeUnit.SECONDS), "failed TLS channel must close");
-            assertEquals(consume ? java.util.Arrays.asList("handler", "close") : java.util.Arrays.asList("handler", "subscriber", "close"), events);
+            assertTrue(closed.await(5, TimeUnit.SECONDS), "failed TLS channel must close and finish pending notifications");
+            assertEquals("handler", events.get(0));
+            assertTrue(events.contains("close"));
+            assertEquals(consume ? 2 : 3, events.size());
+            assertEquals(!consume, events.contains("subscriber"));
             assertEquals(consume ? 1 : 2, errors.size());
             for (Throwable error : errors) {
                 Throwable cause = error;
@@ -88,7 +91,7 @@ public class SslHandshakeFailureTest {
             ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf> observer = new ProtoDuplex<ByteBuf, ByteBuf, ByteBuf, ByteBuf>() {
                 @Override
                 public void onInit(String name, int rcvSize, int sndSize, ProtoContext context) {
-                    context.getChannel().subscribe(SubscribeMode.SYNC, payload -> {
+                    context.getChannel().subscribe(payload -> {
                         if (payload.getError() != null) {
                             events.add("subscriber");
                             errors.add(payload.getError());
@@ -96,7 +99,8 @@ public class SslHandshakeFailureTest {
                     });
                     context.getChannel().onClose(channel -> {
                         events.add("close");
-                        closed.countDown();
+                        // Transport close and async delivery are independent. Observe only events published by close.
+                        ((NetChannel) channel).whenEventsDelivered().thenRun(closed::countDown);
                     });
                 }
 

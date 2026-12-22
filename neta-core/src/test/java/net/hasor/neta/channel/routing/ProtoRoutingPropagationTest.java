@@ -145,7 +145,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
         List<Object> inbound = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+        channel.subscribe(PlayLoad::isInbound, p -> {
             if (p.getData() != null) {
                 inbound.add(p.getData());
             }
@@ -162,6 +162,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         Assertions.assertFalse(preEncLog.isEmpty(), "pre.enc should have run");
         Assertions.assertFalse(postEncLog.isEmpty(), "post.enc should have run");
         // Data must reach SoContext
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inbound.size(), "SoContext should receive 42");
         Assertions.assertEquals(42, inbound.get(0));
     }
@@ -224,7 +225,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveData(42);
 
@@ -235,6 +236,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         // post.dec.onError was called — error reached the main pipeline handlers after Router
         Assertions.assertFalse(postErr.isEmpty(), "post.onError should be called");
         // SoContext received an inbound error
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive one inbound error");
     }
 
@@ -260,7 +262,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveData(42);
 
@@ -289,7 +291,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(1); // activate branch "a" so selectedRoute != null
 
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("rcv-err"));
 
@@ -322,7 +324,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("rcv-err"));
 
@@ -350,7 +352,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         // Intentionally skip onReceive — selectedRoute stays null
 
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("pre-route-err"));
 
@@ -383,7 +385,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> outboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isOutbound() && p.getError() != null, SubscribeMode.SYNC, p -> outboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isOutbound() && p.getError() != null, p -> outboundErrors.add(p.getError()));
 
         channel.sendError(new SoException("snd-err"));
 
@@ -410,7 +412,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.receiveData(1); // activate branch "a"
 
         List<Throwable> outboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isOutbound() && p.getError() != null, SubscribeMode.SYNC, p -> outboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isOutbound() && p.getError() != null, p -> outboundErrors.add(p.getError()));
 
         channel.sendError(new SoException("snd-err"));
 
@@ -504,13 +506,14 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
         List<Throwable> inboundErrors = new ArrayList<>();
-        channel.subscribe(p -> p.isInbound() && p.getError() != null, SubscribeMode.SYNC, p -> inboundErrors.add(p.getError()));
+        channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveData(42);
 
         // Error propagated through nested layers to outerPost in the main pipeline
         Assertions.assertFalse(outerPostErr.isEmpty(), "outerPost.onError must be called");
         // Error reached SoContext
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive inbound error from nested branch");
     }
 }

@@ -23,11 +23,15 @@ import net.hasor.cobble.concurrent.timer.TimerTask;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * Connected socket channel bound to an application-layer protocol stack.
  * Supports asynchronous {@link #sendData} and {@link #flush} operations, as well as waiting for
- * read timeouts.
+ * read timeouts. Calls from outside this channel's worker pool submit outbound work and return
+ * a Future. Calls on a worker run the encoder directly after earlier writes on the same channel.
+ * Once submitted, leave the message and backing storage unchanged until the write completes.
+ * Each message consumes a slot at the selected send entrance. Flushes consume no slots.
  * <pre>
  *  Remote ──► [ByteBuf] ──► Decoder(n) ──► … ──► Decoder(0) ──► Application
  *  Remote ◄── [ByteBuf] ◄── Encoder(n) ◄── … ◄── Encoder(0) ◄── Application
@@ -36,29 +40,36 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @version : 2023-09-24
  */
 public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<NetChannel> {
-    private static final Logger              logger              = Logger.getLogger(NetChannel.class);
-    private static final ByteBuf[]           EMPTY_BYTEBUF_ARRAY = new ByteBuf[0];
-    protected final      AsyncChannel        asyncChannel;
-    protected final      NetListen           forListen;
-    protected final      SoSndContext        wContext;
-    protected final      SoContextService    soContext;
-    protected final      NetMonitor          monitor;
-    protected final      ProtoStackChain     protoStack;
-    protected final      AtomicBoolean       closeStatus;
-    protected final      Future<NetChannel>  closeFuture;
-    protected final      Object              readTimeoutSyncObj;
-    private final        ProtoContextService protoCtx;
-    private final        AtomicBoolean       closeCleanupStarted = new AtomicBoolean();
-    private final        long                channelId;
-    private final        Object[]            singleRcvBuf        = new Object[1]; // reusable 1-element array for single RCV
-    protected volatile   int                 readWaiters;
-    private              long                readGeneration; // guarded by readTimeoutSyncObj
-    private              boolean             inputClosePublished;
-    private              boolean             outputCloseNotified; // Protocol event delivery, not transport state.
-    private volatile     Future<NetChannel>  outputShutdownFuture;
-    private              Future<NetChannel>  inputShutdownFuture;
-    private              ClosePhase          closePhase          = ClosePhase.IDLE;
-    private              boolean             initializing;
+    private static final Logger                logger              = Logger.getLogger(NetChannel.class);
+    private static final ByteBuf[]             EMPTY_BYTEBUF_ARRAY = new ByteBuf[0];
+    protected final      AsyncChannel          asyncChannel;
+    protected final      NetListen             forListen;
+    protected final      SoSndContext          wContext;
+    protected final      SoContextService      soContext;
+    protected final      NetMonitor            monitor;
+    protected final      ProtoStackChain       protoStack;
+    protected final      AtomicBoolean         closeStatus;
+    protected final      Future<NetChannel>    closeFuture;
+    protected final      Object                readTimeoutSyncObj;
+    private final        ProtoContextService   protoCtx;
+    private final        AtomicBoolean         closeCleanupStarted = new AtomicBoolean();
+    private final        long                  channelId;
+    private final        Object[]              singleRcvBuf        = new Object[1]; // reusable 1-element array for single RCV
+    protected volatile   int                   readWaiters;
+    private              long                  readGeneration; // guarded by readTimeoutSyncObj
+    private              boolean               inputClosePublished;
+    private              boolean               outputCloseNotified; // Protocol event delivery, not transport state.
+    private volatile     Future<NetChannel>    outputShutdownFuture;
+    private              Future<NetChannel>    inputShutdownFuture;
+    private              ClosePhase            closePhase          = ClosePhase.IDLE;
+    private              boolean               initializing;
+    private final        WritableNotifications writable;
+    // Sequence numbers order work across named entrances. Payloads belong to the inputs.
+    private              long                  submitted;
+    private              long                  consumed;
+    private              boolean               sendScheduled;
+    private              boolean               encodingAcceptedSend;
+    private static final int                   SEND_BATCH_SIZE     = 64;
 
     // One drain task serves shutdownOutput and close. Only that task advances the phase
     // after submission. A completed half-close returns to IDLE so close() can still drain the peer.
@@ -85,16 +96,22 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         this.monitor = monitor;
 
         this.readTimeoutSyncObj = new Object();
-        this.wContext = new SoSndContext(this);
+        this.wContext = new SoSndContext();
         this.soContext = soContext;
 
         this.protoCtx = new ProtoContextService(this, soContext);
         this.protoStack = this.protoCtx.getChainRoot();
+        this.writable = new WritableNotifications(this, () -> this.protoStack.sendInput(null).hasSlot() && !this.wContext.isBackpressured());
 
         this.closeStatus = new AtomicBoolean(false);
         this.closeFuture = new BasicFuture<>();
 
-        initializer.config(this.protoCtx);
+        try {
+            initializer.config(this.protoCtx);
+        } catch (RuntimeException | Error failure) {
+            this.closeSubscriptions();
+            throw failure;
+        }
     }
 
     /** Return true when the current thread is executing inside the pipeline call chain of any NetChannel. */
@@ -182,10 +199,10 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         return this.asyncChannel;
     }
 
-    /** Return whether the pipeline entrance has no receive slot. */
+    /** Return whether the pipeline or subscription backlog requires a read pause. */
     public final boolean isReadBackpressured() {
         synchronized (this) {
-            return !this.isClose() && !this.isInputAdmissionClosed() && this.protoStack.rcvUpSlotSize() == 0;
+            return !this.isClose() && !this.isInputAdmissionClosed() && (this.notifications.isPaused() || this.protoStack.rcvUpSlotSize() == 0);
         }
     }
 
@@ -270,7 +287,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     @Override
     public Future<NetChannel> close() {
         if (this.closeStatus.compareAndSet(false, true)) {
-            this.wContext.closeWritableWaiters();
+            this.writable.closeWritableWaiters();
             if (this.soContext.getConfig().isPrintLog()) {
                 logger.info("[NET] ch=" + this.channelId + " close()");
             }
@@ -421,7 +438,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             }
 
             this.outputShutdownFuture = new BasicFuture<>();
-            this.wContext.closeWritableWaiters();
+            this.writable.closeWritableWaiters();
             this.startCloseTask();
             return this.outputShutdownFuture;
         }
@@ -450,7 +467,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     @Override
     public void closeNow() {
         this.closeStatus.set(true);
-        this.wContext.closeWritableWaiters();
+        this.writable.closeWritableWaiters();
         if (!this.closeCleanupStarted.get()) {
             if (this.soContext.getConfig().isPrintLog()) {
                 logger.info("channel(" + this.channelId + ") closeNow");
@@ -470,7 +487,8 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         }
 
         this.closeStatus.set(true);
-        this.wContext.closeWritableWaiters();
+        this.writable.closeWritableWaiters();
+        this.failStagedWrites(new SoCloseException("the channel is closed."));
         IOUtils.closeQuietly(this.asyncChannel);
         this.wContext.purge(cause);
         if (outputDrained) {
@@ -514,17 +532,6 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
     }
 
     /**
-     * Configures encoded-output watermarks in bytes. Reaching high makes this channel
-     * unwritable until owned output falls to low. Defaults do not limit sending.
-     * These are cooperative backpressure signals, not rejection limits: already encoded
-     * output remains ordered and may exceed high. Protocol-owned input, allocator capacity
-     * and socket buffers are not included. Requires {@code 0 <= low < high}.
-     */
-    public void setSendBufferWatermarks(long low, long high) {
-        this.wContext.setWatermarks(low, high);
-    }
-
-    /**
      * Encoded bytes owned by queued and in-flight send batches. A batch's original byte
      * count remains charged until all its buffer references are released, even after
      * partial transmission or Future completion. This is not retained heap size.
@@ -533,9 +540,27 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         return this.wContext.pendingBytes();
     }
 
-    /** Returns whether the channel is open and its encoded-output watermarks permit more writes. */
+    /** Set the encoded-byte high watermark. Resume at half that value. Zero disables it. */
+    public void setSendBackpressure(long high) {
+        this.setSendBackpressure(high / 2, high);
+    }
+
+    /**
+     * Optional encoded-byte signal for producers such as HTTP response writers.
+     * <pre>
+     * pending bytes   low             high
+     * growing         writable --------> pause
+     * draining        resume &lt;---------- paused
+     * </pre>
+     * Use (0, 0) to disable. Message admission uses the selected pipeline input slots.
+     */
+    public void setSendBackpressure(long low, long high) {
+        this.wContext.setWatermarks(low, high, this.writable::signalSendCapacity);
+    }
+
+    /** Returns whether output is open, the default send entrance has a free slot and byte pressure is clear. */
     public boolean isWritable() {
-        return !this.isSendClosed(true) && this.wContext.isWritable();
+        return !this.isSendClosed(true) && this.writable.isWritable();
     }
 
     /**
@@ -545,7 +570,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
      * Do not wait synchronously inside a channel/pipeline callback or while holding its lock.
      */
     public Future<NetChannel> whenWritable() {
-        return this.wContext.whenWritable();
+        return this.writable.whenWritable();
     }
 
     private void signalReadWaiters() {
@@ -854,33 +879,177 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
             return future;
         }
 
-        SoSndData sndData = null;
-        Future<NetChannel> result = future;
+        return this.submitSend(new SendInput.Batch(writeData, stackName, future, false));
+    }
 
-        try {
+    /** Raw application writes bypass encoding but must share submission order with encoded writes. */
+    protected final Future<NetChannel> sendOrderedBytes(byte[] data) {
+        if (this.isSendClosed(true)) {
+            return Futures.buildFailed(new SoCloseException("the channel is closed."));
+        }
+        return this.submitSend(new SendInput.Batch(new Object[] { data.clone() }, null, new BasicFuture<>(), true));
+    }
+
+    private Future<NetChannel> submitSend(SendInput.Batch request) {
+        if (this.soContext.isWorker()) {
+            // A worker cannot wait for its own executor. Run through its batch in order.
             synchronized (this) {
-                if (this.isSendClosed(writeData != null)) {
-                    future.failed(new SoCloseException("the channel output is closed."));
-                    return future;
+                long end;
+                synchronized (this.writable) {
+                    if (!this.admitSend(request)) {
+                        return request.future;
+                    }
+                    end = this.submitted;
                 }
-
-                ChainResult cr = this.protoStack.onSnd(this.protoCtx, stackName, writeData, null);
-                result = cr.completeSend(future);
-                // Stateful encoders (including TLS) require transport order to match encoding order.
-                sndData = toSoSndData(future, cr.takeData());
-                appendSoSndTask(sndData);
-                this.finishInputClose(cr);
+                while (true) {
+                    SendInput.Batch next;
+                    synchronized (this.writable) {
+                        if (end - this.consumed <= 0) {
+                            break;
+                        }
+                        next = this.takeSend();
+                    }
+                    this.encodeSend(next);
+                }
             }
+            this.submitWrites();
+        } else {
+            boolean schedule;
+            synchronized (this.writable) {
+                if (!this.admitSend(request)) {
+                    return request.future;
+                }
+                schedule = !this.sendScheduled;
+                this.sendScheduled = true;
+            }
+            if (schedule) {
+                this.scheduleSends();
+            }
+        }
+        return request.future;
+    }
+
+    // Admission does not acquire the channel lock held by an active encoder.
+    private boolean admitSend(SendInput.Batch request) {
+        if (this.isSendClosed(request.data != null) || this.closeCleanupStarted.get()) {
+            request.future.failed(new SoCloseException("the channel is closed."));
+            return false;
+        }
+        SendInput entrance;
+        try {
+            entrance = this.protoStack.sendInput(request.stackName);
+        } catch (IllegalArgumentException failure) {
+            request.future.failed(failure);
+            return false;
+        }
+        if (!entrance.stage(request, this.submitted)) {
+            request.future.failed(ProtoFullException.INSTANCE);
+            return false;
+        }
+        this.submitted++;
+        return true;
+    }
+
+    private SendInput.Batch takeSend() {
+        return this.protoStack.takeSend(this.consumed++, !this.closeCleanupStarted.get() && !this.isOutputClosed());
+    }
+
+    private void scheduleSends() {
+        if (!this.soContext.dispatchSend(this, this::drainSends)) {
+            this.writable.closeWritableWaiters();
+            this.failStagedWrites(new SoCloseException("the worker pool is closed."));
+        }
+    }
+
+    private void failStagedWrites(Throwable failure) {
+        while (true) {
+            SendInput.Batch request;
+            synchronized (this.writable) {
+                if (this.consumed == this.submitted) {
+                    this.sendScheduled = false;
+                    return;
+                }
+                request = this.protoStack.takeSend(this.consumed++, false);
+            }
+            releaseData(request.data);
+            try {
+                request.future.failed(failure);
+            } catch (Throwable callbackFailure) {
+                logger.error("send close listener failed.", callbackFailure);
+            }
+        }
+    }
+
+    private void drainSends() {
+        for (int count = 0; count < SEND_BATCH_SIZE; count++) {
+            synchronized (this) {
+                SendInput.Batch request;
+                synchronized (this.writable) {
+                    if (this.consumed == this.submitted) {
+                        this.sendScheduled = false;
+                        return;
+                    }
+                    request = this.takeSend();
+                }
+                this.encodeSend(request);
+            }
+            this.submitWrites();
+        }
+        // Yield to other channels even when an application continuously submits writes.
+        synchronized (this.writable) {
+            if (this.consumed == this.submitted) {
+                this.sendScheduled = false;
+                return;
+            }
+        }
+        this.scheduleSends();
+    }
+
+    private void submitWrites() {
+        try {
             this.flushPendingIo();
+        } catch (Throwable failure) {
+            this.wContext.purge(failure);
+            this.closeNow();
+        }
+    }
+
+    private void encodeSend(SendInput.Batch request) {
+        if (this.closeCleanupStarted.get() || this.isOutputClosed()) {
+            releaseData(request.data);
+            request.future.failed(new SoCloseException("the channel is closed."));
+            return;
+        }
+        SoSndData sndData = null;
+        try {
+            ChainResult cr;
+            if (request.raw) {
+                cr = new ChainResult(request.data, ProtoStatus.Next, null);
+            } else {
+                this.encodingAcceptedSend = true;
+                try {
+                    cr = this.protoStack.onSnd(this.protoCtx, request.stackName, request.data, null);
+                } finally {
+                    this.encodingAcceptedSend = false;
+                }
+            }
+            Future<NetChannel> transport = request.future;
+            if (cr.getError() != null) {
+                // Report the encoder error after any output it already produced has drained.
+                transport = new BasicFuture<>();
+                transport.onFinal(done -> request.future.failed(cr.getError()));
+            }
+            sndData = toSoSndData(transport, cr.takeData());
+            appendSoSndTask(sndData);
+            this.finishInputClose(cr);
         } catch (Throwable e) {
             logger.error("snd(" + this.channelId + ") failed, " + e.getMessage(), e);
             if (sndData != null) {
                 sndData.failed(e);
             } else {
-                future.failed(e);
+                request.future.failed(e);
             }
         }
-        return result;
     }
 
     private SoSndData toSoSndData(Future<NetChannel> future, Object[] dataArray) {
@@ -927,6 +1096,11 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
                 } else if (buf instanceof ByteBuf tmpBuf) {
                     sendSize = sendSize + tmpBuf.readableBytes();
                     tmpBuf.markWriter();
+                } else if (buf instanceof ByteBufHolder holder) {
+                    ByteBuf content = holder.content();
+                    if (content != null) {
+                        sendSize += content.readableBytes();
+                    }
                 }
             }
 
@@ -946,12 +1120,6 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     private Future<NetChannel> newFutureForSend(boolean sending) {
         Future<NetChannel> future = new BasicFuture<>();
-        if (this.protoStack.getSndSlotSize() == 0) {
-            logger.info("snd(" + this.channelId + ") the ProtoStackChain slot is full.");
-            future.failed(ProtoFullException.INSTANCE);
-            return future;
-        }
-
         if (this.isSendClosed(sending)) {
             future.failed(new SoCloseException("the channel is closed."));
             return future;
@@ -982,6 +1150,9 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
         // Nested pipeline sends only enqueue. Transport callbacks must not hold the pipeline lock.
         if (!this.wContext.isEmpty() && !Thread.holdsLock(this)) {
             this.asyncChannel.write(this, this.wContext);
+        }
+        if (!Thread.holdsLock(this)) {
+            this.writable.signalSendCapacity();
         }
     }
 
@@ -1069,7 +1240,7 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
 
     /** Apply output admission for application writes and flushes called from the pipeline. */
     boolean rejectsPipelineOutput(boolean sending) {
-        return this.isSendClosed(sending) && !this.protoCtx.isClosingOutput();
+        return this.isSendClosed(sending) && !this.protoCtx.isClosingOutput() && !(this.encodingAcceptedSend && Thread.holdsLock(this));
     }
 
     private synchronized boolean hasPendingOutput() {
@@ -1138,6 +1309,12 @@ public class NetChannel extends SoAttrChannel<NetChannel> implements SoChannel<N
                 return;
             }
 
+            synchronized (writable) {
+                if (consumed != submitted) {
+                    this.delayTask(1, TimeUnit.MILLISECONDS);
+                    return;
+                }
+            }
             flushForClose();
             boolean needWaiting = hasPendingOutput();
             if (soContext.getConfig().isPrintLog()) {

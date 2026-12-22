@@ -233,7 +233,7 @@ public abstract class NetListen extends SoAttrChannel<NetListen> {
         IOUtils.closeQuietly(this.channel);
         this.closeStatus.set(true);
         this.context.unregisterChannel(this);
-        logger.info("listen(" + this.channelId + ") closed, port :" + this.getListenPort());
+        logger.info("listen(" + this.channelId + ") closed at " + this.getLocalAddr());
     }
 
     @Override

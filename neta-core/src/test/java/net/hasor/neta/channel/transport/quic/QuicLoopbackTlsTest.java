@@ -23,7 +23,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.AbstractSoTest;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.codec.ssl.SslCertConfig;
 import net.hasor.neta.codec.ssl.SslClientAuth;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -253,7 +252,7 @@ class QuicLoopbackTlsTest {
         try {
             var listener = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicDatagramChannel datagrams) {
-                    datagrams.subscribe(e -> e.isInbound() && e.isSuccess(), SubscribeMode.SYNC, event -> {
+                    datagrams.subscribe(e -> e.isInbound() && e.isSuccess(), event -> {
                         var message = (QuicDatagramMessage) event.getData();
                         try {
                             messages.add(java.util.Arrays.toString(message.content().asByteArray()) + "/" + message.is0RTT());

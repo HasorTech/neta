@@ -6,6 +6,7 @@ package net.hasor.neta.channel.routing;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -226,10 +227,12 @@ public class ProtoRoutingErrorOutputTest {
             VrtSoConfig config = VrtSoConfig.asServer();
             config.setAsynchronous(false);
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), gated, config);
-            channel.subscribe(SubscribeMode.SYNC, payload -> {
+            CompletableFuture<Void> submitted = new CompletableFuture<>();
+            channel.subscribe(payload -> {
                 if (!payload.isSuccess()) {
                     errors.add(payload.getError());
                     if (closeInSubscriber) {
+                        submitted.orTimeout(3, TimeUnit.SECONDS).join();
                         channel.closeNow();
                     }
                 } else if (payload.isOutbound()) {
@@ -240,19 +243,26 @@ public class ProtoRoutingErrorOutputTest {
             if (receive) {
                 channel.receiveData(ByteBuf.wrap(new byte[] { 2 }));
             } else {
-                channel.sendData(ByteBuf.wrap(new byte[] { 2 }));
+                // The virtual write completes its Future before releasing the encoded buffers.
+                WriteRetryTestHelper.onWorker(channel, () -> channel.sendData(ByteBuf.wrap(new byte[] { 2 })));
             }
             if (blocked) {
                 assertTrue(wire.isEmpty(), wire.toString());
                 assertEquals(1 + outputCount, response.refCnt(), "blocked output lost its owner before close");
                 if (!closeBlocked) {
                     open.set(true);
-                    channel.flush().get();
+                    WriteRetryTestHelper.onWorker(channel, channel::flush).get(3, TimeUnit.SECONDS);
                 }
             }
-            channel.closeNow();
+            // Let the async subscriber close only after the virtual transport owns the batch.
+            submitted.complete(null);
+            if (!closeInSubscriber || consume) {
+                channel.closeNow();
+            }
+            channel.whenEventsDelivered().get(5, TimeUnit.SECONDS);
+            assertTrue(channel.isClose());
             assertEquals(1, response.refCnt(), "encoded output was detached without an owner");
-            boolean closedBeforeSend = closeBlocked || closeInCallback || closeInSubscriber && !consume;
+            boolean closedBeforeSend = closeBlocked || closeInCallback;
             assertEquals(closedBeforeSend ? List.of() : java.util.Collections.nCopies(outputCount, 7), wire);
             if (!closeInCallback) {
                 assertEquals(consume ? List.of() : List.of(failure), errors);

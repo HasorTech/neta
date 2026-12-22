@@ -17,14 +17,16 @@ import net.hasor.neta.bytebuf.ByteBufAllocator;
  *       <td>Size of the AIO completion handling thread pool ({@code Neta-IO-*}).
  *           Controls concurrency for accept, connect, read, and write operations.</td></tr>
  *   <tr><td>{@code taskThreads}</td><td>cpu count</td>
- *       <td>Size of the worker thread pool ({@code Neta-Worker-*}) used for pipeline tasks
- *           and {@link PlayLoad} event dispatch.</td></tr>
+ *       <td>Size of the worker thread pool ({@code Neta-Worker-*}) used for pipeline tasks,
+ *           subscription callbacks and channel tasks.</td></tr>
+ *   <tr><td>{@code pendingEventLimit}</td><td>1024</td>
+ *       <td>Per-channel high watermark for pending notifications.</td></tr>
  *   <tr><td>{@code retryIntervalMs}</td><td>50 ms</td>
  *       <td>Base delay between retry ticks for internal {@link SoDelayTask} instances.</td></tr>
  *   <tr><td>{@code bufAllocator}</td><td>{@link ByteBufAllocator#DEFAULT}</td>
  *       <td>Buffer allocator used for channel read and write buffers.</td></tr>
  *   <tr><td>{@code threadFactory}</td><td>daemon threads</td>
- *       <td>Factory used to create IO and worker threads. It can be customized through
+ *       <td>Factory used to create I/O, worker and scheduler threads. It can be customized through
  *           {@link #setThreadFactory} to control thread names, priority, or class loader.</td></tr>
  *   <tr><td>{@code classLoader}</td><td>SoContextService class loader</td>
  *       <td>ClassLoader assigned to all Neta-managed threads.</td></tr>
@@ -40,14 +42,27 @@ public class NetConfig {
     // Buffer allocator.
     private ByteBufAllocator bufAllocator;
     // Internal retry scheduler interval.
-    private int              retryIntervalMs = 50;
+    private int              retryIntervalMs   = 50;
     // Thread settings.
     private SoThreadFactory  threadFactory;
     private ClassLoader      classLoader;
     private int              ioThreads;
     private int              taskThreads;
+    private int              pendingEventLimit = 1024;
     // Misc settings.
-    private boolean          printLog        = false;
+    private boolean          printLog          = false;
+
+    /** Pause further reads when this many notifications are waiting on a channel. */
+    public int getPendingEventLimit() {
+        return this.pendingEventLimit;
+    }
+
+    public void setPendingEventLimit(int limit) {
+        if (limit <= 0) {
+            throw new IllegalArgumentException("pendingEventLimit must be positive");
+        }
+        this.pendingEventLimit = limit;
+    }
 
     /** Return the interval between internal retry scheduler ticks, in milliseconds. */
     public int getRetryIntervalMs() {
@@ -69,7 +84,7 @@ public class NetConfig {
         this.bufAllocator = bufAllocator;
     }
 
-    /** Return the thread factory used to create IO and worker threads. */
+    /** Return the thread factory used to create I/O, worker and scheduler threads. */
     public SoThreadFactory getThreadFactory() {
         return this.threadFactory;
     }

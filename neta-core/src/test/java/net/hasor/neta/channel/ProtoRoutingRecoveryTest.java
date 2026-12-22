@@ -89,7 +89,7 @@ public class ProtoRoutingRecoveryTest {
             transport.setRcvSlotSize(1);
             transport.setSndSlotSize(1);
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initializer, transport);
-            channel.subscribe(payload -> payload.isOutbound() != this.receive, SubscribeMode.SYNC, payload -> {
+            channel.subscribe(payload -> payload.isOutbound() != this.receive, payload -> {
                 if (payload.isSuccess()) {
                     ByteBuf bytes = (ByteBuf) payload.getData();
                     if (this.receive) {
@@ -127,6 +127,7 @@ public class ProtoRoutingRecoveryTest {
                 this.emptyRound(channel);
             }
 
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(errors.isEmpty(), errors.toString());
             assertEquals(List.of(1, 2, 3, 4), output);
             assertEquals(0, input.refCnt());

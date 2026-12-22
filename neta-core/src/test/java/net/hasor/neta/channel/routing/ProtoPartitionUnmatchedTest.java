@@ -78,6 +78,7 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
             managed.getChannel().receiveData(new PartitionMessage(0, "DEFAULT", true));
             managed.getChannel().receiveData(new PartitionMessage(1, "MATCHED", true));
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(2, outbound.size());
             Assertions.assertNotNull(controlRef[0]);
             Assertions.assertTrue(controlRef[0].contains(PartitionKey.defaultKey()));
@@ -103,6 +104,7 @@ public class ProtoPartitionUnmatchedTest extends ProtoPartitionTestSupport {
             managed.getChannel().fireEvent(Integer.class, 0);
             managed.getChannel().fireEvent(Integer.class, 2);
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(2, outbound.size());
             Assertions.assertEquals(0, outbound.get(0).getPartitionId());
             Assertions.assertEquals("EVENT-0", outbound.get(0).getBody());

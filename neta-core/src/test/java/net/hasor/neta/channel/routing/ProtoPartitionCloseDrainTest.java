@@ -328,7 +328,7 @@ public class ProtoPartitionCloseDrainTest {
                     });
                 });
             }, VrtSoConfig.asServer());
-            this.channel.subscribe(p -> p.getError() != null, SubscribeMode.SYNC, p -> this.errors.add(p.getError()));
+            this.channel.subscribe(p -> p.getError() != null, p -> this.errors.add(p.getError()));
         }
 
         private void assertOpen() {

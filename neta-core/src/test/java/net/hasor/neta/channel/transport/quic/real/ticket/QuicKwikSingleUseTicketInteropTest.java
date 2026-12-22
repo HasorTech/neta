@@ -17,7 +17,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.real.KwikDeferredDatagramSocket;
 import net.hasor.neta.channel.transport.quic.real.KwikEndpoints;
@@ -151,7 +150,7 @@ class QuicKwikSingleUseTicketInteropTest {
         try {
             int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicDatagramChannel channel) {
-                    channel.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> {
+                    channel.subscribe(event -> event.isInbound() && event.isSuccess(), event -> {
                         var data = (net.hasor.neta.channel.transport.quic.QuicDatagramMessage) event.getData();
                         try {
                             received.add(new String(data.content().asByteArray(), US_ASCII) + "/" + data.is0RTT());
@@ -197,7 +196,7 @@ class QuicKwikSingleUseTicketInteropTest {
         try {
             int port = manager.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
                 if (ctx.getChannel() instanceof QuicStreamChannel channel) {
-                    channel.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> {
+                    channel.subscribe(event -> event.isInbound() && event.isSuccess(), event -> {
                         var fragment = (net.hasor.neta.channel.transport.quic.QuicMessage) event.getData();
                         try {
                             delivered.add(new String(fragment.content().asByteArray(), US_ASCII) + "/" + fragment.is0RTT());
@@ -242,7 +241,7 @@ class QuicKwikSingleUseTicketInteropTest {
             } else if (ctx.getChannel() instanceof QuicDatagramChannel datagram) {
                 ctx.addLastDecoder(new net.hasor.neta.channel.transport.quic.QuicTestDatagramDecoder());
                 ctx.addLast(new StringDuplex());
-                datagram.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> delivered.add((String) event.getData()));
+                datagram.subscribe(event -> event.isInbound() && event.isSuccess(), event -> delivered.add((String) event.getData()));
             }
         };
     }

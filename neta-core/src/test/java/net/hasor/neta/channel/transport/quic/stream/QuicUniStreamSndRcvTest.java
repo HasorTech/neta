@@ -7,8 +7,8 @@
  */
 package net.hasor.neta.channel.transport.quic.stream;
 import java.net.InetSocketAddress;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.AbstractSoTest;
@@ -33,7 +33,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testUniStreamServer2Client() throws Throwable {
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         // neta
@@ -83,7 +83,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testUniMultipleStreamServer2Client() throws Throwable {
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         // neta
@@ -136,7 +136,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testUniStreamServer2ClientMultipleMessages() throws Throwable {
-        List<String> clientRcvData = new ArrayList<>();
+        List<String> clientRcvData = new CopyOnWriteArrayList<>();
         AtomicReference<QuicChannel> serverConnRef = new AtomicReference<>();
 
         // neta
@@ -190,7 +190,7 @@ public class QuicUniStreamSndRcvTest extends AbstractSoTest {
      */
     @Test
     public void testUniStreamClient2ServerMultipleMessages() throws Throwable {
-        List<String> serverRcvData = new ArrayList<>();
+        List<String> serverRcvData = new CopyOnWriteArrayList<>();
 
         // neta
         QuicSoConfig quicCfg = quicConfig();

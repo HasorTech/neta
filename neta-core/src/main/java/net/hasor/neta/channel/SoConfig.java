@@ -36,22 +36,28 @@ public class SoConfig {
         this.protocol = protocol;
     }
 
-    /** Return the inbound slot count, where -1 means use the default value. */
+    /** Return the inbound message limit per queue. The default {@code -1} is unbounded. */
     public int getRcvSlotSize() {
         return this.rcvSlotSize;
     }
 
-    /** Set the number of receive buffer slots. */
+    /**
+     * Set the receive limit in messages for the root receive queue and each main pipeline
+     * node's {@code rcvUp} unless overridden by {@link ProtoConfig}. Use {@code -1} for no limit.
+     */
     public void setRcvSlotSize(int rcvSlotSize) {
         this.rcvSlotSize = rcvSlotSize;
     }
 
-    /** Return the outbound slot count, where -1 means use the default value. */
+    /** Return the outbound message limit per queue. The default {@code -1} is unbounded. */
     public int getSndSlotSize() {
         return this.sndSlotSize;
     }
 
-    /** Set the number of send buffer slots. */
+    /**
+     * Set the send limit in messages for the root send queue and each main pipeline
+     * node's {@code sndUp} unless overridden by {@link ProtoConfig}. Use {@code -1} for no limit.
+     */
     public void setSndSlotSize(int sndSlotSize) {
         this.sndSlotSize = sndSlotSize;
     }

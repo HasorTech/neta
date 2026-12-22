@@ -30,19 +30,19 @@ public class NetChannelWritabilityTest {
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void gracefulCloseFailsWaitersBeforeDraining() throws Exception {
+    public void gracefulCloseClosesAdmissionBeforeDraining() throws Exception {
         verifyClose(0);
     }
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void forcedCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception {
+    public void forcedCloseClosesAdmissionBeforeInFlightOwnerExits() throws Exception {
         verifyClose(1);
     }
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void transportCloseFailsWaitersBeforeInFlightOwnerExits() throws Exception {
+    public void transportCloseClosesAdmissionBeforeInFlightOwnerExits() throws Exception {
         verifyClose(2);
     }
 
@@ -53,17 +53,17 @@ public class NetChannelWritabilityTest {
         try {
             NetChannel channel = manager.connectSync(new VrtSocketAddress(1), ctx -> {
             }, VrtSoConfig.asServer());
-            channel.setSendBufferWatermarks(0, 1);
             assertSame(channel, channel.whenWritable().getResult());
-            synchronized (channel) {
-                channel.sendData(ByteBuf.wrap(new byte[] { 1 }));
-                active = channel.wContext.popData();
-                assertNotNull(active);
-            }
+            active = WriteRetryTestHelper.onWorker(channel, () -> {
+                synchronized (channel) {
+                    channel.sendData(ByteBuf.wrap(new byte[] { 1 }));
+                    return channel.wContext.popData();
+                }
+            });
 
+            assertNotNull(active);
             assertEquals(1, channel.getPendingSendBytes());
-            assertFalse(channel.isWritable());
-            var waiting = channel.whenWritable();
+            assertTrue(channel.isWritable());
             if (mode == 0) {
                 channel.close();
             } else if (mode == 1) {
@@ -72,8 +72,6 @@ public class NetChannelWritabilityTest {
                 ((SoContextService) manager.getContext()).doCloseChannel(channel, "test transport closure", null);
             }
 
-            assertTrue(waiting.isDone());
-            assertInstanceOf(SoCloseException.class, waiting.getCause());
             assertInstanceOf(SoCloseException.class, channel.whenWritable().getCause());
             assertEquals(1, channel.getPendingSendBytes());
             assertFalse(channel.isWritable());

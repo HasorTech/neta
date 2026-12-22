@@ -10,7 +10,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.AbstractStackTest;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -50,10 +53,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(42); // even → "even" branch
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertEquals("EvenDoNext", StringUtils.join(evenDecLog.toArray(), ","));
@@ -91,10 +95,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         //
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(7); // odd → "odd" branch
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertTrue(evenDecLog.isEmpty());
@@ -128,10 +133,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
         NetManager neta = new NetManager();
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(5); // selector returns null → no branch
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertTrue(evenDecLog.isEmpty());
@@ -196,10 +202,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                 largeDecLog, largeDecErr, largeEncLog, largeEncErr,//
                 nonPosDecLog, nonPosDecErr, nonPosEncLog, nonPosEncErr);
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(5); // positive + <10 → L2:small
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertEquals("SmallDoNext", StringUtils.join(smallDecLog.toArray(), ","), "smallDecLog=" + smallDecLog);
@@ -229,10 +236,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                 largeDecLog, largeDecErr, largeEncLog, largeEncErr,//
                 nonPosDecLog, nonPosDecErr, nonPosEncLog, nonPosEncErr);
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(42); // positive + >=10 → L2:large
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertTrue(smallDecLog.isEmpty(), "smallDecLog should be empty: " + smallDecLog);
@@ -262,10 +270,11 @@ public class ProtoRoutingSelectorTest extends AbstractStackTest {
                 largeDecLog, largeDecErr, largeEncLog, largeEncErr,//
                 nonPosDecLog, nonPosDecErr, nonPosEncLog, nonPosEncErr);
         ArrayList<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         //
         channel.receiveData(-3); // <=0 → L1:nonPos
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         //
         Assertions.assertTrue(smallDecLog.isEmpty(), "smallDecLog should be empty: " + smallDecLog);

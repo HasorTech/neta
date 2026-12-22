@@ -44,23 +44,27 @@ public class SctpListenTest extends AbstractSoTest {
         try (NetManager server = new NetManager(config); var peer = com.sun.nio.sctp.SctpChannel.open()) {
             SctpSoConfig sctp = SctpProvider.newConfig();
             sctp.setSwapRcvBuf(4);
-            NetListen listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
-            }, sctp);
             AtomicInteger fragments = new AtomicInteger();
             CompletableFuture<Boolean> complete = new CompletableFuture<>();
             CompletableFuture<byte[]> first = new CompletableFuture<>();
-            server.getContext().subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
-                SctpMessage message = (SctpMessage) payload.getData();
-                try {
-                    fragments.incrementAndGet();
-                    listener.closeNow();
-                    complete.complete(message.getInfo().isComplete());
-                    first.complete(message.getByteBuf().asByteArray());
-                } finally {
-                    message.release();
-                }
-            });
-
+            var listening = new java.util.concurrent.atomic.AtomicReference<NetListen>();
+            NetListen listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+                ctx.addLastDecoder("close-on-first-fragment", (context, source, target) -> {
+                    if (source.hasMore()) {
+                        SctpMessage message = (SctpMessage) source.takeMessage();
+                        try {
+                            fragments.incrementAndGet();
+                            listening.get().closeNow();
+                            complete.complete(message.getInfo().isComplete());
+                            first.complete(message.content().asByteArray());
+                        } finally {
+                            message.release();
+                        }
+                    }
+                    return ProtoStatus.Next;
+                });
+            }, sctp);
+            listening.set(listener);
             peer.connect(listener.getLocalAddr());
             peer.send(ByteBuffer.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), MessageInfo.createOutgoing(null, 0));
             assertArrayEquals(new byte[] { 1, 2, 3, 4 }, first.get(5, TimeUnit.SECONDS));

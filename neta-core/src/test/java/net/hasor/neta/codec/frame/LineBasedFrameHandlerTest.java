@@ -14,7 +14,6 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -72,12 +71,14 @@ public class LineBasedFrameHandlerTest {
 
         // transfer channel
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
         channel.receiveData(ByteBuf.wrap("abc".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.isEmpty();
         channel.receiveData(ByteBuf.wrap("\r\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc");
     }
@@ -90,10 +91,11 @@ public class LineBasedFrameHandlerTest {
 
         // transfer channel
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
         channel.receiveData(ByteBuf.wrap("abc\r\n123".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc");
     }
@@ -106,11 +108,12 @@ public class LineBasedFrameHandlerTest {
 
         // transfer channel
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         //
         channel.receiveData(ByteBuf.wrap("abc\r\n123".getBytes()));
         channel.receiveData(ByteBuf.wrap("\r\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "123");
@@ -127,9 +130,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("abc\r\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc\r\n");
     }
@@ -141,9 +145,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("abc\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc\n");
     }
@@ -155,9 +160,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("abc\r\n123\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc\r\n");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "123\n");
@@ -174,9 +180,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("abc\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc");
     }
@@ -188,9 +195,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("abc\n123\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "abc");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "123");
@@ -207,9 +215,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("aaa\r\nbbb\nccc\r\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 3;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "aaa");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "bbb");
@@ -227,9 +236,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("\r\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "");
     }
@@ -241,9 +251,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "");
     }
@@ -259,11 +270,12 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // send 10 bytes without line ending, exceeds maxLength=5
         // the handler throws TooLongFrameException internally, no data produced
         channel.receiveData(ByteBuf.wrap("1234567890".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.isEmpty();
     }
 
@@ -274,11 +286,12 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // send a complete line that exceeds maxLength=5
         // the handler throws TooLongFrameException internally, no data produced
         channel.receiveData(ByteBuf.wrap("1234567890\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.isEmpty();
     }
 
@@ -289,10 +302,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // send a line within maxLength=5
         channel.receiveData(ByteBuf.wrap("12345\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "12345");
     }
@@ -308,11 +322,12 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // send byte by byte
         for (byte b : "hello\n".getBytes()) {
             channel.receiveData(ByteBuf.wrap(new byte[] { b }));
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         }
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "hello");
@@ -325,9 +340,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("line1\nline2\nline3\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 3;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "line1");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "line2");
@@ -341,10 +357,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // no line ending, so no output
         channel.receiveData(ByteBuf.wrap("hello".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.isEmpty();
     }
 
@@ -355,9 +372,10 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         channel.receiveData(ByteBuf.wrap("1234567890\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "1234567890");
     }
@@ -373,12 +391,13 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // buf0 = "aaa\n" (fully consumed after first line extraction)
         // buf1 = "bbb\nccc\n" (contains two more lines)
         // All 3 lines must be extracted without data loss
         channel.receiveData(ByteBuf.wrap("aaa\n".getBytes()), ByteBuf.wrap("bbb\nccc\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 3 : "expected 3 lines but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "aaa");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "bbb");
@@ -394,10 +413,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // Each buffer is exactly one line; the first buffer is fully consumed each iteration
         channel.receiveData(ByteBuf.wrap("first\n".getBytes()), ByteBuf.wrap("second\n".getBytes()), ByteBuf.wrap("third\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 3 : "expected 3 lines but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "first");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "second");
@@ -415,10 +435,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // \r at end of buf0, \n at start of buf1
         channel.receiveData(ByteBuf.wrap("hello\r".getBytes()), ByteBuf.wrap("\nworld\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2 : "expected 2 but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "hello");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "world");
@@ -431,10 +452,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // \r at end of buf0, \n at start of buf1 - delimiter should be preserved
         channel.receiveData(ByteBuf.wrap("hello\r".getBytes()), ByteBuf.wrap("\nworld\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2 : "expected 2 but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "hello\r\n");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "world\n");
@@ -447,10 +469,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // Empty line with \r\n split across buffers
         channel.receiveData(ByteBuf.wrap("\r".getBytes()), ByteBuf.wrap("\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1 : "expected 1 but got " + rcvData.size();
         assert rcvData.poll().asByteArray().length == 0; // empty line
     }
@@ -462,10 +485,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // Content split across 3 buffers: "hel" + "lo\r" + "\nworld\n"
         channel.receiveData(ByteBuf.wrap("hel".getBytes()), ByteBuf.wrap("lo\r".getBytes()), ByteBuf.wrap("\nworld\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2 : "expected 2 but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "hello");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "world");
@@ -478,10 +502,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // Two lines, both with cross-buffer \r\n
         channel.receiveData(ByteBuf.wrap("aa\r".getBytes()), ByteBuf.wrap("\nbb\r".getBytes()), ByteBuf.wrap("\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 2 : "expected 2 but got " + rcvData.size();
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "aa");
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "bb");
@@ -494,10 +519,11 @@ public class LineBasedFrameHandlerTest {
         }, VrtSoConfig.asDefault());
 
         Queue<ByteBuf> rcvData = new ArrayDeque<>();
-        channel.subscribe(d -> d.isSuccess() && d.isInbound(), SubscribeMode.SYNC, d -> receive(rcvData, d.getData()));
+        channel.subscribe(d -> d.isSuccess() && d.isInbound(), d -> receive(rcvData, d.getData()));
 
         // Bare \r is NOT a line ending; it should be treated as content
         channel.receiveData(ByteBuf.wrap("hello\rworld\n".getBytes()));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert rcvData.size() == 1;
         assert StringUtils.equals(new String(rcvData.poll().asByteArray()), "hello\rworld");
     }

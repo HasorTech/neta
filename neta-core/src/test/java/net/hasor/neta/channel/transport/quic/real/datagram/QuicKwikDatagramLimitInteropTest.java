@@ -17,7 +17,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicDatagramChannel;
 import net.hasor.neta.channel.transport.quic.QuicPathTestSupport;
@@ -85,7 +84,7 @@ class QuicKwikDatagramLimitInteropTest {
                 parent.complete(dg.getParent());
                 ctx.addLastDecoder(new net.hasor.neta.channel.transport.quic.QuicTestDatagramDecoder());
                 ctx.addLast(new StringDuplex());
-                dg.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> received.add((String) event.getData()));
+                dg.subscribe(event -> event.isInbound() && event.isSuccess(), event -> received.add((String) event.getData()));
             }
         };
         Consumer<TransportParameters> configure = tp -> {

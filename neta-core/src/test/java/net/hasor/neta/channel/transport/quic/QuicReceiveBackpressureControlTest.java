@@ -25,6 +25,53 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class QuicReceiveBackpressureControlTest {
     @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void connectionCallbackCanStopBeforeNextFragment(boolean stop) throws Throwable {
+        try (Fixture fixture = new Fixture(ctx -> {
+        }, true, QuicChannelMode.CHANNEL)) {
+            fixture.context.initChannel(fixture.channel, true);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch resume = new CountDownLatch(1);
+            CompletableFuture<Void> finished = new CompletableFuture<>();
+            ByteArrayOutputStream received = new ByteArrayOutputStream();
+            fixture.channel.subscribe(event -> {
+                if (event.getData() instanceof QuicMessage message) {
+                    try {
+                        received.writeBytes(message.content().asByteArray());
+                        if (!message.isFin()) {
+                            entered.countDown();
+                            assertTrue(resume.await(3, TimeUnit.SECONDS));
+                            if (!stop) {
+                                return;
+                            }
+                            fixture.channel.sendStop(message.streamId(), 123).get(3, TimeUnit.SECONDS);
+                        }
+                        finished.complete(null);
+                    } catch (Throwable failure) {
+                        finished.completeExceptionally(failure);
+                    } finally {
+                        message.release();
+                    }
+                }
+            });
+            byte[] data = { 1, 2 };
+            try {
+                fixture.transport.dispatchReceivedFrames(100, QuicDataFrames.encodeStream(1, 0, data, 0, 1, false));
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                fixture.transport.dispatchReceivedFrames(101, QuicDataFrames.encodeStream(1, 1, data, 1, 1, true));
+                assertEquals(1, fixture.transport.releasedReceiveCredit(), "second fragment must wait for the callback");
+            } finally {
+                resume.countDown();
+            }
+            finished.get(3, TimeUnit.SECONDS);
+            fixture.channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
+            assertArrayEquals(stop ? new byte[] { 1 } : data, received.toByteArray());
+            assertEquals(2, fixture.transport.releasedReceiveCredit());
+            assertEquals(0, fixture.transport.retainedReassemblers());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = { "stop", "reset", "close", "concurrent" })
     void pendingStreamDataIsSettledWhenReceiveDirectionStops(String action) throws Throwable {
         ProtoConfig limits = new ProtoConfig();
@@ -302,7 +349,11 @@ class QuicReceiveBackpressureControlTest {
         QuicApplicationKeys peerKeys;
 
         Fixture(ProtoInitializer initializer, boolean tls) throws Throwable {
-            QuicSoConfig config = new QuicSoConfig();
+            this(initializer, tls, QuicChannelMode.STREAM);
+        }
+
+        Fixture(ProtoInitializer initializer, boolean tls, QuicChannelMode mode) throws Throwable {
+            QuicSoConfig config = new QuicSoConfig().setStreamMode(mode);
             if (tls) {
                 config.setSslConfig(QuicTlsTestSupport.clientConfig());
                 config.setTpInitialMaxStreamDataBidiLocal(64);

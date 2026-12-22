@@ -177,7 +177,7 @@ public class SslEofFailureTest {
                 });
             }, transport);
             NetChannel channel = manager.connectSync(address, stack -> {
-                stack.getChannel().subscribe(SubscribeMode.SYNC, payload -> {
+                stack.getChannel().subscribe(payload -> {
                     if (payload.getError() != null) {
                         events.add("subscriber");
                         errors.add(payload.getError());

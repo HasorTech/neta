@@ -7,22 +7,14 @@
  */
 package net.hasor.neta.channel;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 /**
- * Skeleton implementation of {@link SoChannel} that provides shared attribute storage and
- * subscription forwarding for all concrete channel types.
- * <p>This class handles:</p>
- * <ul>
- *   <li><b>Attributes</b>: thread-safe key/value storage backed by {@link ConcurrentHashMap}.
- *       Attributes remain available for the full lifetime of the channel and may be accessed from
- *       any thread.</li>
- *   <li><b>Subscriptions</b>: the four {@code subscribe} overloads are pre-wired to
- *       {@link SoContext#subscribe}, automatically AND-ing the caller's filter predicate with the
- *       current channel ID so only events originating from <b>this</b> channel are delivered to the
- *       listener.</li>
- * </ul>
+ * Attributes and local registrations owned by one channel or listening endpoint.
+ * Matching local subscriptions are dispatched in registration order before context subscriptions.
+ * Closing the endpoint detaches both sets of local subscriptions.
  * <p>Subclasses must implement the remaining abstract members of {@link SoChannel}, including
  * lifecycle, address information, context access, and close semantics.</p>
  * @param <T> result type of the Future returned by {@link SoChannel#close()}
@@ -31,7 +23,25 @@ import java.util.function.Predicate;
  * @see SoChannel
  */
 public abstract class SoAttrChannel<T> implements SoChannel<T> {
-    private final Map<String, Object> attributes = new ConcurrentHashMap<>();
+    private final Map<String, Object> attributes     = new ConcurrentHashMap<>();
+    final         SoSubscriptions     listeners      = new SoSubscriptions();
+    final         SoSubscriptions     eventListeners = new SoSubscriptions();
+
+    final SoEventQueue notifications = new SoEventQueue();
+
+    /**
+     * Complete after the notifications already published on this channel have been delivered or cancelled.
+     * Later publications do not extend this fence. Never block a worker waiting for it.
+     * @return a future independent of the transport close future
+     */
+    public final CompletableFuture<Void> whenEventsDelivered() {
+        return this.notifications.whenDelivered();
+    }
+
+    final void closeSubscriptions() {
+        this.listeners.close();
+        this.eventListeners.close();
+    }
 
     /**
      * Set a named attribute on the current channel.
@@ -57,62 +67,23 @@ public abstract class SoAttrChannel<T> implements SoChannel<T> {
         return this.attributes.get(key);
     }
 
-    /** Subscribe to all {@link PlayLoad} events originating from the current channel. */
     @Override
     public SubscribeHolder subscribe(PlayLoadListener listener) {
-        return this.subscribe(t -> true, SubscribeMode.ASYNC, listener);
+        return this.subscribe(null, listener);
     }
 
-    /**
-     * Subscribe to all {@link PlayLoad} events originating from the current channel using the given delivery mode.
-     * @param mode subscription delivery mode
-     * @param listener event listener
-     * @return subscription handle
-     */
-    @Override
-    public SubscribeHolder subscribe(SubscribeMode mode, PlayLoadListener listener) {
-        return this.subscribe(t -> true, mode, listener);
-    }
-
-    /** Subscribe to events from the current channel that satisfy {@code select}. */
     @Override
     public SubscribeHolder subscribe(Predicate<PlayLoad> select, PlayLoadListener listener) {
-        return this.subscribe(select, SubscribeMode.ASYNC, listener);
-    }
-
-    /**
-     * Subscribe to filtered events from the current channel using the specified delivery mode.
-     * @param select event filter predicate; {@code null} means no additional filtering
-     * @param mode subscription delivery mode
-     * @param listener event listener
-     * @return subscription handle
-     */
-    @Override
-    public SubscribeHolder subscribe(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
-        final Predicate<PlayLoad> baseSelect = select;
-        final long channelId = this.getChannelId();
-        Predicate<PlayLoad> predicate = p -> p.getSource().getChannelId() == channelId && (baseSelect == null || baseSelect.test(p));
-        return this.getContext().subscribe(predicate, mode, listener);
+        return this.listeners.add(select, listener);
     }
 
     @Override
     public SubscribeHolder subscribeEvent(PlayLoadListener listener) {
-        return this.subscribeEvent(SubscribeMode.ASYNC, listener);
-    }
-
-    @Override
-    public SubscribeHolder subscribeEvent(SubscribeMode mode, PlayLoadListener listener) {
-        return this.getContext().subscribeEvent(this.getChannelId(), mode, listener);
+        return this.subscribeEvent(null, listener);
     }
 
     @Override
     public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, PlayLoadListener listener) {
-        return this.subscribeEvent(select, SubscribeMode.ASYNC, listener);
-    }
-
-    @Override
-    public SubscribeHolder subscribeEvent(Predicate<PlayLoad> select, SubscribeMode mode, PlayLoadListener listener) {
-        long channelId = this.getChannelId();
-        return this.getContext().subscribeEvent(payload -> payload.getSource().getChannelId() == channelId && (select == null || select.test(payload)), mode, listener);
+        return this.eventListeners.add(select, listener);
     }
 }

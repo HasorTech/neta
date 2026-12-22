@@ -93,7 +93,7 @@ public class NetChannelHalfClosureCapabilityTest {
     public void cancellingTheWaitDoesNotDiscardTransportEof() throws Throwable {
         try (Fixture f = new Fixture(true, true)) {
             CompletableFuture<SoInputCloseEvent> published = new CompletableFuture<>();
-            f.context.subscribeEvent(f.channel.getChannelId(), SubscribeMode.SYNC, payload -> {
+            f.context.subscribeEvent(f.channel.getChannelId(), payload -> {
                 if (payload.getEvent().getData() instanceof SoInputCloseEvent event) {
                     published.complete(event);
                 }
@@ -115,19 +115,11 @@ public class NetChannelHalfClosureCapabilityTest {
 
     @Test
     @Timeout(10)
-    public void closedTransportRejectsImmediateAndPendingWritableNotifications() throws Throwable {
+    public void closedTransportRejectsWritableNotifications() throws Throwable {
         try (Fixture f = new Fixture(true, true)) {
-            f.channel.setSendBufferWatermarks(0, 1);
-            synchronized (f.channel) {
-                f.channel.sendData(ByteBuf.wrap(new byte[] { 1 }));
-            }
-            var waiting = f.channel.whenWritable();
-            assertFalse(waiting.isDone());
-
+            assertSame(f.channel, f.channel.whenWritable().getResult());
             f.transport.shutdownOutput();
-            f.channel.wContext.purge(null);
             assertFalse(f.channel.isWritable());
-            assertInstanceOf(SoCloseException.class, waiting.getCause());
             assertInstanceOf(SoCloseException.class, f.channel.whenWritable().getCause());
         }
     }
@@ -414,7 +406,8 @@ public class NetChannelHalfClosureCapabilityTest {
 
         private void send(int value) throws Exception {
             ByteBuf bytes = ByteBuf.wrap(new byte[] { (byte) value });
-            this.channel.sendData(bytes).get(3, TimeUnit.SECONDS);
+            // 发送结果先于缓冲区释放完成。等同步测试传输返回后再检查引用计数。
+            WriteRetryTestHelper.onWorker(this.channel, () -> this.channel.sendData(bytes)).get(3, TimeUnit.SECONDS);
 
             assertArrayEquals(new byte[] { (byte) value }, this.transport.sent.get(this.transport.sent.size() - 1));
             assertEquals(0, bytes.refCnt());

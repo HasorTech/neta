@@ -221,8 +221,8 @@ public class SctpSndWriteRetryTest {
             }
         }
 
-        private Future<?> send(Object... data) {
-            Future<?> result = this.channel.sendData(data);
+        private Future<?> send(Object... data) throws Exception {
+            Future<?> result = WriteRetryTestHelper.onWorker(this.channel, () -> this.channel.sendData(data));
             assertNotNull(this.task);
             assertFalse(result.isDone());
             return result;

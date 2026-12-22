@@ -6,6 +6,8 @@ package net.hasor.neta.channel;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -41,16 +43,17 @@ public class NetChannelCloseBackpressureTest {
             VrtSoConfig transport = VrtSoConfig.asServer();
             transport.setSndSlotSize(1);
             NetChannel channel = probe.connect(ctx -> ctx.addLastEncoder("encode", encoder), transport);
-            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), SubscribeMode.SYNC, p -> {
+            channel.subscribe(p -> p.isOutbound() && p.isSuccess(), p -> {
                 if (p.getData() instanceof ByteBuf data) {
                     received.writeBytes(data.asByteArray());
                 }
             });
             CloseTaskProbe.Attempt closing;
+            Future<?> sending;
             synchronized (channel) {
                 // The real transport defers submission while the pipeline monitor is held.
                 channel.sendEncoded(new Object[] { prefix });
-                channel.sendData(source);
+                sending = channel.sendData(source);
 
                 assertFalse(channel.wContext.isEmpty());
                 assertTrue(source.readableBytes() > 0);
@@ -70,15 +73,19 @@ public class NetChannelCloseBackpressureTest {
                 }
             }
             if (force) {
+                channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
                 assertEquals(0, received.size());
             } else {
                 channel.flushPendingIo();
+                // The send worker can acquire the channel only after we leave the synchronized block.
+                sending.get(3, TimeUnit.SECONDS);
                 for (int i = 0; i < 1000 && !closing.isClosed(); i++) {
                     closing.step();
                 }
 
                 assertTrue(closing.isClosed());
                 assertEquals(1, encoder.closeEvents);
+                channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
 
                 ByteArrayOutputStream wire = new ByteArrayOutputStream();
                 wire.writeBytes(new byte[] { 1, 2, 3 });

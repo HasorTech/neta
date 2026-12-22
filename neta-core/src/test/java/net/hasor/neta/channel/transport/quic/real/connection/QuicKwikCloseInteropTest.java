@@ -19,7 +19,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.real.KwikEndpoints;
 import net.hasor.neta.channel.transport.quic.real.KwikTransportCloseTrace;
@@ -157,7 +160,7 @@ class QuicKwikCloseInteropTest {
             assertTrue(channel.getOpenStreams().contains(disposed.getStreamId()));
 
             var received = new CompletableFuture<Throwable>();
-            live.subscribe(SubscribeMode.SYNC, payload -> {
+            live.subscribe(payload -> {
                 if (payload.isInbound() && !payload.isSuccess()) {
                     received.complete(payload.getError());
                 }

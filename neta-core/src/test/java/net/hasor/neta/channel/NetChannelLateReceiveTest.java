@@ -49,7 +49,7 @@ public class NetChannelLateReceiveTest {
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), ctx -> {
             }, VrtSoConfig.asDefault());
-            channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> delivered.incrementAndGet());
+            channel.subscribe(PlayLoad::isInbound, data -> delivered.incrementAndGet());
             SoContextService context = (SoContextService) channel.getContext();
             Object[] inputs = { input, null, (net.hasor.cobble.function.Release) () -> {
                 released.incrementAndGet();

@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.channel;
+import java.lang.ref.WeakReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -16,17 +17,34 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.*;
 
-public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
+public class WritableNotificationsTest {
     @Test
-    public void capacityReturnsAfterSendListenerAndBufferRelease() {
+    public void encodedBytePressureResumesOnlyAtLowWatermark() {
         SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
+        AtomicInteger resumed = new AtomicInteger();
+        queue.setWatermarks(2, 4, resumed::incrementAndGet);
+        queue.dataQueued(2);
+        queue.dataQueued(1);
+        assertFalse(queue.isBackpressured());
+        queue.dataQueued(1);
+        assertTrue(queue.isBackpressured());
+        queue.dataCompleted(1);
+        assertTrue(queue.isBackpressured());
+        assertEquals(0, resumed.get());
+        queue.dataCompleted(1);
+        assertFalse(queue.isBackpressured());
+        queue.dataCompleted(2);
+        assertEquals(1, resumed.get());
+    }
+
+    @Test
+    public void byteAccountingIncludesListenerAndBufferRelease() {
+        SoSndContext queue = new SoSndContext();
         AtomicInteger released = new AtomicInteger();
         ByteBuf buffer = new ByteBufProxy(ByteBuf.wrap(new byte[] { 7 })) {
             @Override
             public boolean release() {
                 assertEquals(1, queue.pendingBytes());
-                assertFalse(queue.isWritable());
 
                 boolean result = super.release();
                 released.incrementAndGet();
@@ -36,24 +54,15 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
         BasicFuture<NetChannel> sent = new BasicFuture<>();
         SoSndData data = new SoSndData(1, new Object[] { buffer }, sent, null);
         queue.offer(data);
-        Future<?> ready = queue.whenWritable();
         sent.onCompleted(done -> {
             assertEquals(1, queue.pendingBytes());
-            assertFalse(ready.isDone());
             assertEquals(0, released.get());
-        });
-        AtomicInteger callbacks = new AtomicInteger();
-        ready.onCompleted(done -> {
-            assertEquals(1, released.get());
-            assertEquals(0, queue.pendingBytes());
-            assertFalse(Thread.holdsLock(queue));
-            callbacks.incrementAndGet();
         });
         assertSame(data, queue.popData());
         data.completed();
 
-        assertEquals(1, callbacks.get());
         assertEquals(1, released.get());
+        assertEquals(0, queue.pendingBytes());
     }
 
     @Test
@@ -68,26 +77,26 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
 
     @Test
     public void throwingReadyListenerDoesNotStrandOtherWaiters() {
-        SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
-        offer(queue, 1);
+        SendInput input = new SendInput(1);
+        WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+        assertTrue(input.offerMessage(1));
         Future<?> first = queue.whenWritable();
         Future<?> second = queue.whenWritable();
         first.onCompleted(done -> {
             throw new AssertionError("listener failed");
         });
-        queue.purge(null);
+        drain(queue, input);
 
         assertTrue(first.isDone());
         assertTrue(second.isDone());
-        assertEquals(0, queue.pendingBytes());
+        assertEquals(0, input.queueSize());
     }
 
     @Test
     public void throwingCloseListenerDoesNotStrandOtherWaiters() {
-        SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
-        offer(queue, 1);
+        SendInput input = new SendInput(1);
+        WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+        assertTrue(input.offerMessage(1));
         Future<?> first = queue.whenWritable();
         Future<?> second = queue.whenWritable();
         first.onFailed(done -> {
@@ -97,19 +106,19 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
 
         assertInstanceOf(SoCloseException.class, first.getCause());
         assertInstanceOf(SoCloseException.class, second.getCause());
-        queue.purge(null);
-        assertEquals(0, queue.pendingBytes());
+        drain(queue, input);
+        assertEquals(0, input.queueSize());
     }
 
     @Test
     public void reentrantClosureFailsRemainingDetachedWaiters() {
-        SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
-        offer(queue, 1);
+        SendInput input = new SendInput(1);
+        WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+        assertTrue(input.offerMessage(1));
         Future<?> first = queue.whenWritable();
         Future<?> second = queue.whenWritable();
         first.onCompleted(done -> queue.closeWritableWaiters());
-        queue.purge(null);
+        drain(queue, input);
 
         assertNull(first.getCause());
         assertInstanceOf(SoCloseException.class, second.getCause());
@@ -118,28 +127,26 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
 
     @Test
     public void reentrantSendingCreatesANewWaitWithoutLosingIt() {
-        SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
-        SoSndData first = offer(queue, 1);
+        SendInput input = new SendInput(1);
+        WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+        assertTrue(input.offerMessage(1));
         Future<?>[] next = new Future<?>[1];
         queue.whenWritable().onCompleted(done -> {
-            offer(queue, 1);
+            assertTrue(input.offerMessage(1));
             next[0] = queue.whenWritable();
             assertFalse(next[0].isDone());
         });
-        assertSame(first, queue.popData());
-        first.completed();
+        drain(queue, input);
 
         assertNotNull(next[0]);
         assertFalse(next[0].isDone());
-        queue.purge(null);
+        drain(queue, input);
         assertTrue(next[0].isDone());
     }
 
     @Test
-    public void throwingSendListenerStillReleasesAndWakes() {
+    public void throwingSendListenerStillReleases() {
         SoSndContext queue = new SoSndContext();
-        queue.setWatermarks(0, 1);
         BasicFuture<NetChannel> sent = new BasicFuture<>();
         ByteBuf buffer = ByteBuf.wrap(new byte[1]);
         SoSndData data = new SoSndData(1, new Object[] { buffer }, sent, null);
@@ -147,10 +154,8 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
         sent.onCompleted(done -> {
             throw new AssertionError("send listener failed");
         });
-        Future<?> ready = queue.whenWritable();
         assertSame(data, queue.popData());
         assertThrows(AssertionError.class, data::completed);
-        assertTrue(ready.isDone());
         assertTrue(buffer.isFree());
         assertEquals(0, queue.pendingBytes());
     }
@@ -161,10 +166,9 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
         ExecutorService threads = Executors.newFixedThreadPool(3);
         try {
             for (int round = 0; round < 200; round++) {
-                SoSndContext queue = new SoSndContext();
-                queue.setWatermarks(0, 1);
-                SoSndData active = offer(queue, 1);
-                assertSame(active, queue.popData());
+                SendInput input = new SendInput(1);
+                WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+                assertTrue(input.offerMessage(1));
 
                 CountDownLatch start = new CountDownLatch(1);
                 java.util.concurrent.Future<Future<?>> registering = threads.submit(() -> {
@@ -173,7 +177,7 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
                 });
                 java.util.concurrent.Future<?> finishing = threads.submit(() -> {
                     start.await();
-                    active.completed();
+                    drain(queue, input);
                     return null;
                 });
                 Future<?> cancelled = queue.whenWritable();
@@ -189,11 +193,56 @@ public class SoSndWritableNotificationTest extends SoSndWatermarkTestSupport {
                 registered.get(3, TimeUnit.SECONDS);
 
                 assertTrue(cancelled.isDone());
-                assertEquals(0, queue.pendingBytes());
+                assertEquals(0, input.queueSize());
             }
         } finally {
             threads.shutdownNow();
             assertTrue(threads.awaitTermination(3, TimeUnit.SECONDS));
         }
+    }
+
+    private static void drain(WritableNotifications queue, SendInput input) {
+        input.takeMessage();
+        queue.signalSendCapacity();
+    }
+
+    void verifyCancellation(boolean throwsError) throws Exception {
+        SendInput input = new SendInput(1);
+        WritableNotifications queue = new WritableNotifications(null, input::hasSlot);
+        try {
+            assertTrue(input.offerMessage(1));
+            Future<?> survivor = queue.whenWritable();
+            WeakReference<Future<?>> cancelled = cancelWaiter(queue, throwsError);
+            for (int attempt = 0; attempt < 20 && !cancelled.refersTo(null); attempt++) {
+                System.gc();
+                if (!cancelled.refersTo(null)) {
+                    Thread.sleep(100);
+                }
+            }
+
+            assertTrue(cancelled.refersTo(null), "the blocked queue still retains its cancelled waiter");
+            assertFalse(survivor.isDone());
+            drain(queue, input);
+
+            assertTrue(survivor.isDone());
+            assertNull(survivor.getCause());
+        } finally {
+            drain(queue, input);
+        }
+    }
+
+    static WeakReference<Future<?>> cancelWaiter(WritableNotifications queue, boolean throwsError) {
+        Future<?> cancelled = queue.whenWritable();
+        if (throwsError) {
+            cancelled.onCancel(done -> {
+                throw new AssertionError("listener failed");
+            });
+            assertThrows(AssertionError.class, cancelled::cancel);
+        } else {
+            assertTrue(cancelled.cancel());
+        }
+
+        assertTrue(cancelled.isCancelled());
+        return new WeakReference<>(cancelled);
     }
 }

@@ -77,7 +77,7 @@ public class ProtoBranchSendRecoveryTest {
 
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
-            channel.subscribe(payload -> true, SubscribeMode.SYNC, payload -> {
+            channel.subscribe(payload -> true, payload -> {
                 if (!payload.isSuccess()) {
                     errors.add(payload.getError());
                 } else {
@@ -89,6 +89,7 @@ public class ProtoBranchSendRecoveryTest {
                 }
             });
             channel.receiveData(input);
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertNotNull(application[0]);
             assertTrue(received.isEmpty());
@@ -100,6 +101,7 @@ public class ProtoBranchSendRecoveryTest {
                 application[0].sendData(output).get();
             }
 
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(errors.isEmpty(), errors.toString());
             assertEquals(List.of(1), received);
             assertEquals(this.flush ? List.of() : List.of(2), sent);

@@ -34,7 +34,7 @@ class ProtoStackChain {
     private final        Object                      pipeLock;
     private final        ProtoQueue<Object>          tailRcvDown;
     private              Runnable                    tailRcvDownWritable;
-    private final        ProtoQueue<Object>          headSndDown;
+    private final        SendInput                   headSndDown;
     private              Runnable                    headSndDownWritable;
     private final        boolean                     rootPipeline;
     private              ProtoInvocation<?, ?, ?, ?> head;
@@ -53,7 +53,7 @@ class ProtoStackChain {
     ProtoStackChain(int rcvSlotSize, int sndSlotSize, boolean rootPipeline, Object pipeLock) {
         this.pipeLock = pipeLock;
         this.tailRcvDown = new ProtoQueue<>(rcvSlotSize < 0 ? -1 : rcvSlotSize);
-        this.headSndDown = new ProtoQueue<>(sndSlotSize < 0 ? -1 : sndSlotSize);
+        this.headSndDown = new SendInput(sndSlotSize);
         this.rootPipeline = rootPipeline;
     }
 
@@ -65,6 +65,15 @@ class ProtoStackChain {
     /** Return the head SND-down queue, the encoded output that the SND chain pushes toward the network. */
     public ProtoQueue<?> getHeadSndDown() {
         return this.headSndDown;
+    }
+
+    // Partition capacities belong to their output queues, not to the parent channel.
+    int defaultRcvSlots() {
+        return this.rootPipeline ? this.tailRcvDown.getCapacity() : -1;
+    }
+
+    int defaultSndSlots() {
+        return this.rootPipeline ? this.headSndDown.getCapacity() : -1;
     }
 
     boolean isEmpty() {
@@ -228,6 +237,30 @@ class ProtoStackChain {
      */
     public int getSndSlotSize() {
         return this.headSndDown.slotSize();
+    }
+
+    // A bare channel has no codec. Its output queue is also the application entrance.
+    SendInput sendInput(String name) {
+        if (this.tail == null) {
+            return this.headSndDown;
+        }
+        for (ProtoInvocation<?, ?, ?, ?> node = this.tail; node != null; node = node.previous) {
+            if (name == null || StringUtils.equals(name, node.getName())) {
+                return node.sendInput();
+            }
+        }
+        throw new IllegalArgumentException("Unknown send entry: " + name);
+    }
+
+    // Preserve submission order across named entrances, flushes and raw writes.
+    SendInput.Batch takeSend(long sequence, boolean publish) {
+        for (ProtoInvocation<?, ?, ?, ?> node = this.tail; node != null; node = node.previous) {
+            SendInput.Batch batch = node.sendInput().take(sequence, publish);
+            if (batch != null) {
+                return batch;
+            }
+        }
+        return this.headSndDown.take(sequence, false);
     }
 
     int rcvUpSlotSize() {

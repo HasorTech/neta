@@ -32,7 +32,7 @@ class Udt4InteropTest {
 
     @Test
     void nativeClientRetriesLostCookieChallenge() throws Exception {
-        exchange(false, true, new UdtSoConfig(), false);
+        nativeHandshakeLoss(UdtLossRelay.Mode.HANDSHAKE_LOSS);
     }
 
     @Test
@@ -52,7 +52,7 @@ class Udt4InteropTest {
 
     @Test
     void nativeClientRetriesLostNetaFinalHandshake() throws Exception {
-        exchange(false, UdtLossRelay.Mode.FINAL_HANDSHAKE_LOSS, new UdtSoConfig(), false);
+        nativeHandshakeLoss(UdtLossRelay.Mode.FINAL_HANDSHAKE_LOSS);
     }
 
     static void exchange(boolean netaClient, boolean impair, UdtSoConfig config, boolean ipv6) throws Exception {
@@ -61,6 +61,20 @@ class Udt4InteropTest {
             impairment = netaClient ? UdtLossRelay.Mode.DATA_LOSS_AND_REORDER : UdtLossRelay.Mode.HANDSHAKE_LOSS;
         }
         exchange(netaClient, impairment, config, ipv6);
+    }
+
+    private static void nativeHandshakeLoss(UdtLossRelay.Mode impairment) throws Exception {
+        // Only restart an invalid native clock sample. Each run drops the handshake again.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                exchange(false, impairment, new UdtSoConfig(), false);
+                return;
+            } catch (UdtLossRelay.ClockStep step) {
+                if (attempt == 3) {
+                    throw step;
+                }
+            }
+        }
     }
 
     static void exchange(boolean netaClient, UdtLossRelay.Mode impairment, UdtSoConfig config, boolean ipv6) throws Exception {
@@ -109,12 +123,17 @@ class Udt4InteropTest {
                     relay = new UdtLossRelay(port, impairment, 0);
                     port = relay.port();
                 }
-                peer = Udt4JavaPeer.start(ipv6 ? "client6" : "client", port);
+                if (impairment == UdtLossRelay.Mode.HANDSHAKE_LOSS || impairment == UdtLossRelay.Mode.FINAL_HANDSHAKE_LOSS) {
+                    peer = Udt4JavaPeer.start("loss-client", port);
+                    relay.awaitHandshakeRetry(peer);
+                } else {
+                    peer = Udt4JavaPeer.start(ipv6 ? "client6" : "client", port);
+                }
                 stream = accepted.get(8, TimeUnit.SECONDS);
             }
             assertInstanceOf(UdtChannel.class, stream);
-            if (impairment == UdtLossRelay.Mode.FINAL_HANDSHAKE_LOSS) {
-                assertTrue(relay.awaitRetriedFinal());
+            if (netaClient && impairment == UdtLossRelay.Mode.FINAL_HANDSHAKE_LOSS) {
+                relay.awaitHandshakeRetry(peer);
             }
             byte[] request = new byte[16384];
             new Random(73).nextBytes(request);

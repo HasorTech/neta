@@ -23,7 +23,7 @@ public class SctpNeta2NetaTest {
     private static ProtoInitializer messageStack(BlockingQueue<String> messages) {
         return ctx -> ctx.<SctpMessage, ByteBuf>withConfig(ProtoConfig.DEFAULT).<ByteBuf>nextDecoder((context, src, dst) -> {
             while (src.hasMore()) {
-                dst.offerMessage(src.takeMessage().getByteBuf());
+                dst.offerMessage(src.takeMessage().content());
             }
             return ProtoStatus.Next;
         }).nextDuplex("String", HandlerUtils::doDecoder1, HandlerUtils::doEncoder1).<String>nextDecoder((context, src, dst) -> {

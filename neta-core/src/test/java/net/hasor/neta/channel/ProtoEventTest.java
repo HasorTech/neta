@@ -104,9 +104,9 @@ public class ProtoEventTest extends AbstractStackTest {
     public void subscriptionsObserveTheEventAfterThePipeline() throws Throwable {
         List<String> calls = new ArrayList<>();
         try (NetManager neta = new NetManager()) {
-            neta.subscribe(payload -> true, SubscribeMode.SYNC, payload -> calls.add("message"));
-            var typed = neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> calls.add((String) payload.getEvent().getData()));
-            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> {
+            neta.subscribe(payload -> true, payload -> calls.add("message"));
+            var typed = neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, payload -> calls.add((String) payload.getEvent().getData()));
+            neta.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, payload -> {
                 SoEvent event = payload.getEvent();
                 assertTrue(payload.isEvent());
                 assertNull(payload.getData());
@@ -121,8 +121,10 @@ public class ProtoEventTest extends AbstractStackTest {
             calls.clear();
 
             channel.fireEvent(String.class, "typed");
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             typed.unSubscribe();
             channel.fireEvent(String.class, "ignored by typed subscription");
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
 
             assertEquals(List.of("decoder-OnEvent", "typed", "all", "decoder-OnEvent", "all"), calls);
         }
@@ -150,7 +152,7 @@ public class ProtoEventTest extends AbstractStackTest {
         var events = new LinkedBlockingQueue<Integer>();
         try (NetManager neta = new NetManager()) {
             var subscription = neta.subscribeEvent(payload -> payload.getEvent().getEventType() == Integer.class, payload -> events.add((Integer) payload.getEvent().getData()));
-            assertSame(SubscribeMode.ASYNC, subscription.getSubscribeMode());
+            assertNotNull(subscription);
             VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), ctx -> {
             }, VrtSoConfig.asServer());
 
@@ -176,14 +178,15 @@ public class ProtoEventTest extends AbstractStackTest {
             var channel = neta.connectSync(new VrtSocketAddress(1), initializer, VrtSoConfig.asServer());
             var other = neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
 
-            neta.subscribeEvent(channel.getChannelId(), SubscribeMode.SYNC, payload -> all.add(payload.getEvent().getData()));
-            neta.getContext().subscribeEvent(payload -> payload.getSource().getChannelId() == channel.getChannelId() && payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> typed.add((String) payload.getEvent().getData()));
+            neta.subscribeEvent(channel.getChannelId(), payload -> all.add(payload.getEvent().getData()));
+            neta.getContext().subscribeEvent(payload -> payload.getSource().getChannelId() == channel.getChannelId() && payload.getEvent().getEventType() == String.class, payload -> typed.add((String) payload.getEvent().getData()));
 
-            channel.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, SubscribeMode.SYNC, payload -> selected.add(payload.getSource()));
+            channel.subscribeEvent(payload -> payload.getEvent().getEventType() == String.class, payload -> selected.add(payload.getSource()));
 
             other.fireEvent(String.class, "other channel");
             channel.fireEvent(Integer.class, 1);
             channel.fireEvent(String.class, "selected channel");
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
 
             assertEquals(List.of(1, "selected channel"), all);
             assertEquals(List.of("selected channel"), typed);

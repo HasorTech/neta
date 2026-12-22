@@ -72,7 +72,7 @@ public class TcpSslLargeWriteTest {
                     }
                 });
             }, TcpProvider.newConfig());
-            channel.subscribe(data -> !data.isSuccess(), SubscribeMode.SYNC, data -> errors.add(data.getError()));
+            channel.subscribe(data -> !data.isSuccess(), data -> errors.add(data.getError()));
             try (SSLSocket peer = (SSLSocket) listener.accept()) {
                 peer.setSoTimeout(5000);
                 peer.startHandshake();

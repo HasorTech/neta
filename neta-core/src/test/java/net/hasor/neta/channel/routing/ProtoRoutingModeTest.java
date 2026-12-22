@@ -102,11 +102,12 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(2);
         channel.receiveData(3);
 
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(2, received.size());
         Assertions.assertEquals(2, received.get(0));
         Assertions.assertEquals(3, received.get(1));
@@ -134,7 +135,7 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
         ProtoInitializer initializer = ctx -> ctx.addLast("router", router);
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(7);
 
@@ -142,6 +143,7 @@ public class ProtoRoutingModeTest extends ProtoRoutingTestSupport {
         Assertions.assertEquals(0, RecordHandler.activeCount("even"));
         Assertions.assertEquals(1, RecordHandler.messageCount("odd"));
         Assertions.assertEquals(0, RecordHandler.messageCount("even"));
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(7, received.get(0));
     }

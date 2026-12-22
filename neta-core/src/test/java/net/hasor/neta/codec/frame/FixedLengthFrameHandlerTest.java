@@ -9,9 +9,9 @@ package net.hasor.neta.codec.frame;
 import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -85,10 +85,11 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 });
@@ -106,12 +107,13 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
     }
@@ -128,13 +130,14 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
     }
@@ -151,14 +154,15 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 17, 18, 19, 20, 21, 22 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 17, 18, 19, 20, 21, 22 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 });
@@ -176,10 +180,11 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         // send data
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 });
@@ -197,11 +202,12 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
     }
@@ -218,13 +224,14 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
     }
@@ -241,14 +248,15 @@ public class FixedLengthFrameHandlerTest {
         // transfer channel
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         //
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 }));
-        client.sendData(ByteBuf.wrap(new byte[] { 17, 18, 19, 20, 21, 22 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 5, 6, 7, 8 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 9, 10, 11, 12, 13, 14 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 15, 16 })).get(3, TimeUnit.SECONDS);
+        client.sendData(ByteBuf.wrap(new byte[] { 17, 18, 19, 20, 21, 22 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 2;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 });
@@ -269,10 +277,11 @@ public class FixedLengthFrameHandlerTest {
 
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         // exactly fixedLength -> 1 frame
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3, 4, 5 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 1;
         assert Objects.deepEquals(pollBytes(rcvData), new byte[] { 1, 2, 3, 4, 5 });
     }
@@ -292,10 +301,11 @@ public class FixedLengthFrameHandlerTest {
 
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
         // less than fixedLength -> no frame
-        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 1, 2, 3 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.isEmpty();
     }
 
@@ -314,9 +324,10 @@ public class FixedLengthFrameHandlerTest {
 
         transfer = new VrtTransfer(neta);
         transfer.linkTo(client, server, VrtTransfer.duplicate());
-        server.subscribe(SubscribeMode.SYNC, d -> rcvData.offer((ByteBuf) d.getData()));
+        server.subscribe(d -> rcvData.offer((ByteBuf) d.getData()));
 
-        client.sendData(ByteBuf.wrap(new byte[] { 10, 20, 30 }));
+        client.sendData(ByteBuf.wrap(new byte[] { 10, 20, 30 })).get(3, TimeUnit.SECONDS);
+        server.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert rcvData.size() == 3;
         assert pollFirstByte(rcvData) == 10;
         assert pollFirstByte(rcvData) == 20;

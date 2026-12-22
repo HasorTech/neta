@@ -111,7 +111,7 @@ class QuicKwikGappedFinInteropTest {
                         context.getChannel().closeNow();
                     }
                 }));
-                connection.subscribe(SubscribeMode.SYNC, event -> {
+                connection.subscribe(event -> {
                     if (event.getData() instanceof QuicMessage message) {
                         try {
                             text.append(new String(message.content().asByteArray(), US_ASCII));
@@ -125,7 +125,7 @@ class QuicKwikGappedFinInteropTest {
             } else if (scenario.checksDatagram() && ctx.getChannel() instanceof QuicDatagramChannel channel) {
                 ctx.addLastDecoder(new net.hasor.neta.channel.transport.quic.QuicTestDatagramDecoder());
                 ctx.addLast(new StringDuplex());
-                channel.subscribe(event -> event.isInbound() && event.isSuccess(), SubscribeMode.SYNC, event -> datagrams.add((String) event.getData()));
+                channel.subscribe(event -> event.isInbound() && event.isSuccess(), event -> datagrams.add((String) event.getData()));
             }
         };
         int datagramLimit = scenario == Case.DG_DISABLED || scenario == Case.DG_DISABLED_LEN ? 0 : 9;

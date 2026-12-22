@@ -5,6 +5,7 @@ import java.net.InetSocketAddress;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import com.barchart.udt.ExceptionUDT;
@@ -14,7 +15,8 @@ import com.barchart.udt.TypeUDT;
 
 /** Independent UDT4 peer using the Java binding already used by the Netty tests. */
 final class Udt4JavaPeer {
-    private static final Logger UDT_LOGGER = Logger.getLogger("com.barchart.udt");
+    static final         int    CONNECT_CLOCK_STEP = 75;
+    private static final Logger UDT_LOGGER         = Logger.getLogger("com.barchart.udt");
 
     static void configureLibraryLocation() {
         UDT_LOGGER.setLevel(Level.WARNING);
@@ -67,9 +69,19 @@ final class Udt4JavaPeer {
             if (listener) {
                 connected = socket.accept();
             } else {
+                long start = System.nanoTime();
+                long wallStart = System.currentTimeMillis();
                 try {
                     socket.connect(loopback(rendezvous ? Integer.parseInt(args[2]) : port));
                 } catch (ExceptionUDT e) {
+                    // Native UDT4 measures its connect timeout with gettimeofday. A host clock
+                    // step can end connect before the first 250 ms retransmission.
+                    long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                    long wallElapsed = System.currentTimeMillis() - wallStart;
+                    if (role.equals("loss-client") && e.getError().getCode() == 1001 && elapsed < 250 && wallElapsed - elapsed >= 3000) {
+                        System.err.printf("UDT clock step during connect: elapsed %d ms, wall %d ms%n", elapsed, wallElapsed);
+                        System.exit(CONNECT_CLOCK_STEP);
+                    }
                     if (role.equals("reject-client") && e.getError().getCode() == 1002)
                         return;
                     throw e;

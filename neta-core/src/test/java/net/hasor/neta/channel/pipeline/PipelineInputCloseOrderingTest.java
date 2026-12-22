@@ -59,7 +59,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
                 }
             });
         })) {
-            fixture.channel.getContext().subscribeEvent(payload -> payload.getEvent().getEventType() == SoInputCloseEvent.class, SubscribeMode.SYNC, payload -> {
+            fixture.channel.getContext().subscribeEvent(payload -> payload.getEvent().getEventType() == SoInputCloseEvent.class, payload -> {
                 SoInputCloseEvent event = (SoInputCloseEvent) payload.getEvent().getData();
                 assertSame(fixture.channel, payload.getSource());
                 assertEquals(1, downstreamEnds.get());
@@ -70,6 +70,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
 
             assertTrue(subscribed.poll(3, TimeUnit.SECONDS).isLocal());
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertTrue(subscribed.isEmpty());
             assertEquals(1, downstreamEnds.get());
         }
@@ -98,15 +99,17 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
             }
         }))) {
             fixture.channel.onClose(ignored -> closed.countDown());
-            fixture.channel.subscribe(p -> p.isOutbound() && p.isSuccess(), SubscribeMode.SYNC, p -> sent.incrementAndGet());
+            fixture.channel.subscribe(p -> p.isOutbound() && p.isSuccess(), p -> sent.incrementAndGet());
             fixture.channel.shutdownInput().get(3, TimeUnit.SECONDS);
             assertTrue(fixture.channel.isHalfClosed());
 
             net.hasor.neta.bytebuf.ByteBuf ignored = net.hasor.neta.bytebuf.ByteBuf.wrap(new byte[] { 1 });
             fixture.channel.receiveData(ignored);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(0, ignored.refCnt());
 
             fixture.channel.sendData(net.hasor.neta.bytebuf.ByteBuf.wrap(new byte[] { 2 })).get(3, TimeUnit.SECONDS);
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(1, sent.get());
 
             fixture.channel.shutdownOutput().get(3, TimeUnit.SECONDS);
@@ -142,6 +145,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
             }
         }))) {
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(0, messages.get());
             assertEquals(1, disposed.get());
         }
@@ -205,12 +209,14 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
                 }
             })) {
                 fixture.channel.receiveData(7);
+                fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
                 assertFalse(fixture.channel.isClose());
                 assertFalse(fixture.channel.isInputClosed(), "protocol input is still draining");
                 assertTrue(values.isEmpty());
 
                 open.set(true);
                 fixture.channel.receiveData();
+                fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
                 assertEquals(List.of(7), values);
                 assertTrue(fixture.channel.isHalfClosed(), "completed protocol input is observable before transport EOF");
@@ -227,6 +233,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
         try (Fixture fixture = new Fixture(ctx -> ctx.nextDecoder("source", oneSlot(), source).nextDecoder("sink", oneSlot(), sink(values, ended)))) {
             fixture.receive(1, 2, 3);
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertEquals(Arrays.asList(1, 2, 3, 99), values);
             assertEquals(1, ended.get());
@@ -244,6 +251,7 @@ public class PipelineInputCloseOrderingTest extends PipelineInputCloseTestSuppor
         try (Fixture fixture = new Fixture(ctx -> ctx.nextDuplex("pair", source, encoder).nextDecoder("sink", oneSlot(), sink(values, ended)))) {
             fixture.channel.receiveData(7);
             fixture.channel.notifyInputClosed();
+            fixture.channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
             assertEquals(Arrays.asList(7, 99), values);
             assertEquals(1, source.ends);

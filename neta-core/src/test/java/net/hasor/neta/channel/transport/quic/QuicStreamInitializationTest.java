@@ -44,7 +44,7 @@ class QuicStreamInitializationTest {
             QuicStreamChannel stream = fixture.channel.newBidiStreamSync();
             CompletableFuture<Throwable> failure = new CompletableFuture<>();
             CountDownLatch closed = new CountDownLatch(1);
-            stream.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, message -> failure.complete(message.getError()));
+            stream.subscribe(PlayLoad::isInbound, message -> failure.complete(message.getError()));
             stream.onClose(ignored -> closed.countDown());
             stream.sendRawData(new byte[] { 1 }).get(3, TimeUnit.SECONDS);
 

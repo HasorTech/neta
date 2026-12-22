@@ -101,12 +101,12 @@ public class ProtoQueue<T> implements ProtoRcvQueue<T>, ProtoSndQueue<T> {
         }
     };
 
-    private final int                                   capacity;
-    private final List<T>                               linkedList;
-    private       ProtoQueueSndSubQueue<T>              singleSubQueue;
-    private       Map<String, ProtoQueueSndSubQueue<T>> subQueueMap;
-    private       int                                   totalOwned;
-    private       int                                   releasingOwned;
+    private final    int                                   capacity;
+    private final    List<T>                               linkedList;
+    private          ProtoQueueSndSubQueue<T>              singleSubQueue;
+    private          Map<String, ProtoQueueSndSubQueue<T>> subQueueMap;
+    private volatile int                                   totalOwned;
+    private volatile int                                   releasingOwned;
 
     /**
      * Create a queue with the given capacity.

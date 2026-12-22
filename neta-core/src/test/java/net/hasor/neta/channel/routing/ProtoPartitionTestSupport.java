@@ -26,7 +26,7 @@ abstract class ProtoPartitionTestSupport extends AbstractStackTest {
 
     static List<PartitionMessage> subscribeOutbound(VrtChannel channel) {
         List<PartitionMessage> outbound = new ArrayList<>();
-        channel.subscribe(PlayLoad::isOutbound, SubscribeMode.SYNC, data -> outbound.add((PartitionMessage) data.getData()));
+        channel.subscribe(PlayLoad::isOutbound, data -> outbound.add((PartitionMessage) data.getData()));
         return outbound;
     }
 

@@ -19,10 +19,18 @@ final class SoIoExecutor extends ThreadPoolExecutor {
         super(threads, threads, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), factory);
     }
 
+    void wakeup() {
+        Selector current = this.selector;
+        if (current != null) {
+            current.wakeup();
+        }
+    }
+
     synchronized void watch(SelectableChannel channel, int operations, Consumer<SelectionKey> ready) throws IOException {
         if (isShutdown()) {
             throw new ClosedSelectorException();
         }
+
         if (this.selector == null) {
             this.selector = Selector.open();
             try {
@@ -34,6 +42,7 @@ final class SoIoExecutor extends ThreadPoolExecutor {
                 throw failure;
             }
         }
+
         channel.register(this.selector, operations, ready);
         this.selector.wakeup();
     }
@@ -42,10 +51,7 @@ final class SoIoExecutor extends ThreadPoolExecutor {
     public void execute(Runnable task) {
         super.execute(task);
         // Even a single I/O thread must remain available to AIO completions and writes.
-        Selector current = this.selector;
-        if (current != null) {
-            current.wakeup();
-        }
+        this.wakeup();
     }
 
     @SuppressWarnings("unchecked")

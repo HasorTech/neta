@@ -33,11 +33,12 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
         channel.receiveData(20);
         channel.receiveData(30);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(3, received.size());
         Assertions.assertEquals(10, received.get(0));
@@ -79,10 +80,11 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(2, received.size());
         Assertions.assertEquals(10, received.get(0));
@@ -113,6 +115,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(2, downstream.size());
         Assertions.assertEquals(Integer.valueOf(101), downstream.get(0));
@@ -120,6 +123,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertTrue(routeEvents.isEmpty());
 
         channel.receiveData(2);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(3, downstream.size());
         Assertions.assertEquals(Integer.valueOf(2002), downstream.get(2));
@@ -144,6 +148,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         channel.receiveData(1);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(2, downstream.size());
         Assertions.assertEquals(Integer.valueOf(101), downstream.get(0));
@@ -152,6 +157,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertTrue(outerRouteEvents.isEmpty());
 
         channel.receiveData(2);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(3, downstream.size());
         Assertions.assertEquals(Integer.valueOf(2002), downstream.get(2));
@@ -171,10 +177,11 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(2, received.size());
         Assertions.assertEquals(10, received.get(0));
@@ -199,9 +206,10 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(0, received.size());
         Assertions.assertEquals(1, stepLog.size());
@@ -210,6 +218,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertEquals(1, RecordHandler.messageCount("beta"));
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));
@@ -229,9 +238,10 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(10, received.get(0));
@@ -241,6 +251,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertEquals(0, RecordHandler.messageCount("beta"));
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(2, received.size());
         Assertions.assertEquals(20, received.get(1));
@@ -261,9 +272,10 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(0, received.size());
         Assertions.assertEquals(0, RecordHandler.activeCount("beta"));
@@ -272,6 +284,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertEquals(1, RecordHandler.messageCount("gamma"));
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));
@@ -292,9 +305,10 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
 
         VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
         List<Object> received = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> received.add(data.getData()));
+        channel.subscribe(PlayLoad::isInbound, data -> received.add(data.getData()));
 
         channel.receiveData(10);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(0, received.size());
         Assertions.assertEquals(0, RecordHandler.activeCount("beta"));
@@ -303,6 +317,7 @@ public class ProtoRouteSwitchTest extends ProtoRoutingTestSupport {
         Assertions.assertEquals(0, RecordHandler.messageCount("gamma"));
 
         channel.receiveData(20);
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
 
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(20, received.get(0));

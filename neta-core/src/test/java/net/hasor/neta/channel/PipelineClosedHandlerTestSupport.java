@@ -65,6 +65,7 @@ abstract class PipelineClosedHandlerTestSupport {
                 channel.receiveData(new Object());
             } else {
                 net.hasor.cobble.concurrent.future.Future<?> result = channel.sendData(new Object());
+                WriteRetryTestHelper.awaitCompletion(result);
                 if (close) {
                     assertSame(failure, result.getCause(), "the original send failure must remain visible");
                 }
@@ -116,7 +117,7 @@ abstract class PipelineClosedHandlerTestSupport {
             if (receive) {
                 channel.receiveData(new Object());
             } else {
-                channel.sendData(new Object());
+                WriteRetryTestHelper.awaitCompletion(channel.sendData(new Object()));
             }
             manager.shutdown();
 
@@ -248,7 +249,7 @@ abstract class PipelineClosedHandlerTestSupport {
             if (receive) {
                 channel.receiveData(new Object());
             } else {
-                channel.sendData(new Object());
+                WriteRetryTestHelper.awaitCompletion(channel.sendData(new Object()));
             }
             manager.shutdown();
 

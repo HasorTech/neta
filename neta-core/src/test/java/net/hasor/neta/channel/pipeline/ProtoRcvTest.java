@@ -9,7 +9,10 @@ package net.hasor.neta.channel.pipeline;
 import java.util.ArrayList;
 import java.util.List;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.AbstractStackTest;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
@@ -37,11 +40,12 @@ public class ProtoRcvTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getData());
         });
 
         channel.receiveData(123); // RCV -> SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "1DecDoNext,2DecDoNext,3DecDoNext");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoNext,1EncDoNext");
         assert input.size() == 1 && input.get(0).equals(123);
@@ -64,11 +68,12 @@ public class ProtoRcvTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getError());
         });
 
         channel.receiveData(123); // RCV -> SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "1DecDoNext,2DecDoThrow");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "2DecErrThrow,3DecErrNext");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoNext,1EncDoNext");
@@ -93,11 +98,12 @@ public class ProtoRcvTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getData());
         });
 
         channel.receiveData(123); // RCV -> SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "1DecDoNext,2DecDoRetry,2DecDoRetry,2DecDoRetry,3DecDoNext");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "3EncDoNext,2EncDoNext,1EncDoNext");
@@ -122,11 +128,12 @@ public class ProtoRcvTest extends AbstractStackTest {
         VrtChannel channel = (VrtChannel) neta.connectSync(new VrtSocketAddress(1), initializer, new VrtSoConfig());
 
         ArrayList<Object> input = new ArrayList<>();
-        channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+        channel.subscribe(PlayLoad::isInbound, data -> {
             input.add(data.getData());
         });
 
         channel.receiveData(123); // RCV -> SND -> NET
+        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "1DecDoNext,2DecDoExit");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "2EncDoNext,1EncDoNext");

@@ -17,11 +17,14 @@ import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
+import net.hasor.neta.channel.transport.process.ProcessProvider;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
+import net.hasor.neta.channel.transport.stream.StreamProvider;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udt.UdtProvider;
+import net.hasor.neta.channel.transport.unix.UnixProvider;
 import net.hasor.neta.channel.transport.virtual.VrtProvider;
 
 /**
@@ -84,6 +87,12 @@ public class NetManager extends AbstractNetManager {
         AsyncChannelProvider provider;
         if (StringUtils.equalsIgnoreCase(TcpProvider.NAME, protocol)) {
             provider = new TcpProvider(this);
+        } else if (StringUtils.equalsIgnoreCase(StreamProvider.NAME, protocol)) {
+            provider = new StreamProvider();
+        } else if (StringUtils.equalsIgnoreCase(UnixProvider.NAME, protocol)) {
+            provider = new UnixProvider();
+        } else if (StringUtils.equalsIgnoreCase(ProcessProvider.NAME, protocol)) {
+            provider = new ProcessProvider();
         } else if (StringUtils.equalsIgnoreCase(UdpProvider.NAME, protocol)) {
             provider = new UdpProvider(this);
         } else if (StringUtils.equalsIgnoreCase(UdtProvider.NAME, protocol)) {
@@ -193,6 +202,17 @@ public class NetManager extends AbstractNetManager {
     /** Return the channel identified by {@code channelId}, or {@code null} if none exists. */
     public SoChannel<?> findChannel(long channelId) {
         return this.context.findChannel(channelId);
+    }
+
+    /** Find a listener by its full address, including Unix-domain paths without a port. */
+    public NetListen findListen(SocketAddress address) {
+        AtomicReference<NetListen> found = new AtomicReference<>();
+        this.context.foreachListen(listener -> {
+            if (listener.getLocalAddr().equals(address)) {
+                found.compareAndSet(null, listener);
+            }
+        });
+        return found.get();
     }
 
     /** Return the first active {@link NetListen} bound to {@code port}, or {@code null} if none exists. */

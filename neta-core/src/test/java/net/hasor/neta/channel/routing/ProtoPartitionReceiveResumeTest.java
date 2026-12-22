@@ -76,7 +76,7 @@ public class ProtoPartitionReceiveResumeTest {
 
         try {
             VrtChannel channel = (VrtChannel) manager.connectSync(new VrtSocketAddress(1), init, VrtSoConfig.asServer());
-            channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+            channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
             if (parentSlots == 1) {
                 channel.receiveData(1);
                 channel.receiveData(2);
@@ -163,7 +163,7 @@ public class ProtoPartitionReceiveResumeTest {
                         return ProtoStatus.Next;
                     });
                 }, VrtSoConfig.asServer());
-                channel.subscribe(p -> !p.isSuccess(), SubscribeMode.SYNC, p -> errors.add(p.getError()));
+                channel.subscribe(p -> !p.isSuccess(), p -> errors.add(p.getError()));
                 channel.receiveData(1, 2);
                 assertEquals(2, partitions.size());
 

@@ -96,9 +96,11 @@ public class VrtTransferTest {
             ObservedBuffer input = new ObservedBuffer();
             from.sendData(input).get(3, TimeUnit.SECONDS);
             try {
-                from.sendData("second").get(3, TimeUnit.SECONDS);
-                from.sendData("third").get(3, TimeUnit.SECONDS);
+                var second = from.sendData("second");
+                var third = from.sendData("third");
                 resume.complete(null);
+                second.get(3, TimeUnit.SECONDS);
+                third.get(3, TimeUnit.SECONDS);
                 ((SoContextService) neta.getContext()).submitSoTask(new SoDelayTask(0), to).get(3, TimeUnit.SECONDS);
                 assertEquals(3, calls.get());
                 assertEquals(2, input.copy.refCnt());
@@ -120,7 +122,7 @@ public class VrtTransferTest {
             VrtChannel to = (VrtChannel) neta.connectSync(new VrtSocketAddress(2), initializer, VrtSoConfig.asServer());
             VrtTransfer transfer = new VrtTransfer(neta);
             AtomicInteger deliveries = new AtomicInteger();
-            to.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> deliveries.incrementAndGet());
+            to.subscribe(PlayLoad::isInbound, payload -> deliveries.incrementAndGet());
             CompletableFuture<Void> converted = new CompletableFuture<>();
             CompletableFuture<Void> resume = new CompletableFuture<>();
             transfer.linkTo(from, to, (src, dst) -> {
@@ -137,6 +139,7 @@ public class VrtTransferTest {
                 assertEquals(2, input.copy.refCnt(), "the converter still owns its queues");
                 resume.complete(null);
                 sending.get(3, TimeUnit.SECONDS).get(3, TimeUnit.SECONDS);
+                to.whenEventsDelivered().get(3, TimeUnit.SECONDS);
                 assertEquals(0, deliveries.get());
                 assertEquals(1, input.copy.refCnt());
             } finally {
@@ -157,13 +160,15 @@ public class VrtTransferTest {
             transfer.linkTo(from, to, VrtTransfer.direct());
 
             List<Object> received = new ArrayList<>();
-            to.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            to.subscribe(PlayLoad::isInbound, payload -> {
                 received.add(payload.getData());
                 transfer.close();
             });
 
             from.sendData("first").get(3, TimeUnit.SECONDS);
+            to.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             from.sendData("second").get(3, TimeUnit.SECONDS);
+            to.whenEventsDelivered().get(3, TimeUnit.SECONDS);
             assertEquals(List.of("first"), received);
             transfer.close();
             assertThrows(SocketException.class, () -> transfer.linkTo(from, to, VrtTransfer.direct()));
@@ -196,9 +201,10 @@ public class VrtTransferTest {
 
         //
         List<String> rcv = new ArrayList<>();
-        client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> rcv.add((String) d.getData()));
+        client.subscribe(PlayLoad::isInbound, d -> rcv.add((String) d.getData()));
 
-        client.sendData("Hello Vrt");
+        client.sendData("Hello Vrt").get(3, TimeUnit.SECONDS);
+        client.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(rcv.get(0), "Echo Hello Vrt");
 
         neta.shutdown();
@@ -234,9 +240,10 @@ public class VrtTransferTest {
 
         //
         List<String> rcv = new ArrayList<>();
-        client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> rcv.add((String) d.getData()));
+        client.subscribe(PlayLoad::isInbound, d -> rcv.add((String) d.getData()));
 
-        client.sendData("Hello Vrt");
+        client.sendData("Hello Vrt").get(3, TimeUnit.SECONDS);
+        client.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(rcv.get(0), "Echo Hello Vrt");
 
         neta.shutdown();

@@ -8,7 +8,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
@@ -37,7 +36,7 @@ class OpenSslFallbackTest {
         var client = new CompletableFuture<SslContext>();
         var server = new CompletableFuture<SslContext>();
         try (var neta = new NetManager()) {
-            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslHandshakeEvent, SubscribeMode.SYNC, payload -> {
+            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslHandshakeEvent, payload -> {
                 var event = (SslHandshakeEvent) payload.getEvent().getData();
                 if (event.isComplete()) {
                     (event.context().isClient() ? client : server).complete(event.context());

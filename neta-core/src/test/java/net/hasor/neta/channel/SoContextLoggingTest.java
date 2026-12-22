@@ -22,6 +22,7 @@ public class SoContextLoggingTest {
         try (Fixture fixture = new Fixture(Level.INFO)) {
             for (boolean[] direction : new boolean[][] { { true, false }, { false, true }, { false, false } }) {
                 fixture.context.trigger(PlayLoadObject.of(fixture.channel, fixture.payload, direction[0], direction[1]));
+                fixture.channel.whenEventsDelivered().get(3, java.util.concurrent.TimeUnit.SECONDS);
             }
 
             assertEquals(0, fixture.rendered.get());
@@ -46,6 +47,7 @@ public class SoContextLoggingTest {
 
             for (int i = 0; i < directions.length; i++) {
                 fixture.context.trigger(PlayLoadObject.of(fixture.channel, fixture.payload, directions[i][0], directions[i][1]));
+                fixture.channel.whenEventsDelivered().get(3, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(prefixes[i] + "(" + fixture.channel.getChannelId() + ") There are no program at the tail of the ProtoStackChain, Skipping event: payload", fixture.records.get(i).getMessage());
                 assertEquals(Level.FINE, fixture.records.get(i).getLevel());
             }
@@ -60,10 +62,11 @@ public class SoContextLoggingTest {
         for (Level level : new Level[] { Level.INFO, Level.FINE }) {
             try (Fixture fixture = new Fixture(level)) {
                 List<PlayLoad> received = new ArrayList<>();
-                fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, received::add);
-                fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, received::add);
+                fixture.channel.subscribe(PlayLoad::isInbound, received::add);
+                fixture.channel.subscribe(PlayLoad::isInbound, received::add);
                 PlayLoad data = PlayLoadObject.of(fixture.channel, fixture.payload, true, false);
                 fixture.context.trigger(data);
+                fixture.channel.whenEventsDelivered().get(3, java.util.concurrent.TimeUnit.SECONDS);
 
                 assertEquals(2, received.size());
                 assertSame(data, received.get(0));
@@ -80,19 +83,36 @@ public class SoContextLoggingTest {
         try (Fixture fixture = new Fixture(Level.INFO)) {
             IllegalStateException failure = new IllegalStateException("listener failure");
             List<PlayLoad> received = new ArrayList<>();
-            fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, data -> {
+            fixture.channel.subscribe(PlayLoad::isInbound, data -> {
                 throw failure;
             });
-            fixture.channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, received::add);
+            fixture.channel.subscribe(PlayLoad::isInbound, received::add);
             PlayLoad data = PlayLoadObject.of(fixture.channel, fixture.payload, true, false);
             fixture.context.trigger(data);
+            fixture.channel.whenEventsDelivered().get(3, java.util.concurrent.TimeUnit.SECONDS);
 
             assertEquals(1, received.size());
             assertSame(data, received.get(0));
-            assertEquals(1, fixture.records.size());
-            assertSame(failure, fixture.records.get(0).getThrown());
-            assertEquals(Level.SEVERE, fixture.records.get(0).getLevel());
+            fixture.assertFailure("rcv", failure);
             assertEquals(0, fixture.rendered.get());
+        }
+    }
+
+    @Test
+    public void failedChannelEventListenerLogsOnceAndGlobalListenerStillReceivesEvent() throws Exception {
+        try (Fixture fixture = new Fixture(Level.INFO)) {
+            IllegalStateException failure = new IllegalStateException("event listener failure");
+            List<Object> received = new ArrayList<>();
+            fixture.channel.subscribeEvent(event -> {
+                throw failure;
+            });
+            fixture.manager.subscribeEvent(PlayLoad::isEvent, event -> received.add(event.getEvent().getData()));
+
+            fixture.channel.fireEvent(String.class, "signal");
+            fixture.channel.whenEventsDelivered().get(3, java.util.concurrent.TimeUnit.SECONDS);
+
+            assertEquals(List.of("signal"), received);
+            fixture.assertFailure("event", failure);
         }
     }
 
@@ -146,6 +166,15 @@ public class SoContextLoggingTest {
             this.logger.setUseParentHandlers(false);
             this.logger.setLevel(level);
             this.logger.addHandler(this.handler);
+        }
+
+        private void assertFailure(String direction, Throwable failure) {
+            assertEquals(1, this.records.size());
+            LogRecord record = this.records.get(0);
+            assertEquals(this.logger.getName(), record.getLoggerName());
+            assertSame(failure, record.getThrown());
+            assertEquals(Level.SEVERE, record.getLevel());
+            assertTrue(record.getMessage().startsWith(direction + "(" + this.channel.getChannelId() + ") "), record::getMessage);
         }
 
         @Override

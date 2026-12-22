@@ -12,7 +12,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ObjectUtils;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtListen;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -56,11 +55,11 @@ public class SslProtocolTest extends AbstractSslTest {
             CountDownLatch dataReceived = new CountDownLatch(2);
             Queue<Object> serverRcvData = new ArrayDeque<>();
             Queue<Object> clientRcvData = new ArrayDeque<>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+            server.subscribe(PlayLoad::isInbound, d -> {
                 serverRcvData.offer(d.getData());
                 dataReceived.countDown();
             });
-            client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, d -> {
+            client.subscribe(PlayLoad::isInbound, d -> {
                 clientRcvData.offer(d.getData());
                 dataReceived.countDown();
             });

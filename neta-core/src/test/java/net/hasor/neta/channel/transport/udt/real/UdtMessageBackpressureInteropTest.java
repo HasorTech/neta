@@ -68,7 +68,7 @@ class UdtMessageBackpressureInteropTest {
         while (src.hasMore()) {
             UdtMessage message = src.takeMessage();
             try {
-                received.add(message.getByteBuf().asByteArray());
+                received.add(message.content().asByteArray());
             } finally {
                 message.release();
             }

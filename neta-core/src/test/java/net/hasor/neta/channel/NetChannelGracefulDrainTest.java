@@ -61,6 +61,7 @@ public class NetChannelGracefulDrainTest {
         try {
             VrtChannel channel = open(neta, gate);
             channel.sendData(body).get();
+            channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             assertEquals(1, body.refCnt());
 
             channel.closeNow();
@@ -82,7 +83,7 @@ public class NetChannelGracefulDrainTest {
         List<String> output = new ArrayList<>();
         try {
             VrtChannel channel = open(neta, gate);
-            channel.subscribe(payload -> payload.isOutbound() && payload.isSuccess(), SubscribeMode.SYNC, payload -> {
+            channel.subscribe(payload -> payload.isOutbound() && payload.isSuccess(), payload -> {
                 if (payload.getData() instanceof ByteBuf bytes) {
                     output.add(bytes.getString(bytes.readerIndex(), bytes.readableBytes(), StandardCharsets.US_ASCII));
                 }
@@ -168,9 +169,10 @@ public class NetChannelGracefulDrainTest {
         Gate gate = new Gate(view);
         try (CloseTaskProbe probe = new CloseTaskProbe()) {
             VrtChannel channel = probe.connect(initializer(gate), VrtSoConfig.asServer());
-            channel.subscribe(payload -> payload.isOutbound() && payload.isSuccess(), SubscribeMode.SYNC, payload -> {
+            List<String> delivered = new java.util.ArrayList<>();
+            channel.subscribe(payload -> payload.isOutbound() && payload.isSuccess(), payload -> {
                 if (payload.getData() instanceof ByteBuf bytes) {
-                    gate.events.add(bytes.getString(bytes.readerIndex(), bytes.readableBytes(), StandardCharsets.US_ASCII));
+                    delivered.add(bytes.getString(bytes.readerIndex(), bytes.readableBytes(), StandardCharsets.US_ASCII));
                 }
             });
             channel.sendData(body).get();
@@ -190,7 +192,9 @@ public class NetChannelGracefulDrainTest {
             }
 
             assertTrue(closing.isClosed());
-            assertEquals(List.of("body", "farewell", "closed"), gate.events);
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
+            assertEquals(List.of("body"), delivered);
+            assertEquals(List.of("farewell", "closed"), gate.events);
             assertEquals(0, body.refCnt());
         }
 

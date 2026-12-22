@@ -10,7 +10,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.data.ProtoQueue;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
@@ -119,7 +118,7 @@ class JsonCodecTest {
             var config = VrtSoConfig.asServer();
             config.setRcvSlotSize(1);
             var received = new ArrayList<JsonToken>();
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> received.add((JsonToken) p.getData()));
+            neta.subscribe(PlayLoad::isInbound, p -> received.add((JsonToken) p.getData()));
             var address = new VrtSocketAddress(1);
             VrtChannel channel = (VrtChannel) neta.connectSync(address, ctx -> ctx.nextDuplex(new JsonDuplex()), config);
             channel.receiveData(buf("[true,false] 123"));

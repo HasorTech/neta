@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -24,17 +25,17 @@ final class UdtLossRelay implements AutoCloseable {
         LOST_REOPEN
     }
 
-    private final    Mode           mode;
-    private final    CountDownLatch zeroCredit   = new CountDownLatch(1);
-    private final    CountDownLatch retriedFinal = new CountDownLatch(1);
-    private final    CountDownLatch reopened     = new CountDownLatch(1);
-    private final    long           forwardingDelayNanos;
-    private volatile boolean        arrivalRateAdvertised;
-    private volatile boolean        handshakeRetried;
-    private volatile boolean        retransmitted;
-    private volatile boolean        sentBeforeRetransmit;
-    private volatile boolean        reordered;
-    private volatile boolean        reopenDropped;
+    private final    Mode                    mode;
+    private final    CountDownLatch          zeroCredit         = new CountDownLatch(1);
+    private final    CompletableFuture<Void> handshakeForwarded = new CompletableFuture<>();
+    private final    CountDownLatch          reopened           = new CountDownLatch(1);
+    private final    long                    forwardingDelayNanos;
+    private volatile boolean                 arrivalRateAdvertised;
+    private volatile boolean                 droppedHandshake;
+    private volatile boolean                 retransmitted;
+    private volatile boolean                 sentBeforeRetransmit;
+    private volatile boolean                 reordered;
+    private volatile boolean                 reopenDropped;
 
     UdtLossRelay(int serverPort, Mode mode, long forwardingDelayNanos) throws IOException {
         this.mode = mode;
@@ -48,7 +49,7 @@ final class UdtLossRelay implements AutoCloseable {
     }
 
     boolean recovered() {
-        return this.mode == Mode.HANDSHAKE_LOSS || this.mode == Mode.FINAL_HANDSHAKE_LOSS ? this.handshakeRetried : this.retransmitted && this.reordered;
+        return this.mode == Mode.HANDSHAKE_LOSS || this.mode == Mode.FINAL_HANDSHAKE_LOSS ? this.handshakeForwarded.isDone() : this.retransmitted && this.reordered;
     }
 
     boolean sentBeforeRetransmit() {
@@ -67,8 +68,20 @@ final class UdtLossRelay implements AutoCloseable {
         return this.reopened.await(8, TimeUnit.SECONDS);
     }
 
-    boolean awaitRetriedFinal() throws InterruptedException {
-        return this.retriedFinal.await(8, TimeUnit.SECONDS);
+    void awaitHandshakeRetry(Process peer) throws Exception {
+        Object first = CompletableFuture.anyOf(this.handshakeForwarded, peer.onExit()).get(8, TimeUnit.SECONDS);
+        if (first instanceof Process exited) {
+            if (this.droppedHandshake && exited.exitValue() == Udt4JavaPeer.CONNECT_CLOCK_STEP) {
+                throw new ClockStep();
+            }
+            throw new AssertionError("UDT peer exited before handshake retry: " + exited.exitValue());
+        }
+    }
+
+    static final class ClockStep extends IOException {
+        ClockStep() {
+            super("Native client clock advanced before its first retransmission");
+        }
     }
 
     boolean reopenDropped() {
@@ -78,7 +91,6 @@ final class UdtLossRelay implements AutoCloseable {
     private void forward(SocketAddress server) {
         SocketAddress client = null;
         int lost = -1;
-        boolean responseLost = false;
         byte[] held = null;
         byte[] buffer = new byte[65535];
         try {
@@ -111,18 +123,16 @@ final class UdtLossRelay implements AutoCloseable {
                 if (this.forwardingDelayNanos > 0)
                     LockSupport.parkNanos(this.forwardingDelayNanos);
                 if (this.mode == Mode.HANDSHAKE_LOSS || this.mode == Mode.FINAL_HANDSHAKE_LOSS) {
-                    boolean selected = downstream && sequence == Integer.MIN_VALUE && (this.mode == Mode.HANDSHAKE_LOSS || packet.getLength() == 64 && header.getInt(36) == -1);
-                    if (selected) {
-                        if (!responseLost) {
-                            responseLost = true;
-                            continue;
-                        }
-                        this.handshakeRetried = true;
+                    int type = this.mode == Mode.HANDSHAKE_LOSS ? 1 : -1;
+                    boolean selected = downstream && sequence == Integer.MIN_VALUE && packet.getLength() == 64 && header.getInt(36) == type;
+                    if (selected && !this.droppedHandshake) {
+                        this.droppedHandshake = true;
+                        continue;
                     }
                     packet.setSocketAddress(downstream ? client : server);
                     this.socket.send(packet);
                     if (selected)
-                        this.retriedFinal.countDown();
+                        this.handshakeForwarded.complete(null);
                     continue;
                 }
                 if (!downstream && sequence >= 0 && lost == -1) {
