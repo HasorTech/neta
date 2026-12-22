@@ -7,8 +7,8 @@
  */
 package net.hasor.neta.channel.transport.sctp;
 import com.sun.nio.sctp.MessageInfo;
-import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * Represents one SCTP message, including both {@link MessageInfo} and the message body.
@@ -16,7 +16,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24
  */
-public class SctpMessage implements Release {
+public class SctpMessage implements ByteBufHolder {
     private final MessageInfo info;
     private final ByteBuf     byteBuf;
 
@@ -47,7 +47,8 @@ public class SctpMessage implements Release {
      * Return the message body buffer.
      * @return the message body data
      */
-    public ByteBuf getByteBuf() {
+    @Override
+    public ByteBuf content() {
         return this.byteBuf;
     }
 

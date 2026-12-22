@@ -585,6 +585,15 @@ class QuicSentPacketTracker {
         return count;
     }
 
+    /** Snapshot of outstanding packet numbers and their monotonic send times in milliseconds. */
+    synchronized Map<Long, Long> unackedSendTimesMillis(int level) {
+        Map<Long, Long> times = new LinkedHashMap<>();
+        for (SentPacketInfo packet : this.spaces[level].sentPackets) {
+            times.put(packet.packetNumber, packet.sentTime);
+        }
+        return times;
+    }
+
     synchronized int getPureAckHistoryCount(int level) {
         return this.spaces[level].pureAckPackets.size();
     }

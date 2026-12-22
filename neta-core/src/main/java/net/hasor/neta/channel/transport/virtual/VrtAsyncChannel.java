@@ -29,7 +29,7 @@ import net.hasor.neta.channel.*;
  *   write(...)
  *       -> pull SoSndData from the send queue
  *       -> wrap it as PlayLoadObject(channel, data, ...)
- *       -> context.trigger(playLoad)
+ *       -> VrtTransfer.playLoadDistribute(playLoad)
  *       -> VrtTransfer delivers the data to each linked VrtTransferLink
  * </pre>
  * <ul>
@@ -235,9 +235,15 @@ class VrtAsyncChannel implements AsyncChannel {
         }
 
         while (sndData.hasReadable()) {
-            Object data = sndData.transferTake();
+            Object data = sndData.takeOwned();
             PlayLoad playLoad = PlayLoadObject.of(vrtChannel, data, false, true);
-            this.context.trigger(playLoad);
+            try {
+                for (VrtTransfer transfer : vrtChannel.transfers) {
+                    transfer.playLoadDistribute(playLoad);
+                }
+            } finally {
+                this.context.publishVirtualOutput(playLoad);
+            }
         }
         sndData.completed();
     }

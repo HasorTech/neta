@@ -1,11 +1,11 @@
 package net.hasor.neta.channel.transport.udt;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /** A complete message with the order flag carried by UDT4. Owns its payload buffer. */
-public final class UdtMessage implements Release {
+public final class UdtMessage implements ByteBufHolder {
     static final  int     FIRST             = 0x80000000;
     static final  int     LAST              = 0x40000000;
     static final  int     ORDERED           = 0x20000000;
@@ -43,7 +43,8 @@ public final class UdtMessage implements Release {
         return this.deadline;
     }
 
-    public ByteBuf getByteBuf() {
+    @Override
+    public ByteBuf content() {
         return this.byteBuf;
     }
 

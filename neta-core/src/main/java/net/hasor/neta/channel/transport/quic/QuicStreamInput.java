@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel.transport.quic;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -27,7 +28,9 @@ final class QuicStreamInput {
     }
 
     QuicStreamReassembler forStream(long streamId) {
-        return this.streamReassemblers.computeIfAbsent(streamId, ignored -> new QuicStreamReassembler(this.streamPageBudget));
+        return this.streamReassemblers.computeIfAbsent(streamId, ignored -> {
+            return new QuicStreamReassembler(this.streamPageBudget);
+        });
     }
 
     QuicStreamReassembler get(long streamId) {
@@ -64,29 +67,35 @@ final class QuicStreamInput {
     }
 
     void deliver(long streamId, QuicStreamState state, QuicStreamReassembler reassembler, QuicStreamChannel stream) {
-        NetChannel target = connection.getSoConfig().isMessageMuxMode() ? connection.applicationChannel() : stream;
+        boolean multiplexed = connection.getSoConfig().isMessageMuxMode();
+        NetChannel target = multiplexed ? connection.applicationChannel() : stream;
         if (target == null) {
             return;
         }
+
         if (!state.deliveryActive.compareAndSet(false, true)) {
             this.receiveBacklog.block(streamId);
-            if (!state.deliveryActive.get()) {
-                if (connection.isClosed() || state.receiveFinished || state.receiveStopped || this.streamReassemblers.get(streamId) != reassembler) {
-                    this.receiveBacklog.remove(streamId);
-                } else if (!target.isReadBackpressured()) {
-                    resumePendingReads();
-                }
+            if (state.deliveryActive.get()) {
+                return;
+            }
+
+            // Delivery finished while this stream was being registered for a retry.
+            if (connection.isClosed() || state.receiveFinished || state.receiveStopped || this.streamReassemblers.get(streamId) != reassembler) {
+                this.receiveBacklog.remove(streamId);
+            } else if (!target.isReadBackpressured()) {
+                resumePendingReads();
             }
             return;
         }
 
+        CompletableFuture<Void> delivery = null;
         boolean stalled = false;
         boolean stopInput = false;
         try {
-            boolean sentFinalMessage = false;
+            boolean tls = connection.getHandshake().isSslEnabled();
             while (true) {
                 byte[] contiguous;
-                boolean messageFin = false;
+                boolean messageFin;
                 boolean early;
                 synchronized (target) {
                     if (target.isClose() || receiveAdmissionClosed(target)) {
@@ -96,99 +105,114 @@ final class QuicStreamInput {
                     if (target.isReadBackpressured()) {
                         this.receiveBacklog.block(streamId);
                         stalled = true;
-                        break;
+                        return;
                     }
+
                     synchronized (connection) {
                         if (connection.isClosed() || state.receiveFinished || state.receiveStopped) {
                             return;
                         }
+
                         early = reassembler.nextIsEarly();
                         contiguous = reassembler.readContiguous();
-                        if (contiguous != null && reassembler.isComplete() && early == reassembler.finIsEarly() && (connection.getHandshake().isSslEnabled() || connection.getSoConfig().isMessageMuxMode())) {
+                        boolean complete = reassembler.isComplete();
+                        if (contiguous == null && !complete) {
+                            break;
+                        }
+
+                        // A standalone FIN carries its own 0-RTT flag. Coalesce only matching fragments.
+                        if (contiguous == null) {
+                            early = reassembler.finIsEarly();
                             messageFin = true;
-                            if (connection.getHandshake().isSslEnabled()) {
-                                connection.settleReceiveDirection(state, state.finalSize);
-                            }
+                        } else {
+                            messageFin = complete && early == reassembler.finIsEarly() && (tls || multiplexed);
+                        }
+                        if (messageFin && tls) {
+                            connection.settleReceiveDirection(state, state.finalSize);
                         }
                     }
-                    if (contiguous == null) {
-                        break;
+
+                    ByteBuf buffer = ByteBuf.EMPTY;
+                    if (contiguous != null) {
+                        buffer = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(contiguous.length);
+                        buffer.writeBytes(contiguous);
+                        buffer.markWriter();
                     }
-                    ByteBuf buffer = ByteBufUtils.DEFAULT_ALLOCATOR.buffer(contiguous.length);
-                    buffer.writeBytes(contiguous);
-                    buffer.markWriter();
-                    connection.getContext().notifyRcvChannelData(target.getChannelId(), QuicMessage.received(streamId, buffer, messageFin, early));
+                    QuicMessage msg = QuicMessage.received(streamId, buffer, messageFin, early);
+                    connection.getContext().notifyRcvChannelData(target.getChannelId(), msg);
                 }
+
                 // The nested receive defers output while the channel monitor is held.
                 connection.getContext().notifyRcvChannelData(target.getChannelId());
-                if (connection.getHandshake().isSslEnabled()) {
+                if (messageFin) {
+                    if (stream != null || tls) {
+                        finishStreamInput(state, stream);
+                    }
+                    if (this.streamReassemblers.remove(streamId, reassembler)) {
+                        reassembler.close();
+                    }
+                    break;
+                }
+
+                if (tls) {
                     synchronized (connection) {
                         if (!state.receiveFinished && !state.receiveStopped) {
                             connection.releaseReceiveCredit(state, contiguous.length);
                         }
                     }
                 }
-                if (messageFin) {
-                    sentFinalMessage = true;
-                    break;
+                if (!multiplexed) {
+                    continue;
                 }
-                if (connection.getSoConfig().isMessageMuxMode() && reassembler.hasContiguous()) {
+
+                if (tls) {
+                    // Allow the subscription to stop this stream before its next chunk.
+                    var published = target.whenEventsDelivered();
+                    if (!published.isDone()) {
+                        delivery = published;
+                        return;
+                    }
+                }
+
+                if (reassembler.hasContiguous()) {
                     this.receiveBacklog.block(streamId);
                     stalled = true;
-                    break;
+                    return;
                 }
             }
-
-            if (!stalled && !stopInput && reassembler.isComplete()) {
-                boolean notified = sentFinalMessage;
-                if (!notified) {
-                    synchronized (target) {
-                        if (target.isClose() || receiveAdmissionClosed(target)) {
-                            stopInput = true;
-                        } else if (target.isReadBackpressured()) {
-                            this.receiveBacklog.block(streamId);
-                            stalled = true;
-                        } else {
-                            synchronized (connection) {
-                                if (connection.isClosed() || state.receiveFinished || state.receiveStopped) {
-                                    return;
-                                }
-                                if (connection.getHandshake().isSslEnabled()) {
-                                    connection.settleReceiveDirection(state, state.finalSize);
-                                }
-                            }
-                            connection.getContext().notifyRcvChannelData(target.getChannelId(), QuicMessage.received(streamId, ByteBuf.EMPTY, true, reassembler.finIsEarly()));
-                            notified = true;
-                        }
-                    }
-                    if (notified) {
-                        connection.getContext().notifyRcvChannelData(target.getChannelId());
-                    }
-                }
-                if (notified) {
-                    if (stream != null || connection.getHandshake().isSslEnabled()) {
-                        finishStreamInput(state, stream);
-                    }
-                    if (this.streamReassemblers.remove(streamId, reassembler)) {
-                        reassembler.close();
-                    }
-                }
-            }
-            if (!stalled) {
-                this.receiveBacklog.remove(streamId);
-            }
+            this.receiveBacklog.remove(streamId);
         } finally {
-            state.deliveryActive.set(false);
-            if (stopInput && !connection.isClosed() && !state.receiveFinished && !state.receiveStopped) {
-                connection.stopStreamReceive(streamId, 0, null);
-            } else if (stalled || this.receiveBacklog.isBlocked(streamId)) {
-                // A consumer can free a slot between the full check and wait registration.
-                if (!target.isReadBackpressured()) {
-                    resumePendingReads();
+            if (delivery != null) {
+                delivery.thenRun(() -> resumeAfterCallback(streamId, state, reassembler, target));
+            } else {
+                state.deliveryActive.set(false);
+                boolean receiveOpen = !connection.isClosed() && !state.receiveFinished && !state.receiveStopped;
+                if (stopInput && receiveOpen) {
+                    connection.stopStreamReceive(streamId, 0, null);
+                } else if (stalled || this.receiveBacklog.isBlocked(streamId)) {
+                    // A consumer can free a slot between the full check and wait registration.
+                    if (!target.isReadBackpressured()) {
+                        resumePendingReads();
+                    }
+                } else if (receiveOpen && this.streamReassemblers.get(streamId) == reassembler && //
+                        (reassembler.hasContiguous() || reassembler.isComplete())) {
+                    connection.getContext().submitSoTask(new SimpleTask(() -> {
+                        deliver(streamId, state, reassembler, stream);
+                    }), null).onFailed(failure -> {
+                        IOUtils.closeQuietly(connection);
+                    });
                 }
-            } else if (!connection.isClosed() && !state.receiveFinished && !state.receiveStopped && this.streamReassemblers.get(streamId) == reassembler && (reassembler.hasContiguous() || reassembler.isComplete())) {
-                connection.getContext().submitSoTask(new SimpleTask(() -> deliver(streamId, state, reassembler, stream)), null).onFailed(failure -> IOUtils.closeQuietly(connection));
             }
+        }
+    }
+
+    private void resumeAfterCallback(long streamId, QuicStreamState state, QuicStreamReassembler reassembler, NetChannel target) {
+        if (!connection.isClosed() && !state.receiveFinished && !state.receiveStopped && this.streamReassemblers.get(streamId) == reassembler && (reassembler.hasContiguous() || reassembler.isComplete())) {
+            this.receiveBacklog.block(streamId);
+        }
+        state.deliveryActive.set(false);
+        if (!target.isReadBackpressured()) {
+            resumePendingReads();
         }
     }
 

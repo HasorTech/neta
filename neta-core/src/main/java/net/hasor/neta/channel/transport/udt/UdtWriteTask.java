@@ -73,7 +73,7 @@ final class UdtWriteTask extends DefaultSoTask {
             ordered = message.isOrdered();
             this.expires = message.getTimeToLiveMs() >= 0;
             this.deadline = message.deadline();
-            buffer = message.getByteBuf();
+            buffer = message.content();
         } else if (value instanceof ByteBuf body) {
             buffer = body;
         } else {

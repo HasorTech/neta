@@ -188,7 +188,7 @@ public class QuicStreamChannel extends NetChannel implements SoSubChannel {
     public Future<QuicChannel> sendRawData(byte[] data) {
         BasicFuture<QuicChannel> future = new BasicFuture<>();
         try {
-            this.sendEncoded(new Object[] { data.clone() }).onFinal(sent -> {
+            this.sendOrderedBytes(data).onFinal(sent -> {
                 if (sent.isCancelled()) {
                     future.cancel();
                 } else if (sent.getCause() != null) {

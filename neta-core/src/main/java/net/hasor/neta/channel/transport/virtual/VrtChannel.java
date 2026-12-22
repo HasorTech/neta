@@ -7,6 +7,7 @@
  */
 package net.hasor.neta.channel.transport.virtual;
 import java.io.IOException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import net.hasor.cobble.ArrayUtils;
 import net.hasor.neta.channel.*;
 
@@ -20,7 +21,8 @@ import net.hasor.neta.channel.*;
  * @version : 2023-09-24
  */
 public class VrtChannel extends AbstractVrtChannel {
-    private static final Object[] EMPTY_OBJECTS = new Object[0];
+    final                CopyOnWriteArrayList<VrtTransfer> transfers     = new CopyOnWriteArrayList<>();
+    private static final Object[]                          EMPTY_OBJECTS = new Object[0];
 
     /**
      * Create a virtual channel.

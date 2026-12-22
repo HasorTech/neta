@@ -79,7 +79,7 @@ class SctpWriteTask extends DefaultSoTask {
 
         if (this.sendData != null) {
             try {
-                ByteBuf payload = this.sendData.getByteBuf();
+                ByteBuf payload = this.sendData.content();
                 int readable = payload.readableBytes();
                 if (this.sndSwapBuf.capacity() < readable) {
                     this.sndSwapBuf = ByteBuffer.allocate(readable);

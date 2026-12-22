@@ -11,7 +11,6 @@ import java.net.SocketException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Predicate;
 import net.hasor.cobble.CollectionUtils;
 import net.hasor.cobble.ExceptionUtils;
 import net.hasor.cobble.NumberUtils;
@@ -21,22 +20,20 @@ import net.hasor.neta.channel.*;
 
 /**
  * Route outbound payloads between linked virtual channels.
- * <p>This type is the core in-memory transport bus in the virtual package. It subscribes to
- * {@link PlayLoad} objects published by the shared {@link SoContext}, finds all
+ * <p>This type is the core in-memory transport bus in the virtual package. It finds all
  * {@link VrtTransferLink} instances associated with the source channel, optionally simulates packet
  * loss, and then hands the payload to target channels after conversion and batching.
  * <p><b>Data path:</b>
  * <pre>
  *   sender NetChannel.sendData(...)
  *       -> VrtAsyncChannel.write(...)
- *       -> context.trigger(PlayLoad)
- *       -> VrtTransfer subscription callback
- *       -> distributeMap[sourceChannelId]
+ *       -> VrtTransfer.playLoadDistribute(...)
+ *       -> distributeMap[sourceChannel]
  *       -> VrtTransferLink.cacheQueue/tempQueue
  *       -> target.onReceive(...)
  * </pre>
  * <ul>
- *   <li><b>Link scope:</b> the routing table is indexed by source channel ID, and each source
+ *   <li><b>Link scope:</b> the routing table is indexed by source channel, and each source
  *       channel can fan out to multiple target links.</li>
  *   <li><b>Conversion:</b> {@link #duplicate()} creates per-receiver copies of {@link ByteBuf}
  *       payloads, while {@link #direct()} forwards references as-is.</li>
@@ -57,12 +54,12 @@ public class VrtTransfer {
         RANDOM = new Random(System.currentTimeMillis());
     }
 
-    private final    NetManager                       manager;
-    private final    Map<Long, List<VrtTransferLink>> distributeMap;
-    private final    boolean                          asynchronous;
-    private volatile SubscribeHolder                  subscribeHolder;
-    private volatile int                              batchSize;
-    private volatile int                              lossRate;
+    private final    NetManager                             manager;
+    private final    Map<VrtChannel, List<VrtTransferLink>> distributeMap;
+    private final    boolean                                asynchronous;
+    private volatile boolean                                closed;
+    private volatile int                                    batchSize;
+    private volatile int                                    lossRate;
 
     /**
      * Create a synchronous virtual transport object.
@@ -83,7 +80,6 @@ public class VrtTransfer {
         this.asynchronous = asynchronous;
         this.batchSize = 1;
         this.lossRate = 0;
-        this.subscribeHolder = this.manager.getContext().subscribe(this.playLoadFilter(), SubscribeMode.SYNC, this::playLoadDistribute);
     }
 
     /**
@@ -179,45 +175,35 @@ public class VrtTransfer {
     }
 
     /**
-     * Close the current virtual transport and release its subscription and routing table.
+     * Close the current virtual transport and release its routing table.
      */
     public void close() {
-        SubscribeHolder holder;
         List<List<VrtTransferLink>> removed;
         synchronized (this) {
-            holder = this.subscribeHolder;
-            if (holder == null) {
+            if (this.closed) {
                 return;
             }
 
-            this.subscribeHolder = null;
+            this.closed = true;
+            this.distributeMap.keySet().forEach(channel -> channel.transfers.remove(this));
             removed = new ArrayList<>(this.distributeMap.values());
             this.distributeMap.clear();
         }
 
-        holder.unSubscribe();
         removed.forEach(links -> links.forEach(VrtTransferLink::close));
-    }
-
-    /**
-     * Create the filter used to select forwardable payloads.
-     * @return the payload filter
-     */
-    private Predicate<PlayLoad> playLoadFilter() {
-        return playLoad -> playLoad.isOutbound() && this.distributeMap.containsKey(playLoad.getSource().getChannelId());
     }
 
     /**
      * Distribute one payload to all target links associated with the source channel.
      * @param playLoad the payload to distribute
      */
-    private void playLoadDistribute(PlayLoad playLoad) {
-        if (this.subscribeHolder == null) {
+    void playLoadDistribute(PlayLoad playLoad) {
+        if (this.closed) {
             return;
         }
 
         long srcChannelId = playLoad.getSource().getChannelId();
-        List<VrtTransferLink> linkList = this.distributeMap.get(srcChannelId);
+        List<VrtTransferLink> linkList = this.distributeMap.get(playLoad.getSource());
         if (CollectionUtils.isEmpty(linkList)) {
             return;
         }
@@ -278,15 +264,16 @@ public class VrtTransfer {
         long targetId = to.getChannelId();
         boolean first;
         synchronized (this) {
-            if (this.subscribeHolder == null) {
+            if (this.closed) {
                 throw new SocketException("VrtTransfer is closed.");
             }
 
-            List<VrtTransferLink> links = this.distributeMap.get(sourceId);
+            List<VrtTransferLink> links = this.distributeMap.get(from);
             first = links == null;
             if (first) {
                 links = new CopyOnWriteArrayList<>();
-                this.distributeMap.put(sourceId, links);
+                this.distributeMap.put(from, links);
+                from.transfers.add(this);
             } else if (links.stream().anyMatch(l -> l.target.getChannelId() == targetId)) {
                 throw new SocketException("link " + sourceId + " -> " + targetId + " already exists");
             }
@@ -296,16 +283,17 @@ public class VrtTransfer {
 
         // A channel that has already closed may run its callback immediately.
         if (first) {
-            from.onClose(channel -> this.removeSource(sourceId));
+            from.onClose(channel -> this.removeSource(from));
         }
 
-        to.onClose(channel -> this.removeLink(sourceId, targetId));
+        to.onClose(channel -> this.removeLink(from, targetId));
     }
 
-    private void removeSource(long sourceId) {
+    private void removeSource(VrtChannel from) {
         List<VrtTransferLink> removed;
         synchronized (this) {
-            removed = this.distributeMap.remove(sourceId);
+            from.transfers.remove(this);
+            removed = this.distributeMap.remove(from);
         }
 
         if (removed != null) {
@@ -318,7 +306,7 @@ public class VrtTransfer {
      * @param from the source channel
      * @param to the target channel
      */
-    private void removeLink(long from, long to) {
+    private void removeLink(VrtChannel from, long to) {
         List<VrtTransferLink> links = this.distributeMap.get(from);
         if (links != null) {
             for (VrtTransferLink link : links) {

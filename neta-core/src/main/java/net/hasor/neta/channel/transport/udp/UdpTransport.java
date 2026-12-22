@@ -15,7 +15,6 @@ import java.nio.channels.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.hasor.cobble.io.IOUtils;
@@ -27,22 +26,22 @@ import net.hasor.neta.internal.natives.udp.NativeUdpPacketInfo;
 
 /**
  * Shared datagram I/O engine for UDP and UDP-based protocols.
- * The manager's selector reads into one direct buffer per socket. The worker borrows
- * that buffer until the protocol callback returns, then restores read interest.
+ * The selector fills a bounded ring. One worker at a time delivers each socket's
+ * datagrams in receive order, retaining the slots until their callbacks return.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2026-02-21
  */
 public class UdpTransport implements Closeable {
     private static final ConcurrentMap<DatagramChannel, NativeUdpPacketInfo> packetInfoChannels = new ConcurrentHashMap<>();
-    private static final int                                                 RECEIVE_IDLE       = 0;
-    private static final int                                                 RECEIVE_ACTIVE     = 1;
-    private static final int                                                 RECEIVE_CLOSED     = 2;
+    private static final int                                                 BATCH_SIZE         = 16;
+    private static final int                                                 RECEIVE_BUDGET     = 256 * 1024;
     private final        DatagramChannel                                     channel;
     private volatile     ReceiveLoop                                         loop;
     private final        SoContextService                                    context;
-    private final        ByteBuffer                                          receiveBuffer;
+    private final        int                                                 packetSize;
+    private final        Packet[]                                            packets;
     private final        Object                                              taskOwner;
-    private final        AtomicInteger                                       receiveState       = new AtomicInteger(RECEIVE_IDLE);
+    private volatile     boolean                                             closed;
     private volatile     SocketAddress                                       localAddress;
     private volatile     NativeUdpPacketInfo                                 packetInfo;
     private volatile     int                                                 selectorPollMs     = 100;
@@ -55,7 +54,7 @@ public class UdpTransport implements Closeable {
      * @param taskOwner the task owner
      * @throws IOException if an I/O error occurs during initialization
      */
-    private UdpTransport(DatagramChannel channel, SoContextService context, int receiveBufferSize, Object taskOwner) throws IOException {
+    UdpTransport(DatagramChannel channel, SoContextService context, int receiveBufferSize, Object taskOwner) throws IOException {
         if (receiveBufferSize <= 0) {
             throw new IllegalArgumentException("Receive packet size must be positive");
         }
@@ -63,7 +62,8 @@ public class UdpTransport implements Closeable {
         this.channel = channel;
         this.localAddress = channel.getLocalAddress();
         this.context = context;
-        this.receiveBuffer = ByteBuffer.allocateDirect(receiveBufferSize);
+        this.packetSize = receiveBufferSize;
+        this.packets = new Packet[Math.max(1, Math.min(2 * BATCH_SIZE, RECEIVE_BUDGET / receiveBufferSize))];
         this.taskOwner = taskOwner;
     }
 
@@ -212,11 +212,11 @@ public class UdpTransport implements Closeable {
     /** Start the receive loop with both endpoints of every datagram. */
     public void startAddressedReceiveLoop(AddressedDatagramReceiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
         ReceiveLoop receive = new ReceiveLoop(receiver, exitSignal, onClose, onError);
-        synchronized (this.receiveState) {
+        synchronized (this.packets) {
             if (this.loop != null) {
                 throw new IllegalStateException("UDP receive loop already started");
             }
-            if (this.receiveState.get() == RECEIVE_CLOSED) {
+            if (this.closed) {
                 this.context.dispatchReceive(onClose);
                 return;
             }
@@ -232,14 +232,47 @@ public class UdpTransport implements Closeable {
         }
     }
 
+    /** Read one datagram into a borrowed slot before the receive loop publishes it. */
+    boolean receivePacket(Packet packet) throws IOException {
+        packet.data.clear();
+        NativeUdpPacketInfo backend = packetInfo;
+        if (backend != null) {
+            packet.remote = null;
+            backend.receive(channel, packet.data, packet::onDatagram);
+        } else {
+            packet.local = localAddress;
+            packet.remote = channel.receive(packet.data);
+            packet.data.flip();
+        }
+        return packet.remote != null;
+    }
+
+    static final class Packet {
+        final   ByteBuffer    data;
+        private SocketAddress local;
+        private SocketAddress remote;
+
+        Packet(int size) {
+            this.data = ByteBuffer.allocateDirect(size);
+        }
+
+        private void onDatagram(SocketAddress local, SocketAddress remote, ByteBuffer data) {
+            this.local = local;
+            this.remote = remote;
+        }
+    }
+
     private final class ReceiveLoop extends DefaultSoTask implements Consumer<SelectionKey> {
         private final AddressedDatagramReceiver receiver;
         private final BooleanSupplier           exitSignal;
         private final Runnable                  onClose;
         private final Consumer<IOException>     onError;
-        private       SelectionKey              key;
-        private       SocketAddress             local;
-        private       SocketAddress             remote;
+        // Guarded by packets. The count includes slots currently borrowed by the worker.
+        private       SelectionKey              paused;
+        private       int                       head;
+        private       int                       count;
+        private       boolean                   draining;
+        private       boolean                   releaseOnReturn;
 
         ReceiveLoop(AddressedDatagramReceiver receiver, BooleanSupplier exitSignal, Runnable onClose, Consumer<IOException> onError) {
             this.receiver = receiver;
@@ -260,67 +293,106 @@ public class UdpTransport implements Closeable {
 
         @Override
         public void accept(SelectionKey ready) {
-            if (!receiveState.compareAndSet(RECEIVE_IDLE, RECEIVE_ACTIVE)) {
-                return;
-            }
-            boolean handedOff = false;
-            try {
-                this.key = ready;
-                ready.interestOps(0);
-                receiveBuffer.clear();
-                this.remote = null;
-                NativeUdpPacketInfo backend = packetInfo;
-                if (backend != null) {
-                    backend.receive(channel, receiveBuffer, this::onDatagram);
-                } else {
-                    this.local = localAddress;
-                    this.remote = channel.receive(receiveBuffer);
-                    receiveBuffer.flip();
+            IOException error = null;
+            boolean submit;
+            synchronized (packets) {
+                if (closed || this.paused != null) {
+                    return;
                 }
-                if (this.remote != null) {
-                    handedOff = context.dispatchReceive(this::deliver);
-                    if (!handedOff) {
-                        IOUtils.closeQuietly(UdpTransport.this);
+                try {
+                    // Limit each selector turn so a busy socket cannot monopolize I/O.
+                    int limit = Math.min(BATCH_SIZE, packets.length - this.count);
+                    for (int i = 0; i < limit; i++) {
+                        if (!this.readPacket((this.head + this.count) % packets.length)) {
+                            break;
+                        }
+                        this.count++;
                     }
+                    if (this.count == packets.length) {
+                        ready.interestOps(0);
+                        this.paused = ready;
+                    }
+                } catch (IOException failure) {
+                    error = failure;
+                } catch (CancelledKeyException ignored) {
+                    // The underlying channel was closed externally.
                 }
-            } catch (IOException failure) {
-                if (isOpen()) {
-                    this.onError.accept(failure);
+                submit = this.count > 0 && !this.draining;
+                if (submit) {
+                    this.draining = true;
                 }
-            } finally {
-                if (!handedOff) {
-                    this.finishReceive();
-                }
+            }
+            if (submit) {
+                this.dispatch();
+            }
+            if (error != null && isOpen()) {
+                this.onError.accept(error);
             }
         }
 
-        private void onDatagram(SocketAddress local, SocketAddress remote, ByteBuffer data) {
-            this.local = local;
-            this.remote = remote;
+        private boolean readPacket(int index) throws IOException {
+            Packet packet = packets[index];
+            if (packet == null) {
+                packet = new Packet(packetSize);
+                packets[index] = packet;
+            }
+            return receivePacket(packet);
+        }
+
+        private void dispatch() {
+            if (!context.dispatchReceive(this::deliver)) {
+                IOUtils.closeQuietly(UdpTransport.this);
+                this.finishBatch(0);
+            }
         }
 
         private void deliver() {
+            int size;
+            synchronized (packets) {
+                size = Math.min(BATCH_SIZE, this.count);
+            }
+            int consumed = 0;
             try {
-                if (isOpen() && !this.exitSignal.getAsBoolean()) {
-                    this.receiver.onDatagram(this.local, this.remote, receiveBuffer);
+                while (consumed < size && isOpen() && !this.exitSignal.getAsBoolean()) {
+                    Packet packet = packets[(this.head + consumed++) % packets.length];
+                    try {
+                        this.receiver.onDatagram(packet.local, packet.remote, packet.data);
+                    } catch (Exception failure) {
+                        this.onError.accept(failure instanceof IOException io ? io : new IOException("receive loop error", failure));
+                    }
                 }
-            } catch (Exception failure) {
-                this.onError.accept(failure instanceof IOException io ? io : new IOException("receive loop error", failure));
             } finally {
-                this.finishReceive();
+                if (consumed < size) {
+                    IOUtils.closeQuietly(UdpTransport.this);
+                }
+                this.finishBatch(consumed);
             }
         }
 
-        private void finishReceive() {
-            if (receiveState.compareAndSet(RECEIVE_ACTIVE, RECEIVE_IDLE)) {
-                try {
-                    this.key.interestOps(SelectionKey.OP_READ);
-                    this.key.selector().wakeup();
-                } catch (CancelledKeyException ignored) {
-                    // Closed while returning the buffer.
+        private void finishBatch(int consumed) {
+            boolean submit;
+            boolean release;
+            synchronized (packets) {
+                this.count -= consumed;
+                // Sparse traffic keeps reusing the first slots without growing the ring.
+                this.head = this.count == 0 ? 0 : (this.head + consumed) % packets.length;
+                if (this.paused != null && !closed) {
+                    try {
+                        this.paused.interestOps(SelectionKey.OP_READ);
+                        this.paused.selector().wakeup();
+                    } catch (CancelledKeyException ignored) {
+                        // Closed while returning the slots.
+                    }
+                    this.paused = null;
                 }
-            } else {
-                releaseReceiveBuffer();
+                submit = !closed && this.count > 0;
+                this.draining = submit;
+                release = this.releaseOnReturn;
+            }
+            if (submit) {
+                this.dispatch();
+            } else if (release) {
+                releaseReceiveBuffers();
             }
         }
     }
@@ -348,7 +420,7 @@ public class UdpTransport implements Closeable {
      * @return true if it is open
      */
     public boolean isOpen() {
-        return this.receiveState.get() != RECEIVE_CLOSED && this.channel.isOpen();
+        return !this.closed && this.channel.isOpen();
     }
 
     /**
@@ -357,13 +429,11 @@ public class UdpTransport implements Closeable {
      */
     @Override
     public void close() throws IOException {
-        // Once closed, no new receive can borrow the buffer. An active callback releases it on return.
-        int previous;
-        synchronized (this.receiveState) {
-            previous = this.receiveState.getAndSet(RECEIVE_CLOSED);
-        }
-        if (previous == RECEIVE_CLOSED) {
-            return;
+        synchronized (this.packets) {
+            if (this.closed) {
+                return;
+            }
+            this.closed = true;
         }
 
         synchronized (this.channel) {
@@ -381,16 +451,24 @@ public class UdpTransport implements Closeable {
             }
         }
 
-        if (previous == RECEIVE_IDLE) {
-            this.releaseReceiveBuffer();
+        synchronized (this.packets) {
+            if (this.loop != null && this.loop.draining) {
+                this.loop.releaseOnReturn = true;
+                return;
+            }
         }
+        this.releaseReceiveBuffers();
     }
 
-    private void releaseReceiveBuffer() {
+    private void releaseReceiveBuffers() {
         if (ByteBufUtils.CLEANER != null) {
-            try {
-                ByteBufUtils.CLEANER.freeDirectBuffer(this.receiveBuffer);
-            } catch (Exception ignored) {
+            for (Packet packet : this.packets) {
+                if (packet != null) {
+                    try {
+                        ByteBufUtils.CLEANER.freeDirectBuffer(packet.data);
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }
         ReceiveLoop receive = this.loop;

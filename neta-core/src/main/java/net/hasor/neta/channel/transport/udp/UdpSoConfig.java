@@ -13,7 +13,7 @@ import net.hasor.neta.channel.SoConfig;
  * <p>In the current implementation, these settings control:
  * <ul>
  *   <li>local destination tracking for wildcard listeners via {@link #setPacketInfoEnabled(boolean)}</li>
- *   <li>the size of the receive packet buffer per transport instance via {@code rcvPacketSize}</li>
+ *   <li>the size of each datagram buffer via {@code rcvPacketSize}</li>
  *   <li>whether {@link UdpAsyncClientChannel} ignores datagrams that do not come from the
  *       configured remote peer via {@code rcvRemoteOnly}</li>
  *   <li>the retry policy used by {@link AbstractUdpWriteTask} when one datagram send cannot make
@@ -21,7 +21,7 @@ import net.hasor.neta.channel.SoConfig;
  * </ul>
  * <p>The buffer fields inherited from {@link SoConfig} are still mapped to operating-system socket
  * options through {@link UdpSoConfigUtils}. The logical receive-packet size resolved by
- * {@link UdpSoConfigUtils#getRcvPacketSize(UdpSoConfig)} determines the capacity of the shared
+ * {@link UdpSoConfigUtils#getRcvPacketSize(UdpSoConfig)} determines the capacity of each
  * receive buffer used by {@link UdpTransport}.
  * @author 赵永春 (zyc@hasor.net)
  * @version : 2023-09-24

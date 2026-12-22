@@ -6,9 +6,9 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.transport.quic;
-import net.hasor.cobble.function.Release;
 import net.hasor.cobble.ref.RecycleObjectPool;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /**
  * QUIC stream fragment delivered on a stream subchannel or on the connection in {@link QuicChannelMode#CHANNEL} mode.
@@ -19,7 +19,7 @@ import net.hasor.neta.bytebuf.ByteBuf;
  * send completes or fails.
  * @author 赵永春 (zyc@hasor.net)
  */
-public class QuicMessage implements Release {
+public class QuicMessage implements ByteBufHolder {
     private static final RecycleObjectPool<QuicMessage> RECYCLER = new RecycleObjectPool<>(//
             QuicMessage::new, message -> message.priority = 3, QuicMessage::onRecycle);
     private              long                           streamId;
@@ -71,14 +71,8 @@ public class QuicMessage implements Release {
     /**
      * Returns the message body.
      */
+    @Override
     public ByteBuf content() {
-        return this.byteBuf;
-    }
-
-    /**
-     * Alias of {@link #content()} for consistency with SCTP message APIs.
-     */
-    public ByteBuf getByteBuf() {
         return this.byteBuf;
     }
 

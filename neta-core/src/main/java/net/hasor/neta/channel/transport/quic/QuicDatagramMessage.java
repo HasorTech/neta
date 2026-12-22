@@ -1,9 +1,9 @@
 package net.hasor.neta.channel.transport.quic;
-import net.hasor.cobble.function.Release;
 import net.hasor.neta.bytebuf.ByteBuf;
+import net.hasor.neta.bytebuf.ByteBufHolder;
 
 /** One unreliable QUIC DATAGRAM write with its relative send priority. */
-public final class QuicDatagramMessage implements Release {
+public final class QuicDatagramMessage implements ByteBufHolder {
     private       ByteBuf content;
     private final boolean earlyData;
     private       int     priority = 3;
@@ -37,6 +37,7 @@ public final class QuicDatagramMessage implements Release {
         return this.priority;
     }
 
+    @Override
     public ByteBuf content() {
         return this.content;
     }
