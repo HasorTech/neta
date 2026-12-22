@@ -12,7 +12,10 @@ import java.util.concurrent.TimeUnit;
 import com.sun.nio.sctp.MessageInfo;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.transport.sctp.SctpMessage;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 
@@ -29,10 +32,10 @@ public class PayloadProtocolExample {
         try (NetManager server = new NetManager(); NetManager client = new NetManager()) {
             var config = SctpProvider.newConfig();
             var inbox = new LinkedBlockingQueue<String>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            server.subscribe(PlayLoad::isInbound, payload -> {
                 SctpMessage message = (SctpMessage) payload.getData();
                 try {
-                    ByteBuf data = message.getByteBuf();
+                    ByteBuf data = message.content();
                     int protocol = message.getInfo().payloadProtocolID();
                     if (protocol == 1) {
                         inbox.offer("文本 " + data.readString(data.readableBytes(), StandardCharsets.US_ASCII));

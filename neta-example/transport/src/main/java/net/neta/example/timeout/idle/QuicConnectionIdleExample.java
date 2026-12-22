@@ -10,7 +10,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicIdleTimeoutException;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
@@ -40,7 +39,7 @@ public class QuicConnectionIdleExample {
             long start = System.nanoTime();
             connection.subscribe(message -> {
                 return message.getError() instanceof QuicIdleTimeoutException;
-            }, SubscribeMode.SYNC, message -> {
+            }, message -> {
                 System.out.println("连接空闲超时 " + message.getError());
             });
 

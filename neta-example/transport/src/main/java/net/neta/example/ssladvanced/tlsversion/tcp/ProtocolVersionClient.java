@@ -11,10 +11,12 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -25,7 +27,7 @@ public class ProtocolVersionClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     var ssl = handshake.context();
@@ -33,14 +35,18 @@ public class ProtocolVersionClient {
                 }
             });
 
-            connect(neta, 9112, SslProtocol.TLS_v1_3);
-            connect(neta, 10112, SslProtocol.TLS_v1_2);
+            var channels = new ArrayList<NetChannel>();
+            channels.add(connect(neta, 9112, SslProtocol.TLS_v1_3));
+            channels.add(connect(neta, 10112, SslProtocol.TLS_v1_2));
 
             System.in.read();
+            for (NetChannel channel : channels) {
+                channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
-    private static void connect(NetManager neta, int port, String version) throws Exception {
+    private static NetChannel connect(NetManager neta, int port, String version) throws Exception {
         var address = new InetSocketAddress("127.0.0.1", port);
         SslConfig sslConfig = createSslConfig(version);
         TcpSoConfig soConfig = TcpProvider.newConfig();
@@ -51,7 +57,7 @@ public class ProtocolVersionClient {
         };
 
         System.out.println("connecting to " + address + ", configured TLS version = " + version);
-        neta.connectSync(address, initializer, soConfig);
+        return neta.connectSync(address, initializer, soConfig);
     }
 
     private static SslConfig createSslConfig(String version) throws GeneralSecurityException, IOException {

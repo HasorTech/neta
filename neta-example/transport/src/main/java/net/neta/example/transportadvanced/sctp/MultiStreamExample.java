@@ -38,7 +38,7 @@ public class MultiStreamExample {
             channel.subscribe(PlayLoad::isInbound, payload -> {
                 SctpMessage message = (SctpMessage) payload.getData();
                 try {
-                    ByteBuf data = message.getByteBuf();
+                    ByteBuf data = message.content();
                     String text = data.readString(data.readableBytes(), StandardCharsets.UTF_8);
                     replies.offer(message.getInfo().streamNumber() + ":" + text);
                 } finally {
@@ -79,7 +79,7 @@ public class MultiStreamExample {
             try {
                 NetChannel channel = (NetChannel) payload.getSource();
                 int stream = message.getInfo().streamNumber();
-                ByteBuf data = message.getByteBuf();
+                ByteBuf data = message.content();
                 send(channel, stream, data.readString(data.readableBytes(), StandardCharsets.UTF_8));
             } finally {
                 message.release();

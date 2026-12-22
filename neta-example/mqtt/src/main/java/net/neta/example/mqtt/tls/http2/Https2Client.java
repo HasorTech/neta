@@ -56,7 +56,7 @@ public class Https2Client {
         //
         try (NetManager neta = new NetManager()) {
             var replies = new ArrayBlockingQueue<String>(1);
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttPubAckMessage ack) {

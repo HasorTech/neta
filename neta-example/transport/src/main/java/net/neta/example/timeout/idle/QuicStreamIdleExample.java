@@ -12,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -43,7 +42,7 @@ public class QuicStreamIdleExample {
             var timeouts = new ArrayBlockingQueue<Throwable>(1);
             a.subscribe(message -> {
                 return message.getError() instanceof QuicIdleTimeoutException;
-            }, SubscribeMode.SYNC, message -> {
+            }, message -> {
                 timeouts.offer(message.getError());
             });
             a.onClose(channel -> {

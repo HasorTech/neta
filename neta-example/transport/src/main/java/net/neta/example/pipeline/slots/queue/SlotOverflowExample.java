@@ -16,7 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoFullException;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringEncoder;
 
@@ -35,19 +38,21 @@ public class SlotOverflowExample {
             listener.bind(new InetSocketAddress("127.0.0.1", 0));
             listener.setSoTimeout(5000);
 
-            NetChannel channel = neta.connectSync(listener.getLocalSocketAddress(), initializer(), TcpProvider.newConfig());
+            var config = TcpProvider.newConfig();
+            config.setSndSlotSize(2);
+            NetChannel channel = neta.connectSync(listener.getLocalSocketAddress(), initializer(), config);
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(5000);
 
                 var replies = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.UTF_8));
                 String[] batch = { "A\n", "B\n", "C\n" };
 
-                // 故意超出入口容量，框架会打印预期的 ProtoFullException 日志。
+                // 整批超过入口容量，提交时立即返回失败结果。
                 var sent = channel.sendData(batch);
                 if (!(sent.getCause() instanceof ProtoFullException)) {
                     throw new IOException("expected ProtoFullException", sent.getCause());
                 }
-                System.out.println("提交 [A, B, C] 失败，" + sent.getCause().getMessage());
+                System.out.println("提交 [A, B, C] 失败，" + sent.getCause().getClass().getSimpleName());
 
                 // 入口没有接收这批消息，仍由调用方拆分并重试。
                 String[] first = Arrays.copyOfRange(batch, 0, 2);
@@ -64,10 +69,7 @@ public class SlotOverflowExample {
     }
 
     public static ProtoInitializer initializer() {
-        var limit = new ProtoConfig();
-        limit.setSndSlotSize(2);
-
-        return pip -> pip.nextEncoder("text", limit, new StringEncoder(StandardCharsets.UTF_8));
+        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
     }
 
     private static void expect(BufferedReader replies, String expected) throws IOException {

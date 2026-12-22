@@ -10,7 +10,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.transport.udt.UdtMessage;
 import net.hasor.neta.channel.transport.udt.UdtProvider;
 
@@ -33,9 +36,9 @@ public class MessageModeExample {
             var config = UdtProvider.newConfig();
             config.setMessageMode(messageMode);
             var inbox = new LinkedBlockingQueue<String>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            server.subscribe(PlayLoad::isInbound, payload -> {
                 Object item = payload.getData();
-                ByteBuf data = messageMode ? ((UdtMessage) item).getByteBuf() : (ByteBuf) item;
+                ByteBuf data = messageMode ? ((UdtMessage) item).content() : (ByteBuf) item;
                 try {
                     String text = data.readString(data.readableBytes(), StandardCharsets.US_ASCII);
                     System.out.println((messageMode ? "[消息] " : "[字节流] ") + text.length() + " 字节");

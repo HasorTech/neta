@@ -13,13 +13,15 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import net.hasor.cobble.JsseUtils;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -30,7 +32,7 @@ public class CertificateChainClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     printCertificateChain(handshake.context());
@@ -43,18 +45,22 @@ public class CertificateChainClient {
                 }
             });
 
+            var channels = new ArrayList<NetChannel>();
             var fullChainAddress = new InetSocketAddress("127.0.0.1", 9103);
-            connect(neta, fullChainAddress, true);
-            connect(neta, fullChainAddress, false);
+            channels.add(connect(neta, fullChainAddress, true));
+            channels.add(connect(neta, fullChainAddress, false));
 
             var leafOnlyAddress = new InetSocketAddress("127.0.0.1", 10103);
-            connect(neta, leafOnlyAddress, true);
+            channels.add(connect(neta, leafOnlyAddress, true));
 
             System.in.read();
+            for (NetChannel channel : channels) {
+                channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
-    private static void connect(NetManager neta, InetSocketAddress address, boolean sendClientCertificate) throws Exception {
+    private static NetChannel connect(NetManager neta, InetSocketAddress address, boolean sendClientCertificate) throws Exception {
         SslConfig sslConfig = createSslConfig(sendClientCertificate);
         TcpSoConfig soConfig = TcpProvider.newConfig();
 
@@ -64,7 +70,7 @@ public class CertificateChainClient {
         };
 
         System.out.println("Connecting to " + address + (sendClientCertificate ? " with client certificate" : " without client certificate"));
-        neta.connectSync(address, initializer, soConfig);
+        return neta.connectSync(address, initializer, soConfig);
     }
 
     private static SslConfig createSslConfig(boolean sendClientCertificate) throws GeneralSecurityException, IOException {

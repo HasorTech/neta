@@ -9,7 +9,6 @@ package net.neta.example.ssladvanced.cipher.tcp;
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -31,7 +30,7 @@ public class CipherSuiteServer {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     System.out.println("cipher = " + handshake.context().getCipherSuite());

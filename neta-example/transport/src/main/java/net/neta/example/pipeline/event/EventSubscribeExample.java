@@ -13,7 +13,9 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -37,13 +39,15 @@ import net.hasor.neta.codec.string.StringDuplex;
 public class EventSubscribeExample {
     public static void main(String[] args) throws Exception {
         try (NetManager neta = new NetManager(); Socket peer = new Socket()) {
-            // 两个事件都是 String，订阅条件相同。同步订阅便于观察回调顺序。
+            // 两个事件都是 String，订阅条件相同。只有传播到管线末端的事件才会进入订阅队列。
             var received = new CopyOnWriteArrayList<String>();
+            var delivered = new CompletableFuture<Void>();
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == String.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 String signal = (String) payload.getEvent().getData();
                 received.add(signal);
+                delivered.complete(null);
                 System.out.println("[管线外订阅者] 收到 " + signal);
             });
 
@@ -56,7 +60,8 @@ public class EventSubscribeExample {
             peer.getOutputStream().write("ping\n".getBytes(StandardCharsets.UTF_8));
             expect(replies, "echo:ping");
 
-            // A 在转交 ping 之前同步发布两个事件，读到回显时订阅回调已经执行完毕。
+            // 回显写入和订阅是独立的完成点。
+            delivered.get(5, TimeUnit.SECONDS);
             if (!received.equals(List.of("public"))) {
                 throw new IOException("订阅者实际收到 " + received);
             }

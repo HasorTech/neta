@@ -17,7 +17,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -35,7 +34,7 @@ public class QuicMessageExample {
     public static void main(String[] args) throws Exception {
         try (NetManager server = new NetManager(); NetManager client = new NetManager()) {
             var inbox = new LinkedBlockingQueue<String>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            server.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof QuicMessage message) {
                     try {
                         ByteBuf bytes = message.content();

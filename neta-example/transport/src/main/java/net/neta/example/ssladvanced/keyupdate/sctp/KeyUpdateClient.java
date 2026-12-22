@@ -15,7 +15,10 @@ import java.security.KeyStore;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.cobble.StringUtils;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 import net.hasor.neta.channel.transport.sctp.SctpSoConfig;
 import net.hasor.neta.codec.LineBasedFrameHandler;
@@ -40,7 +43,7 @@ public class KeyUpdateClient {
 
         //
         try (NetManager neta = new NetManager()) {
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.ASYNC, message -> {
+            neta.subscribe(PlayLoad::isInbound, message -> {
                 if (!message.isSuccess()) {
                     System.err.println(message.getError());
                 } else if (message.getData() instanceof String line) {

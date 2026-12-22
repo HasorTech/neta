@@ -12,11 +12,12 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLException;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -37,7 +38,7 @@ public class RenegotiationClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.ASYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 System.out.println(handshake);
                 if (handshake.isInitial() && handshake.isComplete()) {
@@ -50,8 +51,9 @@ public class RenegotiationClient {
                 }
             });
 
-            neta.connectSync(address, initializer, soConfig);
+            NetChannel channel = neta.connectSync(address, initializer, soConfig);
             System.in.read();
+            channel.shutdownOutput().get(5, TimeUnit.SECONDS);
         }
     }
 

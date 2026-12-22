@@ -15,7 +15,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.codec.http.*;
@@ -48,7 +47,7 @@ public class PlainHttp3WebSocketClient {
             // 只在这条双向流上升级为 WebSocket。
             var socket = connection.newBidiStreamSync();
             var opened = new ArrayBlockingQueue<WebSocketHandshakeEvent>(1);
-            socket.subscribeEvent(SubscribeMode.SYNC, payload -> {
+            socket.subscribeEvent(payload -> {
                 if (payload.getEvent().getData() instanceof WebSocketHandshakeEvent event) {
                     opened.offer(event);
                 } else if (payload.getEvent().getData() instanceof WebSocketCloseEvent event) {

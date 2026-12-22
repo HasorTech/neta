@@ -11,7 +11,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.SoReadTimeoutException;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringDuplex;
 
@@ -36,7 +35,7 @@ public class ReadIdleRecoveryExample {
             try (Socket peer = server.accept()) {
                 var idle = new ArrayBlockingQueue<Throwable>(1);
                 var data = new ArrayBlockingQueue<String>(1);
-                channel.subscribe(SubscribeMode.SYNC, message -> {
+                channel.subscribe(message -> {
                     if (message.getError() instanceof SoReadTimeoutException) {
                         idle.offer(message.getError());
                     } else if (message.isInbound()) {

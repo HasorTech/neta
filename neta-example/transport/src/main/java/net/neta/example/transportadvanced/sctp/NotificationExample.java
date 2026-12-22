@@ -29,7 +29,7 @@ public class NotificationExample {
     public static void main(String[] args) throws Exception {
         try (NetManager server = new NetManager(); NetManager client = new NetManager()) {
             var events = new LinkedBlockingQueue<String>();
-            server.subscribeEvent(PlayLoad::isEvent, SubscribeMode.SYNC, payload -> {
+            server.subscribeEvent(PlayLoad::isEvent, payload -> {
                 if (payload.getEvent().getData() instanceof SctpNotificationEvent event) {
                     var notification = event.getNotification();
                     System.out.println("[通知] " + notification);

@@ -16,7 +16,6 @@ import javax.net.ssl.SSLException;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -38,7 +37,7 @@ public class RenegotiationClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.ASYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 System.out.println(handshake);
                 if (handshake.isInitial() && handshake.isComplete()) {

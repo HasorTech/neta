@@ -37,6 +37,7 @@ public class ReadBackpressureExample {
             // 每次最多读一个字节，确保 A、B 分别占用一次读取。
             var config = TcpProvider.newConfig();
             config.setSwapRcvBuf(1);
+            config.setRcvSlotSize(1);
             NetChannel channel = neta.connectSync(listener.getLocalSocketAddress(), initializer(), config);
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(5000);
@@ -62,11 +63,7 @@ public class ReadBackpressureExample {
     }
 
     public static ProtoInitializer initializer() {
-        // 槽位按消息计数。每条消息只有 1 字节，由上面的 setSwapRcvBuf(1) 决定。
-        var limit = new ProtoConfig();
-        limit.setRcvSlotSize(1);
-
-        return pip -> pip.nextDecoder("input", limit, new Receiver());
+        return pip -> pip.nextDecoder("input", new Receiver());
     }
 
     private static void show(NetChannel channel) {

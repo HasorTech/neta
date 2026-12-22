@@ -18,7 +18,6 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicSoConfig;
@@ -52,7 +51,7 @@ public class KeyUpdateClient {
             // Wait until the peer acknowledges a packet in the current key phase.
             connection.ping(5000).get(5, TimeUnit.SECONDS);
             QuicStreamChannel stream = connection.newBidiStreamSync();
-            stream.subscribe(PlayLoad::isInbound, SubscribeMode.ASYNC, message -> {
+            stream.subscribe(PlayLoad::isInbound, message -> {
                 if (!message.isSuccess()) {
                     System.err.println(message.getError());
                 } else if (message.getData() instanceof String line) {

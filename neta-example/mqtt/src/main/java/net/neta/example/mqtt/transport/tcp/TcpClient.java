@@ -12,7 +12,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
 import net.hasor.neta.codec.net.mqtt.MqttQoS;
@@ -43,7 +42,7 @@ public class TcpClient {
         //
         try (NetManager neta = new NetManager()) {
             var replies = new ArrayBlockingQueue<String>(4);
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttMessage message) {

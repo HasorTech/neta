@@ -9,7 +9,6 @@ package net.neta.example.ssladvanced.alpn.udp;
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -32,7 +31,7 @@ public class AlpnServer {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     System.out.println("ALPN = " + handshake.context().getApplicationProtocol());

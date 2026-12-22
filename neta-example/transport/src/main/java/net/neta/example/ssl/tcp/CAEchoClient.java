@@ -52,6 +52,7 @@ public class CAEchoClient {
             NetChannel channel = neta.connectSync(address, initializer, soConfig);
             channel.sendData("ping\n").get(10, TimeUnit.SECONDS);
             System.in.read();
+            channel.shutdownOutput().get(5, TimeUnit.SECONDS);
         }
     }
 

@@ -14,7 +14,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
@@ -61,7 +60,7 @@ public class Http3WssClient {
             var replies = new ArrayBlockingQueue<String>(4);
             neta.subscribe(data -> {
                 return data.isInbound() && data.getSource() instanceof QuicStreamChannel stream && stream.isBidi();
-            }, SubscribeMode.SYNC, p -> {
+            }, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttMessage message) {
@@ -107,7 +106,7 @@ public class Http3WssClient {
             channel.onClose(stream -> {
                 replies.offer("stream closed");
             });
-            channel.subscribeEvent(SubscribeMode.SYNC, p -> {
+            channel.subscribeEvent(p -> {
                 if (p.getEvent().getData() instanceof WebSocketCloseEvent event) {
                     replies.offer("CLOSE " + event.statusCode());
                 }

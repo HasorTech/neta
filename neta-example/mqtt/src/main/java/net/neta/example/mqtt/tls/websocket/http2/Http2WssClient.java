@@ -62,7 +62,7 @@ public class Http2WssClient {
         //
         try (NetManager neta = new NetManager()) {
             var replies = new ArrayBlockingQueue<String>(4);
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttMessage message) {
@@ -106,7 +106,7 @@ public class Http2WssClient {
             expect(replies, "PUBACK 7 SUCCESS");
 
             // 等待 WebSocket 关闭握手和请求流结束。
-            channel.subscribeEvent(SubscribeMode.SYNC, p -> {
+            channel.subscribeEvent(p -> {
                 if (p.getEvent().getData() instanceof WebSocketCloseEvent event) {
                     replies.offer("CLOSE " + event.statusCode());
                 } else if (p.getEvent().getData() instanceof Http2StreamCloseEvent event && event.inbound() && event.streamId() == 1) {

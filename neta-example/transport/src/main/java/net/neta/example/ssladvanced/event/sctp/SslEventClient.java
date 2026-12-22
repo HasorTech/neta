@@ -16,7 +16,6 @@ import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 import net.hasor.neta.channel.transport.sctp.SctpSoConfig;
 import net.hasor.neta.codec.SctpMessageByteBufDuplex;
@@ -39,7 +38,7 @@ public class SslEventClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return SslEvent.class.isAssignableFrom(payload.getEvent().getEventType());
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 System.out.println(payload.getEvent().getData());
             });
 

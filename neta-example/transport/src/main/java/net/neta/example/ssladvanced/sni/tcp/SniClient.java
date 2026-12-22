@@ -12,11 +12,13 @@ import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -34,7 +36,7 @@ public class SniClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     var ssl = handshake.context();
@@ -47,6 +49,7 @@ public class SniClient {
                 }
             });
 
+            var channels = new ArrayList<NetChannel>();
             for (String serverName : serverNames) {
                 SslConfig sslConfig = createSslConfig(serverName);
                 TcpSoConfig soConfig = TcpProvider.newConfig();
@@ -57,10 +60,13 @@ public class SniClient {
                     ctx.addLast("ssl", new SslDuplex(sslConfig));
                 };
 
-                neta.connectSync(address, initializer, soConfig);
+                channels.add(neta.connectSync(address, initializer, soConfig));
             }
 
             System.in.read();
+            for (NetChannel channel : channels) {
+                channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 

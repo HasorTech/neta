@@ -9,7 +9,10 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoContext;
+import net.hasor.neta.channel.ProtoInitializer;
+import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.channel.transport.quic.QuicChannel;
@@ -49,7 +52,7 @@ public class Http3Client {
             var replies = new ArrayBlockingQueue<String>(1);
             neta.subscribe(data -> {
                 return data.isInbound() && data.getSource() instanceof QuicStreamChannel stream && stream.isBidi();
-            }, SubscribeMode.SYNC, p -> {
+            }, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttPubAckMessage ack) {

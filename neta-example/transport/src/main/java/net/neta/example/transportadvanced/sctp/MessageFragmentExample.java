@@ -9,7 +9,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import com.sun.nio.sctp.MessageInfo;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.transport.sctp.SctpMessage;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
 
@@ -26,7 +29,7 @@ public class MessageFragmentExample {
             var config = SctpProvider.newConfig();
             config.setSwapRcvBuf(1024);
             var inbox = new LinkedBlockingQueue<MessageInfo>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            server.subscribe(PlayLoad::isInbound, payload -> {
                 SctpMessage message = (SctpMessage) payload.getData();
                 try {
                     inbox.offer(message.getInfo());

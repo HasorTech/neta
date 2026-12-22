@@ -11,7 +11,6 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.net.mqtt.MqttDecoder;
 import net.hasor.neta.codec.net.mqtt.message.MqttPublishMessage;
@@ -46,7 +45,7 @@ public class PublishDecoderServer {
         };
 
         //
-        neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+        neta.subscribe(PlayLoad::isInbound, p -> {
             if (!p.isSuccess()) {
                 System.err.println(p.getError());
             } else if (p.getData() instanceof MqttPublishMessage publish) {

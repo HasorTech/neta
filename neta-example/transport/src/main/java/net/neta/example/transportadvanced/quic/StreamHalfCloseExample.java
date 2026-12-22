@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.NetListen;
+import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.PlayLoad;
+import net.hasor.neta.channel.SoInputCloseEvent;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -57,7 +60,7 @@ public class StreamHalfCloseExample {
 
     private static LinkedBlockingQueue<String> subscribe(NetManager neta) {
         var inbox = new LinkedBlockingQueue<String>();
-        neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+        neta.subscribe(PlayLoad::isInbound, payload -> {
             if (payload.getData() instanceof QuicMessage message) {
                 try {
                     ByteBuf data = message.content();

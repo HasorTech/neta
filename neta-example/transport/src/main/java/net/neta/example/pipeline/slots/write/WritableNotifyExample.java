@@ -13,11 +13,14 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
+import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
+import net.hasor.neta.channel.ProtoConfig;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.string.StringEncoder;
@@ -43,12 +46,16 @@ public class WritableNotifyExample {
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(5000);
 
-                channel.setSendBufferWatermarks(32 * 1024, 128 * 1024);
                 var receiver = new FutureTask<>(() -> receiveSlowly(peer));
                 new Thread(receiver, "slow-receiver").start();
 
                 System.out.println("[发送端] 开始连续发送 100 条消息");
+                var outstanding = new ArrayDeque<Future<?>>();
                 for (int i = 1; i <= 100; i++) {
+                    // 请求出队后可能仍在写入，应用最多保留 32 个未完成的发送结果。
+                    if (outstanding.size() == 32) {
+                        outstanding.removeFirst().get(5, TimeUnit.SECONDS);
+                    }
                     // 仅暂停生产者，管线继续发送已入队的消息。通知不预留容量，醒来后重新检查。
                     if (!channel.isWritable()) {
                         System.out.printf("[发送端] 暂停发送第 %d 条，等待可写通知%n", i);
@@ -59,16 +66,21 @@ public class WritableNotifyExample {
                         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
                         System.out.printf("[发送端] 收到通知，等待了 %d ms，恢复发送第 %d 条%n", elapsed, i);
                     }
-                    channel.sendData(message(i) + "\n");
+                    outstanding.addLast(channel.sendData(message(i) + "\n"));
                 }
 
+                for (var send : outstanding) {
+                    send.get(5, TimeUnit.SECONDS);
+                }
                 receiver.get(5, TimeUnit.SECONDS);
             }
         }
     }
 
     public static ProtoInitializer initializer() {
-        return pip -> pip.nextEncoder("text", new StringEncoder(StandardCharsets.UTF_8));
+        ProtoConfig slots = new ProtoConfig();
+        slots.setSndSlotSize(4);
+        return pip -> pip.nextEncoder("text", slots, new StringEncoder(StandardCharsets.UTF_8));
     }
 
     private static String message(int index) {

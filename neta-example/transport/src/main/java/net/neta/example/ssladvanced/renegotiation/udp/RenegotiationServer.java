@@ -9,7 +9,6 @@ package net.neta.example.ssladvanced.renegotiation.udp;
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
 import net.hasor.neta.channel.transport.udp.UdpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -32,7 +31,7 @@ public class RenegotiationServer {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 System.out.println(payload.getEvent().getData());
             });
 

@@ -11,10 +11,11 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
+import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -35,15 +36,16 @@ public class CipherSuiteClient {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return payload.getEvent().getEventType() == SslHandshakeEvent.class;
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 SslHandshakeEvent handshake = (SslHandshakeEvent) payload.getEvent().getData();
                 if (handshake.isComplete()) {
                     System.out.println("cipher = " + handshake.context().getCipherSuite());
                 }
             });
 
-            neta.connectSync(address, initializer, soConfig);
+            NetChannel channel = neta.connectSync(address, initializer, soConfig);
             System.in.read();
+            channel.shutdownOutput().get(5, TimeUnit.SECONDS);
         }
     }
 

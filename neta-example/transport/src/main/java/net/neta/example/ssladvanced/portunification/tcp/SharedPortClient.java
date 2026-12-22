@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.ResourcesUtils;
 import net.hasor.neta.channel.NetChannel;
@@ -40,6 +41,7 @@ public class SharedPortClient {
                 }
             });
 
+            var channels = new ArrayList<NetChannel>();
             for (boolean tls : new boolean[] { true, false }) {
                 SslConfig sslConfig = tls ? createSslConfig() : null;
                 TcpSoConfig soConfig = TcpProvider.newConfig();
@@ -54,11 +56,15 @@ public class SharedPortClient {
                 };
 
                 NetChannel channel = neta.connectSync(address, initializer, soConfig);
+                channels.add(channel);
                 String request = tls ? "ping (TLS)\n" : "ping (plaintext)\n";
                 channel.sendData(request).get(10, TimeUnit.SECONDS);
             }
 
             System.in.read();
+            for (NetChannel channel : channels) {
+                channel.shutdownOutput().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 

@@ -36,7 +36,7 @@ public class UnsubscribeExample {
                 channel.subscribe(PlayLoad::isInbound, payload -> {
                     permanent.offer((String) payload.getData());
                 });
-                SubscribeHolder holder = channel.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+                SubscribeHolder holder = channel.subscribe(PlayLoad::isInbound, payload -> {
                     temporary.offer((String) payload.getData());
                 });
 

@@ -16,7 +16,6 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetListen;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.codec.ssl.SslAuthKeyType;
 import net.hasor.neta.codec.ssl.SslConfig;
@@ -34,7 +33,7 @@ public class StreamFlowControlExample {
     public static void main(String[] args) throws Exception {
         try (NetManager server = new NetManager(); NetManager client = new NetManager()) {
             var incoming = new LinkedBlockingQueue<QuicStreamChannel>();
-            server.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            server.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof QuicMessage message) {
                     try {
                         System.out.printf("收到 stream=%d data=%s%n", message.streamId(), message.content().readString(message.content().readableBytes(), StandardCharsets.US_ASCII));
@@ -45,7 +44,7 @@ public class StreamFlowControlExample {
                 }
             });
             var replies = new LinkedBlockingQueue<String>();
-            client.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, payload -> {
+            client.subscribe(PlayLoad::isInbound, payload -> {
                 if (payload.getData() instanceof QuicMessage message) {
                     try {
                         ByteBuf data = message.content();

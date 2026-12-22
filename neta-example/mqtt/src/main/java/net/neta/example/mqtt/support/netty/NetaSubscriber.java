@@ -13,7 +13,6 @@ import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.codec.net.mqtt.MqttDuplex;
 import net.hasor.neta.codec.net.mqtt.MqttQoS;
@@ -44,7 +43,7 @@ public class NetaSubscriber {
         try (var broker = ArtemisMqttServer.start(); NetManager neta = new NetManager()) {
             // neta.subscribe 只在本地接收解码后的报文。
             var inbox = new ArrayBlockingQueue<String>(3);
-            neta.subscribe(PlayLoad::isInbound, SubscribeMode.SYNC, p -> {
+            neta.subscribe(PlayLoad::isInbound, p -> {
                 if (!p.isSuccess()) {
                     System.err.println(p.getError());
                 } else if (p.getData() instanceof MqttMessage message) {

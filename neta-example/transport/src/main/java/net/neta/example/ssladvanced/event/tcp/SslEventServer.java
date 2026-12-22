@@ -9,7 +9,6 @@ package net.neta.example.ssladvanced.event.tcp;
 import java.net.InetSocketAddress;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.SubscribeMode;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.tcp.TcpSoConfig;
 import net.hasor.neta.codec.ssl.*;
@@ -31,7 +30,7 @@ public class SslEventServer {
         try (NetManager neta = new NetManager()) {
             neta.subscribeEvent(payload -> {
                 return SslEvent.class.isAssignableFrom(payload.getEvent().getEventType());
-            }, SubscribeMode.SYNC, payload -> {
+            }, payload -> {
                 System.out.println(payload.getEvent().getData());
             });
 
