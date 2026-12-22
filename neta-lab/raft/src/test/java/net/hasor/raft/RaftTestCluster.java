@@ -8,10 +8,12 @@
 package net.hasor.raft;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import net.hasor.raft.model.RaftRole;
 import static net.hasor.raft.RaftTcpTest.await;
@@ -43,7 +45,7 @@ final class RaftTestCluster implements AutoCloseable {
         Map<String, InetSocketAddress> endpoints = new LinkedHashMap<>();
         try {
             for (String id : nodeIds) {
-                endpoints.put(id, reserve(id, new InetSocketAddress(host, 0)));
+                endpoints.put(id, reserveEndpoint(id, host));
             }
             for (int index = 0; index < nodeIds.size(); index++) {
                 String id = nodeIds.get(index);
@@ -56,13 +58,28 @@ final class RaftTestCluster implements AutoCloseable {
         }
     }
 
+    // A voter keeps its address across restarts. Keep it below the usual ephemeral
+    // range so bind(0) cannot claim it between listener shutdown and reservation.
+    private InetSocketAddress reserveEndpoint(String id, String host) throws IOException {
+        int first = ThreadLocalRandom.current().nextInt(10000, 20000);
+        for (int port = first; ; port++) {
+            try {
+                return reserve(id, new InetSocketAddress(host, port), false);
+            } catch (BindException busy) {
+                if (port == first + 99) {
+                    throw busy;
+                }
+            }
+        }
+    }
+
     // Other voters keep retrying offline peers. Bind without listening so those attempts are refused
     // and another test binding port zero cannot inherit the destination.
-    private InetSocketAddress reserve(String id, InetSocketAddress address) throws IOException {
+    private InetSocketAddress reserve(String id, InetSocketAddress address, boolean reuse) throws IOException {
         Socket socket = new Socket();
         try {
             // A stopped listener may still have connections in TIME_WAIT.
-            socket.setReuseAddress(address.getPort() != 0);
+            socket.setReuseAddress(reuse);
             socket.bind(address);
             reservations.put(id, socket);
             return (InetSocketAddress) socket.getLocalSocketAddress();
@@ -104,7 +121,7 @@ final class RaftTestCluster implements AutoCloseable {
         RaftNode node = nodes.remove(id);
         if (node != null) {
             node.close();
-            reserve(id, configs.get(id).voters().get(id));
+            reserve(id, configs.get(id).voters().get(id), true);
         }
     }
 
