@@ -4,31 +4,63 @@
  */
 package net.hasor.neta.channel.transport.stream;
 import java.io.Closeable;
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.transport.LocalTransport;
+import net.hasor.neta.channel.transport.AbstractTransferChannel;
 
 /** Only the two blocking calls run on the supplied executor. Pipelines and completions run on Neta. */
-final class StreamTransport extends LocalTransport<StreamSoConfig> {
-    private final StreamSocketAddress address;
-    private final Operation           read;
-    private final Operation           write;
+final class StreamTransport extends AbstractTransferChannel<StreamSoConfig> {
+    private final    StreamSocketAddress address;
+    private final    Operation           read;
+    private final    Operation           write;
+    private volatile boolean             inputClosed;
+    private volatile boolean             outputClosed;
 
-    StreamTransport(long id, SoContext context, StreamSocketAddress address, StreamSoConfig config) {
-        super(id, context, address, config);
+    StreamTransport(long id, SoContext context, StreamSocketAddress address, StreamSoConfig soConfig) {
+        super(id, context, soConfig);
         this.address = address;
         this.inputClosed = address.getInputStream() == null;
         this.outputClosed = address.getOutputStream() == null;
-        this.read = new Operation(address.getInputStream(), config.getSoRcvBuf());
-        this.write = new Operation(address.getOutputStream(), config.getSoSndBuf());
+        this.read = new Operation(address.getInputStream(), soConfig.getSoRcvBuf());
+        this.write = new Operation(address.getOutputStream(), soConfig.getSoSndBuf());
+    }
+
+    @Override
+    public StreamSocketAddress getRemoteAddress() {
+        return this.address;
+    }
+
+    @Override
+    public StreamSocketAddress getLocalAddress() {
+        return this.address;
+    }
+
+    @Override
+    public boolean isInputShutdown() {
+        return this.inputClosed;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return this.outputClosed;
+    }
+
+    @Override
+    public boolean supportsOutputShutdown() {
+        return true;
+    }
+
+    @Override
+    public boolean supportsInputShutdown() {
+        return true;
     }
 
     @Override
@@ -45,7 +77,7 @@ final class StreamTransport extends LocalTransport<StreamSoConfig> {
             try {
                 this.writeNext();
             } catch (Throwable error) {
-                this.context.notifySndChannelException(this.id, true, new SoSndException("Stream write failed", error));
+                this.context.notifySndChannelException(this.channelId, true, new SoSndException("Stream write failed", error));
                 return;
             }
         }
@@ -82,17 +114,17 @@ final class StreamTransport extends LocalTransport<StreamSoConfig> {
             this.write.length = data.transferTo(ByteBuffer.wrap(this.write.buffer));
             this.write.flush = !data.hasReadable();
             this.write.start();
-        } else if (this.queue.popData() == data) {
-            data.completed();
+        } else {
+            this.queue.completeHead(data);
             this.resume();
         }
     }
 
     @Override
-    public Future<Void> shutdownInput() throws IOException {
+    public Future<Void> shutdownInput() {
         this.inputClosed = true;
         this.read.stop();
-        return super.shutdownInput();
+        return Futures.buildCompleted(null);
     }
 
     @Override
@@ -134,7 +166,7 @@ final class StreamTransport extends LocalTransport<StreamSoConfig> {
         void start() {
             Thread caller = Thread.currentThread();
             this.pending = true;
-            config.getExecutor().execute(() -> {
+            soConfig.getExecutor().execute(() -> {
                 synchronized (this) {
                     if (this.stopped || !isOpen()) {
                         return;
@@ -180,19 +212,19 @@ final class StreamTransport extends LocalTransport<StreamSoConfig> {
                 this.stopped = true;
                 if (this.running != null) {
                     this.running.interrupt();
-                    if (config.getOnInterrupt() != null) {
+                    if (soConfig.getOnInterrupt() != null) {
                         try {
                             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - this.started);
-                            config.getOnInterrupt().accept(new StreamInterruptContext((StreamChannel) channel, this.running, this.resource, elapsed));
+                            soConfig.getOnInterrupt().accept(new StreamInterruptContext((StreamChannel) channel, this.running, this.resource, elapsed));
                         } catch (RuntimeException error) {
                             Logger.getLogger(StreamTransport.class).warn("Stream interrupt hook failed", error);
                         }
                     }
                 }
             }
-            if (config.isAutoClose()) {
+            if (soConfig.isAutoClose()) {
                 try {
-                    config.getExecutor().execute(() -> IOUtils.closeQuietly(this.resource));
+                    soConfig.getExecutor().execute(() -> IOUtils.closeQuietly(this.resource));
                 } catch (RejectedExecutionException rejected) {
                     IOUtils.closeQuietly(this.resource);
                 }

@@ -950,13 +950,18 @@ public class QuicApplicationRecoveryTest {
                     }
                     super.asyncWrite(channel, new SoSndContext() {
                         @Override
-                        public boolean isEmpty() {
-                            boolean empty = queue.isEmpty();
-                            if (empty && inject.compareAndSet(true, false)) {
-                                // The draining task has observed the empty queue and still owns the writer.
+                        public boolean tryStartWrite() {
+                            return queue.tryStartWrite();
+                        }
+
+                        @Override
+                        public boolean finishWrite() {
+                            // Enqueue in the gap between the final empty check and releasing the writer.
+                            if (queue.isEmpty() && inject.compareAndSet(true, false)) {
+                                assertTrue(queue.isWriting());
                                 second.complete(channel.sendData(ByteBuf.wrap(new byte[] { 42 })));
                             }
-                            return empty;
+                            return queue.finishWrite();
                         }
 
                         @Override

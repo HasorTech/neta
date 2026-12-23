@@ -17,7 +17,7 @@ dependencies {
     shaded project(':native-openssl')
     shaded project(':native-udp')
     shaded project(':native-unix')
-    shaded project(':native-process')
+    shaded project(':native-stdio')
     compileOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     compileOnly "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
     compileOnly "com.google.protobuf:protobuf-java:${property('lib.protobuf')}"

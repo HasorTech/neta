@@ -2,7 +2,7 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport.process;
+package net.hasor.neta.channel.transport.stdio;
 import java.io.IOException;
 import java.util.List;
 import net.hasor.cobble.concurrent.future.Future;
@@ -11,16 +11,21 @@ import net.hasor.neta.channel.NetMonitor;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoContextService;
 
-/** One owned process. Write bytes to stdin and receive typed output and exit messages. */
-public final class ProcessChannel extends NetChannel {
+/** One owned process. Write bytes to stdin, receive stdout bytes and observe StdioExitEvent. */
+public final class StdioChannel extends NetChannel {
     private boolean closing;
 
-    ProcessChannel(ProcessTransport transport, ProtoInitializer initializer, SoContextService context) {
+    StdioChannel(StdioTransport transport, ProtoInitializer initializer, SoContextService context) {
         super(transport.getChannelId(), new NetMonitor(), null, initializer, transport, context);
     }
 
-    private ProcessTransport transport() {
-        return (ProcessTransport) this.asyncChannel;
+    private StdioTransport transport() {
+        return (StdioTransport) this.asyncChannel;
+    }
+
+    /** Independent read-only stderr channel, or null when redirected to stdout. */
+    public StdioErrorChannel getStderr() {
+        return this.transport().stderrChannel();
     }
 
     public long getPid() {
@@ -46,10 +51,15 @@ public final class ProcessChannel extends NetChannel {
         this.transport().resume();
     }
 
+    void finishExit() {
+        super.close();
+    }
+
     @Override
     public synchronized Future<NetChannel> close() {
-        if (this.isInputClosed()) {
-            return super.close();
+        // NetChannel also calls close on EOF. The transport still owes the exit event.
+        if (this.isInputClosed() || this.isClose()) {
+            return this.closeFuture;
         }
         if (!this.closing) {
             this.closing = true;

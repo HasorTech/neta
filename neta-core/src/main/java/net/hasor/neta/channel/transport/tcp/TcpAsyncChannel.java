@@ -17,6 +17,7 @@ import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBufUtils;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 
 /**
  * Asynchronous channel adapter around a single {@link AsynchronousSocketChannel}.
@@ -35,15 +36,12 @@ import net.hasor.neta.channel.*;
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  */
-class TcpAsyncChannel implements AsyncChannel {
+class TcpAsyncChannel extends AbstractAsyncChannel<TcpSoConfig> {
     private static final Logger                    logger = Logger.getLogger(TcpAsyncChannel.class);
-    private final        long                      channelId;
     private final        AsynchronousSocketChannel channel;
     private volatile     SocketAddress             localAddress;
     private final        SocketAddress             remoteAddress;
     private final        AtomicBoolean             shutdownInputSignal;
-    private final        SoContextService          context;
-    private final        TcpSoConfig               soConfig;
     private final        TcpResource               resource;
     private volatile     TcpRcvCompletionHandler   readHandler;
     private volatile     TcpSndCompletionHandler   writeHandler;
@@ -60,32 +58,12 @@ class TcpAsyncChannel implements AsyncChannel {
      * @throws IOException if an I/O error occurs while initializing address information
      */
     TcpAsyncChannel(long channelId, AsynchronousSocketChannel channel, SoContext context, SocketAddress remoteAddress, SoConfig soConfig, TcpResource resource) throws IOException {
-        this.channelId = channelId;
+        super(channelId, context, (TcpSoConfig) soConfig);
         this.channel = channel;
         this.localAddress = channel.getLocalAddress();
         this.remoteAddress = remoteAddress;
         this.shutdownInputSignal = new AtomicBoolean(false);
-        this.context = (SoContextService) context;
-        this.soConfig = (TcpSoConfig) soConfig;
         this.resource = resource;
-    }
-
-    /**
-     * Return the TCP configuration used by the current channel.
-     * @return the TCP configuration object
-     */
-    @Override
-    public TcpSoConfig getSoConfig() {
-        return this.soConfig;
-    }
-
-    /**
-     * Return the channel ID assigned by the framework.
-     * @return the channel ID
-     */
-    @Override
-    public long getChannelId() {
-        return this.channelId;
     }
 
     /**
@@ -293,5 +271,11 @@ class TcpAsyncChannel implements AsyncChannel {
      */
     public void write(ByteBuffer src, SoSndContext context, TcpSndCompletionHandler handler, long wTimeoutMs, TimeUnit timeUnit) {
         this.channel.write(src, wTimeoutMs, timeUnit, context, handler);
+    }
+
+    void connected(TcpChannel channel, Future<NetChannel> future) throws Throwable {
+        this.initializeChannel(channel);
+        this.startReading();
+        this.completeConnection(channel, future);
     }
 }

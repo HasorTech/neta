@@ -100,8 +100,10 @@ public class UdpAsyncClientChannel extends UdpAsyncChannel {
 
         // Initialize the channel and start the receive loop.
         try {
-            this.context.initChannel(channel, true);
-            future.completed(channel);
+            this.initializeChannel(channel);
+            if (!this.completeConnection(channel, future)) {
+                return;
+            }
 
             // Start the receive loop through the transport.
             this.transport.startReceiveLoop((remoteAddr, data) -> this.onDatagram(channel, remoteAddr, data), channel::isClose, () -> {

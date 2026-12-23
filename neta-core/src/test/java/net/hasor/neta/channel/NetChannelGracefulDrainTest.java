@@ -92,6 +92,7 @@ public class NetChannelGracefulDrainTest {
             channel.close().get(5, TimeUnit.SECONDS);
             assertNotNull(gate.farewell);
             gate.farewell.get(1, TimeUnit.SECONDS);
+            channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
 
             assertEquals(List.of("body", "bye"), output);
             assertEquals(0, gate.farewellData.refCnt());

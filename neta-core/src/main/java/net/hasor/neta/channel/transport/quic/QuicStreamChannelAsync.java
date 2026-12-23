@@ -16,6 +16,7 @@ import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 import net.hasor.neta.channel.transport.quic.frame.codec.QuicDataFrames;
 
 /**
@@ -24,40 +25,24 @@ import net.hasor.neta.channel.transport.quic.frame.codec.QuicDataFrames;
  * transmission to the parent {@link QuicChannel}.
  * @author 赵永春 (zyc@hasor.net)
  */
-class QuicStreamChannelAsync implements AsyncChannel {
-    private static final Logger           logger  = Logger.getLogger(QuicStreamChannelAsync.class);
-    private final        long             channelId;
-    private final        long             streamId;
-    private final        QuicChannel      quicChannel;
-    private final        SoContextService context;
+class QuicStreamChannelAsync extends AbstractAsyncChannel<SoConfig> {
+    private static final Logger        logger  = Logger.getLogger(QuicStreamChannelAsync.class);
+    private final        long          streamId;
+    private final        QuicChannel   quicChannel;
     //
-    private final        AtomicBoolean    closed  = new AtomicBoolean(false);
-    private volatile     boolean          inputShutdown;
-    private final        AtomicBoolean    writing = new AtomicBoolean(false);
-    private final        AtomicBoolean    finSent = new AtomicBoolean(false);
+    private final        AtomicBoolean closed  = new AtomicBoolean(false);
+    private volatile     boolean       inputShutdown;
+    private volatile     SoSndContext  writes;
+    private final        AtomicBoolean finSent = new AtomicBoolean(false);
 
     QuicStreamChannelAsync(long channelId, long streamId, QuicChannel quicChannel, SoContextService context) {
-        this.channelId = channelId;
+        super(channelId, context, quicChannel.getConfig());
         this.streamId = streamId;
         this.quicChannel = quicChannel;
-        this.context = context;
     }
 
     long getStreamId() {
         return this.streamId;
-    }
-
-    @Override
-    public long getChannelId() {
-        return this.channelId;
-    }
-
-    /**
-     * Returns the associated configuration object.
-     */
-    @Override
-    public SoConfig getSoConfig() {
-        return this.quicChannel.getConfig();
     }
 
     /**
@@ -152,7 +137,7 @@ class QuicStreamChannelAsync implements AsyncChannel {
         }
 
         var connection = this.quicChannel.asyncChannel();
-        if (this.writing.get()) {
+        if (this.writes != null && this.writes.isWriting()) {
             connection.wakeClosedStreamWriter(this.streamId);
         } else if (connection.isOpen()) {
             sendFin();
@@ -200,11 +185,8 @@ class QuicStreamChannelAsync implements AsyncChannel {
             }
             return;
         }
-        if (wContext.isEmpty()) {
-            return;
-        }
-
-        if (this.writing.compareAndSet(false, true)) {
+        this.writes = wContext;
+        if (wContext.tryStartWrite()) {
             this.asyncWrite(channel, wContext);
         }
     }
@@ -218,13 +200,14 @@ class QuicStreamChannelAsync implements AsyncChannel {
         task.submit(this.context, this, f -> {
             task.releaseContent();
             this.quicChannel.asyncChannel().unregisterStreamWriter(this.streamId);
-            this.writing.set(false);
             if (f.getCause() != null) {
                 wContext.purge(f.getCause());
             }
+
+            boolean more = wContext.finishWrite();
             if (closed.get()) {
                 sendFin();
-            } else if (isOpen() && !wContext.isEmpty()) {
+            } else if (isOpen() && more) {
                 write(channel, wContext);
             }
         });

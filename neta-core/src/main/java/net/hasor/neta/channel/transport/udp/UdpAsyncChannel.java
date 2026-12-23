@@ -10,17 +10,17 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.DatagramChannel;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 
 /**
  * Base asynchronous channel wrapper for the view of a single UDP peer.
  * <p>This type acts as the lightweight transport adapter behind {@link UdpChannel}. It stores the
  * local and remote address views and delegates actual send-queue flushing to {@link UdpWriteTask}.
  * <p>The receive loop is not implemented here. It is driven by {@link UdpTransport} together with
- * either {@link UdpAsyncClientChannel} or {@link UdpAsyncServerChannel}. What this base class
- * really provides is the single-writer send gate shared by both client and server modes.
+ * either {@link UdpAsyncClientChannel} or {@link UdpAsyncServerChannel}. Both modes acquire the writer through
+ * {@link SoSndContext#tryStartWrite()}.
  * <p><b>Send flow:</b>
  * <pre>
  *   NetChannel.sendData(...) / flush()
@@ -28,29 +28,25 @@ import net.hasor.neta.channel.*;
  *        write(channel, wContext)
  *       ┌──────────┴────────────────┐
  *       ▼                           ▼
- *   queue empty, return   writing=false -> CAS succeeds
+ *   queue empty, return   wContext.tryStartWrite()
  *                                   ▼
  *                        asyncWrite(channel, wContext)
  *                                   ▼
  *                              UdpWriteTask
  *                                   ▼
- *                         onFinal(...) -> writing=false
+ *                         onFinal(...) -> finishWrite()
  * </pre>
- * <p><b>Responsibility boundary:</b> this class owns the peer address view, its closure state, and the send gate;
+ * <p><b>Responsibility boundary:</b> this class owns the peer address view and its closure state;
  * the actual receive loop is driven by higher-level client or server channel types.
  * @author 赵永春 (zyc@hasor.net)
  * @version 2025-08-06
  * @see java.nio.channels.DatagramChannel
  */
-public class UdpAsyncChannel implements AsyncChannel {
-    protected final  long              channelId;
+public class UdpAsyncChannel extends AbstractAsyncChannel<UdpSoConfig> {
     protected final  DatagramChannel   channel;
     protected final  InetSocketAddress localAddress;
     protected final  InetSocketAddress remoteAddress;
-    protected final  SoContextService  context;
-    protected final  UdpSoConfig       soConfig;
     //
-    protected final  AtomicBoolean     writing;
     private volatile boolean           closed;
 
     /**
@@ -67,32 +63,11 @@ public class UdpAsyncChannel implements AsyncChannel {
     }
 
     protected UdpAsyncChannel(long channelId, DatagramChannel channel, SoContext context, SocketAddress localAddress, SocketAddress remoteAddress, SoConfig soConfig) {
-        this.channelId = channelId;
+        super(channelId, context, (UdpSoConfig) soConfig);
         this.channel = channel;
         this.localAddress = (InetSocketAddress) localAddress;
         this.remoteAddress = (InetSocketAddress) remoteAddress;
-        this.context = (SoContextService) context;
-        this.soConfig = (UdpSoConfig) soConfig;
 
-        this.writing = new AtomicBoolean(false);
-    }
-
-    /**
-     * Return the UDP configuration used by the current channel.
-     * @return the UDP configuration object
-     */
-    @Override
-    public UdpSoConfig getSoConfig() {
-        return this.soConfig;
-    }
-
-    /**
-     * Return the framework channel ID.
-     * @return the channel ID
-     */
-    @Override
-    public long getChannelId() {
-        return this.channelId;
     }
 
     /**
@@ -184,11 +159,7 @@ public class UdpAsyncChannel implements AsyncChannel {
      */
     @Override
     public void write(NetChannel channel, SoSndContext wContext) {
-        if (wContext.isEmpty()) {
-            return;
-        }
-
-        if (this.writing.compareAndSet(false, true)) {
+        if (wContext.tryStartWrite()) {
             this.asyncWrite(channel, wContext);
         }
     }
@@ -209,9 +180,9 @@ public class UdpAsyncChannel implements AsyncChannel {
                 // A failed task must not leave send futures and owned buffers stranded in the queue.
                 wContext.purge(failure);
             }
-            this.writing.set(false);
-            // An enqueue can race the previous task's empty check while the gate was still held.
-            this.write(channel, wContext);
+            if (wContext.finishWrite()) {
+                this.write(channel, wContext);
+            }
         });
     }
 }

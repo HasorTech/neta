@@ -6,7 +6,7 @@ package net.hasor.neta.internal.natives;
 import java.io.IOException;
 import java.nio.channels.DatagramChannel;
 import net.hasor.neta.internal.natives.openssl.OpenSslEngineProvider;
-import net.hasor.neta.internal.natives.process.NativeProcess;
+import net.hasor.neta.internal.natives.stdio.NativeStdio;
 import net.hasor.neta.internal.natives.udp.NativeUdpPacketInfo;
 import net.hasor.neta.internal.natives.unix.NativeUnix;
 
@@ -23,8 +23,8 @@ public final class NativeLibraryResources {
         return new NativeUdpPacketInfo(channel);
     }
 
-    public static NativeProcess process() {
-        return ProcessHolder.INSTANCE;
+    public static NativeStdio stdio() {
+        return StdioHolder.INSTANCE;
     }
 
     public static NativeUnix unix() {
@@ -35,8 +35,8 @@ public final class NativeLibraryResources {
         private static final OpenSslEngineProvider INSTANCE = new OpenSslEngineProvider();
     }
 
-    private static final class ProcessHolder {
-        private static final NativeProcess INSTANCE = new NativeProcess();
+    private static final class StdioHolder {
+        private static final NativeStdio INSTANCE = new NativeStdio();
     }
 
     private static final class UnixHolder {

@@ -2,7 +2,7 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport.process;
+package net.hasor.neta.channel.transport.stdio;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.OutputStream;
@@ -22,7 +22,6 @@ import net.hasor.neta.bytebuf.SwapFileByteBuf;
 import net.hasor.neta.channel.NetConfig;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,19 +30,22 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(25)
-public class ProcessBackpressureTest {
+public class StdioBackpressureTest {
     @TempDir
     Path directory;
-    private final NetConfig                             settings = new NetConfig();
-    private final List<SwapFileByteBuf>                 spools   = new ArrayList<>();
-    private final CountDownLatch                        paused   = new CountDownLatch(1);
-    private final CountDownLatch                        resume   = new CountDownLatch(1);
-    private final ByteArrayOutputStream                 stdout   = new ByteArrayOutputStream();
-    private final ByteArrayOutputStream                 stderr   = new ByteArrayOutputStream();
-    private final CompletableFuture<ProcessExitMessage> exit     = new CompletableFuture<>();
+    private final NetConfig                         settings = new NetConfig();
+    private final List<SwapFileByteBuf>             spools   = new ArrayList<>();
+    private final CountDownLatch                    paused   = new CountDownLatch(1);
+    private final CountDownLatch                    resume   = new CountDownLatch(1);
+    private final ByteArrayOutputStream             stdout   = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream             stderr   = new ByteArrayOutputStream();
+    private final CompletableFuture<StdioExitEvent> exit     = new CompletableFuture<>();
 
-    private ProcessChannel start(NetManager manager, int limit, int threshold, boolean merged) throws Exception {
-        var config = new ProcessSoConfig();
+    private final CountDownLatch otherDelivered = new CountDownLatch(1);
+    private       Boolean        blockStderr;
+
+    private StdioChannel start(NetManager manager, int limit, int threshold, boolean merged) throws Exception {
+        var config = new StdioSoConfig();
         config.setSoRcvBuf(4096);
         config.setRedirectErrorStream(merged);
         config.setSwapEnabled(limit > 0);
@@ -54,28 +56,38 @@ public class ProcessBackpressureTest {
         manager.subscribe(PlayLoad::isInbound, event -> {
             if (event.getError() != null) {
                 this.exit.completeExceptionally(event.getError());
-            } else if (event.getData() instanceof ProcessDataMessage data) {
+            } else if (event.getData() instanceof ByteBuf data) {
                 try {
-                    this.paused.countDown();
-                    if (!this.resume.await(12, TimeUnit.SECONDS)) {
-                        this.exit.completeExceptionally(new AssertionError("consumer did not resume"));
+                    boolean error = event.getSource() instanceof StdioErrorChannel;
+                    boolean blocked = this.blockStderr == null || this.blockStderr == error;
+                    if (blocked) {
+                        this.paused.countDown();
+                        if (!this.resume.await(12, TimeUnit.SECONDS)) {
+                            this.exit.completeExceptionally(new AssertionError("consumer did not resume"));
+                        }
                     }
-                    var output = data.getType() == ProcessMessageType.STDOUT ? this.stdout : this.stderr;
-                    output.writeBytes(data.content().asByteArray());
+                    var output = error ? this.stderr : this.stdout;
+                    output.writeBytes(data.asByteArray());
+                    if (!blocked && output.size() == 16384) {
+                        this.otherDelivered.countDown();
+                    }
                 } catch (InterruptedException error) {
                     this.exit.completeExceptionally(error);
                     Thread.currentThread().interrupt();
                 } finally {
                     data.release();
                 }
-            } else if (event.getData() instanceof ProcessExitMessage status) {
+            }
+        });
+        manager.subscribeEvent(PlayLoad::isEvent, event -> {
+            if (event.getEvent().getData() instanceof StdioExitEvent status) {
                 this.exit.complete(status);
             }
         });
         String binary = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         String classes = Path.of(Flood.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-        var command = new ProcessSocketAddress(binary, "-cp", classes, Flood.class.getName(), this.directory.toString());
-        return (ProcessChannel) manager.connectSync(command, ctx -> {
+        var command = new StdioSocketAddress(binary, "-cp", classes, Flood.class.getName(), this.directory.toString());
+        return (StdioChannel) manager.connectSync(command, ctx -> {
         }, config);
     }
 
@@ -107,7 +119,7 @@ public class ProcessBackpressureTest {
     @CsvSource({ "0,false", "0,true", "16384,false", "16384,true", "997,false" })
     void boundedPipesResumeWithoutLossOrReordering(int limit, boolean merged) throws Exception {
         try (NetManager manager = this.manager()) {
-            ProcessChannel channel = this.start(manager, limit, 512, merged);
+            StdioChannel channel = this.start(manager, limit, 512, merged);
             try {
                 assertTrue(this.paused.await(5, TimeUnit.SECONDS));
                 assertFalse(this.exit.isDone());
@@ -128,7 +140,7 @@ public class ProcessBackpressureTest {
     void largeSpoolsKeepReadingUntilDrain(boolean merged, int threshold) throws Exception {
         List<File> files = new ArrayList<>();
         try (NetManager manager = this.manager()) {
-            ProcessChannel channel = this.start(manager, 2 * 1024 * 1024, threshold, merged);
+            StdioChannel channel = this.start(manager, 2 * 1024 * 1024, threshold, merged);
             try {
                 assertTrue(this.paused.await(5, TimeUnit.SECONDS));
                 assertTrue(this.awaitProduced(6000));
@@ -156,7 +168,7 @@ public class ProcessBackpressureTest {
     @ValueSource(booleans = { false, true })
     void forceCloseReleasesPausedSpoolsBeforeConsumerReturns(boolean merged) throws Exception {
         try (NetManager manager = this.manager()) {
-            ProcessChannel channel = this.start(manager, 2 * 1024 * 1024, 512, merged);
+            StdioChannel channel = this.start(manager, 2 * 1024 * 1024, 512, merged);
             try {
                 assertTrue(this.paused.await(5, TimeUnit.SECONDS));
                 assertTrue(this.awaitProduced(6000));
@@ -175,17 +187,29 @@ public class ProcessBackpressureTest {
         assertEquals(0, this.settings.getBufAllocator().metric().totalActiveAllocations());
     }
 
-    @Test
-    void fullStdoutSpoolDoesNotStarveStderrOrSignalDelivery() throws Exception {
+    @ParameterizedTest
+    @CsvSource({ "false,0", "true,0", "false,16384", "true,16384" })
+    void pausedPipeDoesNotStarveOtherPipeOrSignalDelivery(boolean blockStderr, int limit) throws Exception {
+        this.blockStderr = blockStderr;
+        if (blockStderr) {
+            Files.createFile(this.directory.resolve("reverse"));
+        }
         Files.createFile(this.directory.resolve("independent"));
         try (NetManager manager = this.manager()) {
-            ProcessChannel channel = this.start(manager, 16384, 512, false);
+            StdioChannel channel = this.start(manager, limit, 512, false);
             try {
                 assertTrue(this.paused.await(5, TimeUnit.SECONDS));
-                this.awaitFull(this.spools.get(0));
-                // stdout 已满，另一个线程才开始写 stderr。
-                Files.createFile(this.directory.resolve("write-error"));
-                this.awaitFull(this.spools.get(1));
+                var blocked = blockStderr ? channel.getStderr() : channel;
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!blocked.isReadBackpressured() && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                assertTrue(blocked.isReadBackpressured());
+                if (limit > 0) {
+                    this.awaitFull(this.spools.get(blockStderr ? 1 : 0));
+                }
+                Files.createFile(this.directory.resolve("write-other"));
+                assertTrue(this.otherDelivered.await(5, TimeUnit.SECONDS));
                 assertTrue(channel.signal(ProcessSignal.KILL));
                 assertThrows(TimeoutException.class, () -> this.exit.get(100, TimeUnit.MILLISECONDS));
             } finally {
@@ -193,8 +217,8 @@ public class ProcessBackpressureTest {
             }
             var exit = this.exit.get(5, TimeUnit.SECONDS);
             assertEquals(channel.getPid(), exit.getPid());
-            assertTrue(this.stdout.size() >= 16384);
-            assertArrayEquals(new byte[16384], this.stderr.toByteArray());
+            assertTrue((blockStderr ? this.stderr : this.stdout).size() > 0);
+            assertArrayEquals(new byte[16384], (blockStderr ? this.stdout : this.stderr).toByteArray());
             channel.close().get(3, TimeUnit.SECONDS);
         }
         assertEquals(0, this.settings.getBufAllocator().metric().totalActiveAllocations());
@@ -230,14 +254,17 @@ public class ProcessBackpressureTest {
     public static class Flood {
         public static void main(String[] args) throws Exception {
             if (Files.exists(Path.of(args[0], "independent"))) {
-                Thread stdout = new Thread(() -> System.out.writeBytes(new byte[1024 * 1024]));
-                stdout.start();
-                while (!Files.exists(Path.of(args[0], "write-error"))) {
+                boolean reverse = Files.exists(Path.of(args[0], "reverse"));
+                var slow = reverse ? System.err : System.out;
+                var fast = reverse ? System.out : System.err;
+                Thread writer = new Thread(() -> slow.writeBytes(new byte[1024 * 1024]));
+                writer.start();
+                while (!Files.exists(Path.of(args[0], "write-other"))) {
                     Thread.sleep(5);
                 }
-                System.err.write(new byte[16384]);
-                System.err.flush();
-                stdout.join();
+                fast.write(new byte[16384]);
+                fast.flush();
+                writer.join();
                 System.in.read();
                 return;
             }

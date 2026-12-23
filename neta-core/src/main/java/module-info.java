@@ -22,7 +22,7 @@ module net.hasor.neta {
     exports net.hasor.neta.channel.routing;
     exports net.hasor.neta.channel.transport.stream;
     exports net.hasor.neta.channel.transport.unix;
-    exports net.hasor.neta.channel.transport.process;
+    exports net.hasor.neta.channel.transport.stdio;
     exports net.hasor.neta.channel.transport.quic;
     exports net.hasor.neta.channel.transport.sctp;
     exports net.hasor.neta.channel.transport.tcp;

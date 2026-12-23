@@ -8,6 +8,7 @@
 package net.hasor.neta.channel.pipeline;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.transport.virtual.VrtChannel;
@@ -42,6 +43,7 @@ public class ProtoSndErrTest extends AbstractStackTest {
         });
 
         channel.sendError(new SoException("Test"));
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "");
@@ -71,6 +73,7 @@ public class ProtoSndErrTest extends AbstractStackTest {
         });
 
         channel.sendError(new SoException("Test"));
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "");
@@ -100,6 +103,7 @@ public class ProtoSndErrTest extends AbstractStackTest {
         });
 
         channel.sendError(new SoException("Test"));
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "");
@@ -129,6 +133,7 @@ public class ProtoSndErrTest extends AbstractStackTest {
         });
 
         channel.sendError(new SoException("Test"));
+        channel.whenEventsDelivered().get(3, TimeUnit.SECONDS);
         assert StringUtils.equals(StringUtils.join(decoderFinishCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(decoderFailedCnt.toArray(), ","), "");
         assert StringUtils.equals(StringUtils.join(encoderFinishCnt.toArray(), ","), "");

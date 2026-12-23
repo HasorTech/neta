@@ -17,6 +17,7 @@ import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.ChannelIdleTask;
 
 /**
  * TCP receive-side {@link CompletionHandler} that continuously maintains the asynchronous read loop
@@ -123,9 +124,7 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
         try {
             if (this.readIdleTask != null && !this.idleTaskStarted) {
                 this.idleTaskStarted = true;
-                long now = System.nanoTime();
-                this.readIdleTask.lastReadNanos = now;
-                this.readIdleTask.lastNotificationNanos = now;
+                this.readIdleTask.progress();
                 this.context.submitSoTask(this.readIdleTask, null);
             }
 
@@ -264,7 +263,7 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
             return ByteBuf.EMPTY;
         }
         if (this.readIdleTask != null) {
-            this.readIdleTask.lastReadNanos = System.nanoTime();
+            this.readIdleTask.progress();
         }
         if (this.context.getConfig().isPrintLog()) {
             logger.info("rcv(" + this.channelId + ") [TCP-READ] bytes=" + result);
@@ -428,47 +427,32 @@ class TcpRcvCompletionHandler implements CompletionHandler<Integer, SoContextSer
         }
     }
 
-    private static final class ReadIdleTask extends DefaultSoTask {
+    private static final class ReadIdleTask extends ChannelIdleTask {
         private volatile TcpRcvCompletionHandler owner;
-        private volatile long                    lastReadNanos;
-        private final    long                    timeoutNanos;
-        private          long                    lastNotificationNanos;
 
         private ReadIdleTask(TcpRcvCompletionHandler owner, int timeoutMs) {
+            super(timeoutMs);
             this.owner = owner;
-            this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             this.delayTask(timeoutMs, TimeUnit.MILLISECONDS);
         }
 
         @Override
-        protected void doWork(int retryCnt) {
-            TcpRcvCompletionHandler handler = this.owner;
-            // Stop when the transport cannot accept another read.
-            if (handler == null || handler.closed || !handler.channel.isOpen() || handler.channel.isReadShutdownRequested() ||
-                    // A bound channel can also stop reads at the pipeline boundary.
-                    (handler.netChannel != null && (handler.netChannel.isClose() || handler.netChannel.isShutdownInput()))) {
+        protected boolean active() {
+            var handler = this.owner;
+            if (handler == null || handler.closed || !handler.channel.isOpen() || handler.channel.isReadShutdownRequested() || (handler.netChannel != null && (handler.netChannel.isClose() || handler.netChannel.isShutdownInput()))) {
                 this.owner = null;
-                this.finishTask();
-                return;
+                return false;
             }
+            return true;
+        }
 
-            long now = System.nanoTime();
-
-            // Reads and timeout callbacks independently restart the idle interval.
-            long idleNanos = Math.min(now - this.lastReadNanos, now - this.lastNotificationNanos);
-            long remaining = this.timeoutNanos - idleNanos;
-            if (remaining <= 0) {
-                this.lastNotificationNanos = now;
-                remaining = this.timeoutNanos;
-                handler.context.notifyRcvChannelException(handler.channelId, false, new SoReadTimeoutException("no data was received within " + TimeUnit.NANOSECONDS.toMillis(this.timeoutNanos) + " milliseconds."));
+        @Override
+        protected boolean onIdle() {
+            var handler = this.owner;
+            if (handler != null) {
+                handler.context.notifyRcvChannelException(handler.channelId, false, new SoReadTimeoutException("no data was received within " + this.timeout + " milliseconds."));
             }
-
-            if (this.owner == null) {
-                this.finishTask();
-            } else {
-                long delayMs = Math.max(1, (remaining + 999999) / 1000000);
-                this.delayTask((int) Math.min(Integer.MAX_VALUE, delayMs), TimeUnit.MILLISECONDS);
-            }
+            return this.owner != null;
         }
     }
 }

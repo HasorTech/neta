@@ -161,4 +161,22 @@ public class SoSndContextTest {
         d3.failed(new SoUnfinishedSndException("popped test data was not transmitted"));
         org.junit.jupiter.api.Assertions.assertFalse(ctx.hasPendingData());
     }
+
+    @Test
+    void enqueueDuringWriterHandoff() {
+        var queue = new SoSndContext();
+        Assertions.assertFalse(queue.tryStartWrite());
+        var first = createData((byte) 1);
+        queue.offer(first);
+        Assertions.assertTrue(queue.tryStartWrite());
+        queue.completeHead(first);
+        var second = createData((byte) 2);
+        queue.offer(second);
+        Assertions.assertFalse(queue.tryStartWrite());
+        Assertions.assertTrue(queue.finishWrite());
+        Assertions.assertTrue(queue.tryStartWrite());
+        queue.completeHead(second);
+        Assertions.assertFalse(queue.finishWrite());
+        Assertions.assertFalse(queue.isWriting());
+    }
 }

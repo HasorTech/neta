@@ -17,9 +17,9 @@ import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
-import net.hasor.neta.channel.transport.process.ProcessProvider;
 import net.hasor.neta.channel.transport.quic.QuicProvider;
 import net.hasor.neta.channel.transport.sctp.SctpProvider;
+import net.hasor.neta.channel.transport.stdio.StdioProvider;
 import net.hasor.neta.channel.transport.stream.StreamProvider;
 import net.hasor.neta.channel.transport.tcp.TcpProvider;
 import net.hasor.neta.channel.transport.udp.UdpProvider;
@@ -91,8 +91,8 @@ public class NetManager extends AbstractNetManager {
             provider = new StreamProvider();
         } else if (StringUtils.equalsIgnoreCase(UnixProvider.NAME, protocol)) {
             provider = new UnixProvider();
-        } else if (StringUtils.equalsIgnoreCase(ProcessProvider.NAME, protocol)) {
-            provider = new ProcessProvider();
+        } else if (StringUtils.equalsIgnoreCase(StdioProvider.NAME, protocol)) {
+            provider = new StdioProvider();
         } else if (StringUtils.equalsIgnoreCase(UdpProvider.NAME, protocol)) {
             provider = new UdpProvider(this);
         } else if (StringUtils.equalsIgnoreCase(UdtProvider.NAME, protocol)) {

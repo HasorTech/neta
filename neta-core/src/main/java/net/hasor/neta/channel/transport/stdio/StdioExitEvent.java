@@ -2,28 +2,23 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport.process;
-import net.hasor.neta.internal.natives.process.NativeProcess;
+package net.hasor.neta.channel.transport.stdio;
+import net.hasor.neta.internal.natives.stdio.NativeStdio;
 
 /** Terminal process status. A signal, core dump or exit code can be unavailable on a platform. */
-public final class ProcessExitMessage implements ProcessMessage {
+public final class StdioExitEvent {
     private final long    pid;
     private final Integer exitCode;
     private final Integer signal;
     private final Boolean coreDumped;
     private final long    elapsedMillis;
 
-    ProcessExitMessage(long pid, NativeProcess.Exit status, long elapsedMillis) {
+    StdioExitEvent(long pid, NativeStdio.Exit status, long elapsedMillis) {
         this.pid = pid;
         this.exitCode = status.getExitCode();
         this.signal = status.getSignal();
         this.coreDumped = status.isCoreDumped();
         this.elapsedMillis = elapsedMillis;
-    }
-
-    @Override
-    public ProcessMessageType getType() {
-        return ProcessMessageType.EXIT;
     }
 
     public long getPid() {

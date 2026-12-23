@@ -185,7 +185,7 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
 
     private void initStream() throws IOException {
         try {
-            this.context.initChannel(this.stream, true);
+            this.initializeChannel(this.stream);
         } catch (Throwable failure) {
             throw new IOException("UDT stream initialization failed", failure);
         }
@@ -415,9 +415,11 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
         establish(remote, localSequence);
         this.stream = new UdtChannel(this, null, this.initializer, this.context);
         initStream();
-        this.connecting.completed(this.stream);
+        var result = this.connecting;
         this.connecting = null;
-        startExpiration();
+        if (this.completeConnection(this.stream, result)) {
+            startExpiration();
+        }
     }
 
     void resumeReading() {
@@ -582,8 +584,9 @@ final class UdtAsyncChannel extends UdpAsyncChannel {
                     this.context.notifySndChannelException(this.channelId, true, failure);
                 }
             }
-            this.writing.set(false);
-            write(channel, queue);
+            if (queue.finishWrite()) {
+                this.write(channel, queue);
+            }
         });
     }
 

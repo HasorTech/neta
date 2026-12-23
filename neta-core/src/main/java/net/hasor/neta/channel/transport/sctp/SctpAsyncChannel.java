@@ -9,11 +9,11 @@ package net.hasor.neta.channel.transport.sctp;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.channels.SelectionKey;
-import java.util.concurrent.atomic.AtomicBoolean;
 import com.sun.nio.sctp.MessageInfo;
 import com.sun.nio.sctp.SctpChannel;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 
 /**
  * Asynchronous channel adapter built on top of JDK {@link com.sun.nio.sctp.SctpChannel}.
@@ -28,47 +28,21 @@ import net.hasor.neta.channel.*;
  * @see SctpWriteTask
  * @see SctpSoConfig
  */
-class SctpAsyncChannel implements AsyncChannel {
-    private final long             channelId;
-    private final SctpChannel      channel;
-    private final SocketAddress    localAddress;
-    private final SocketAddress    remoteAddress;
-    private final SoContextService context;
-    private final SctpSoConfig     soConfig;
+class SctpAsyncChannel extends AbstractAsyncChannel<SctpSoConfig> {
+    private final SctpChannel   channel;
+    private final SocketAddress localAddress;
+    private final SocketAddress remoteAddress;
     //
-    private final AtomicBoolean    writing;
-    private final SctpReader       reader;
+    private final SctpReader    reader;
 
     SctpAsyncChannel(long channelId, SctpChannel channel, SocketAddress localAddr, SocketAddress remoteAddr, SoContextService context, SctpSoConfig soConfig) throws IOException {
-        this.channelId = channelId;
+        super(channelId, context, soConfig);
         this.channel = channel;
         this.localAddress = localAddr;
         this.remoteAddress = remoteAddr;
-        this.context = context;
-        this.soConfig = soConfig;
-        this.writing = new AtomicBoolean(false);
 
         SctpSoConfigUtils.configSocket(this.soConfig, this.channel);
-
         this.reader = localAddr == null ? new SctpReader(context, channel, soConfig) : null;
-    }
-
-    /**
-     * Return the SCTP configuration used by the current channel.
-     * @return the SCTP configuration object
-     */
-    @Override
-    public SctpSoConfig getSoConfig() {
-        return this.soConfig;
-    }
-
-    /**
-     * Return the internal channel identifier assigned by the framework.
-     * @return the channel ID
-     */
-    @Override
-    public long getChannelId() {
-        return this.channelId;
     }
 
     /**
@@ -182,9 +156,9 @@ class SctpAsyncChannel implements AsyncChannel {
     private void completeConnect(ProtoInitializer initializer, Future<NetChannel> future) throws Throwable {
         net.hasor.neta.channel.transport.sctp.SctpChannel netChannel =//
                 new net.hasor.neta.channel.transport.sctp.SctpChannel(null, initializer, this, this.context);
-        this.context.initChannel(netChannel, true);
+        this.initializeChannel(netChannel);
         this.context.watchIo(this.channel, SelectionKey.OP_READ, key -> this.reader.read(key, netChannel));
-        future.completed(netChannel);
+        this.completeConnection(netChannel, future);
     }
 
     /**
@@ -196,11 +170,7 @@ class SctpAsyncChannel implements AsyncChannel {
      */
     @Override
     public void write(NetChannel channel, SoSndContext wContext) {
-        if (wContext.isEmpty()) {
-            return;
-        }
-
-        if (this.writing.compareAndSet(false, true)) {
+        if (wContext.tryStartWrite()) {
             this.asyncWrite(channel, wContext);
         }
     }
@@ -208,11 +178,13 @@ class SctpAsyncChannel implements AsyncChannel {
     private void asyncWrite(NetChannel channel, SoSndContext wContext) {
         SctpWriteTask task = new SctpWriteTask(channel, this.channel, wContext, this.context);
         this.context.submitWrite(task, this).onFinal(f -> {
-            if (f.getCause() != null) {
-                wContext.purge(f.getCause());
+            if (f.getCause() != null || f.isCancelled()) {
+                wContext.purge(f.getCause() != null ? f.getCause() : new SoCloseException("SCTP write task cancelled"));
             }
-            this.writing.set(false);
-            this.write(channel, wContext);
+
+            if (wContext.finishWrite()) {
+                this.write(channel, wContext);
+            }
         });
     }
 }

@@ -108,7 +108,11 @@ final class CloseTaskProbe implements AutoCloseable {
             this.channel = channel;
         }
 
-        DefaultSoTask.SoTaskStatus step() {
+        DefaultSoTask.SoTaskStatus step() throws InterruptedException {
+            // Respect the close task's retry delay while the transport finishes an in-flight write.
+            if (this.task.getDelayTime() > 0) {
+                this.task.getDelayUnit().sleep(this.task.getDelayTime());
+            }
             this.task.run();
             DefaultSoTask.SoTaskStatus status = this.task.getStatus();
             if (status == DefaultSoTask.SoTaskStatus.Finish) {

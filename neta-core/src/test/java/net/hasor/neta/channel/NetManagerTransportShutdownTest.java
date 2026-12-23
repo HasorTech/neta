@@ -2,7 +2,7 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport;
+package net.hasor.neta.channel;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.StandardProtocolFamily;
@@ -14,11 +14,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 import net.hasor.neta.bytebuf.ByteBuf;
-import net.hasor.neta.channel.NetChannel;
-import net.hasor.neta.channel.NetManager;
-import net.hasor.neta.channel.transport.process.ProcessChannel;
-import net.hasor.neta.channel.transport.process.ProcessSoConfig;
-import net.hasor.neta.channel.transport.process.ProcessSocketAddress;
+import net.hasor.neta.channel.transport.stdio.StdioChannel;
+import net.hasor.neta.channel.transport.stdio.StdioSoConfig;
+import net.hasor.neta.channel.transport.stdio.StdioSocketAddress;
 import net.hasor.neta.channel.transport.stream.StreamSoConfig;
 import net.hasor.neta.channel.transport.stream.StreamSocketAddress;
 import net.hasor.neta.channel.transport.unix.UnixSoConfig;
@@ -30,7 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(20)
-class LocalTransportTest {
+class NetManagerTransportShutdownTest {
     private final CountDownLatch reading     = new CountDownLatch(1);
     private final CountDownLatch interrupted = new CountDownLatch(1);
 
@@ -47,7 +45,7 @@ class LocalTransportTest {
             var closing = new ArrayList<Future<?>>();
             var closed = new ConcurrentHashMap<Long, Integer>();
             var gate = new CyclicBarrier(4);
-            ProcessChannel child;
+            StdioChannel child;
             List<Future<?>> sends;
             ByteBuf stdin;
             ByteBuf packet;
@@ -58,9 +56,9 @@ class LocalTransportTest {
                 var stream = manager.connectSync(new StreamSocketAddress(this.input(), null), ctx -> {
                 }, streamConfig);
                 assertTrue(this.reading.await(3, TimeUnit.SECONDS));
-                var command = new ProcessSocketAddress("/bin/sleep", "30");
-                child = (ProcessChannel) manager.connectSync(command, ctx -> {
-                }, new ProcessSoConfig());
+                var command = new StdioSocketAddress("/bin/sleep", "30");
+                child = (StdioChannel) manager.connectSync(command, ctx -> {
+                }, new StdioSoConfig());
                 var unixConfig = new UnixSoConfig();
                 unixConfig.setLocalAddress(local);
                 var unix = manager.connectSync(address, ctx -> {

@@ -8,11 +8,11 @@
 package net.hasor.neta.channel.transport.virtual;
 import java.io.IOException;
 import java.net.SocketAddress;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 
 /**
  * In-process implementation of the low-level virtual transport channel.
@@ -48,15 +48,11 @@ import net.hasor.neta.channel.*;
  * @see VrtSoConfig
  * @see VrtTransfer
  */
-class VrtAsyncChannel implements AsyncChannel {
-    private static final Logger                logger  = Logger.getLogger(VrtAsyncChannel.class);
-    private final        long                  channelId;
+class VrtAsyncChannel extends AbstractAsyncChannel<VrtSoConfig> {
+    private static final Logger                logger = Logger.getLogger(VrtAsyncChannel.class);
     private final        VrtSocketAddress      bindAddr;
     private final        VrtSocketAddress      targetAddr;
     private final        VrtAsyncServerChannel target;
-    private final        SoContextService      context;
-    private final        VrtSoConfig           soConfig;
-    private final        AtomicBoolean         writing = new AtomicBoolean();
     private volatile     boolean               closed;
     private volatile     boolean               inputShutdown;
     private volatile     boolean               outputShutdown;
@@ -70,30 +66,10 @@ class VrtAsyncChannel implements AsyncChannel {
      * @param soConfig the channel configuration
      */
     VrtAsyncChannel(long channelId, VrtAsyncServerChannel target, SoContext context, SocketAddress targetAddr, SoConfig soConfig) {
-        this.channelId = channelId;
+        super(channelId, context, (VrtSoConfig) soConfig);
         this.bindAddr = new VrtSocketAddress(((VrtSocketAddress) targetAddr).getAddress(), target != null);
         this.targetAddr = (VrtSocketAddress) targetAddr;
         this.target = target;
-        this.context = (SoContextService) context;
-        this.soConfig = (VrtSoConfig) soConfig;
-    }
-
-    /**
-     * Return the virtual transport configuration used by the current channel.
-     * @return the virtual transport configuration
-     */
-    @Override
-    public VrtSoConfig getSoConfig() {
-        return this.soConfig;
-    }
-
-    /**
-     * Return the current channel ID.
-     * @return the channel ID
-     */
-    @Override
-    public long getChannelId() {
-        return this.channelId;
     }
 
     /**
@@ -190,8 +166,8 @@ class VrtAsyncChannel implements AsyncChannel {
 
         // Initialize the channel.
         try {
-            this.context.initChannel(channel, true);
-            future.completed(channel);
+            this.initializeChannel(channel);
+            this.completeConnection(channel, future);
         } catch (Throwable e) {
             logger.error("ERROR: Connect failed, " + e.getMessage());
             SoConnectException ee = e instanceof SoConnectException ? (SoConnectException) e : new SoConnectException(e.getMessage(), e);
@@ -207,11 +183,7 @@ class VrtAsyncChannel implements AsyncChannel {
      */
     @Override
     public void write(NetChannel channel, SoSndContext wContext) {
-        if (!this.writing.compareAndSet(false, true)) {
-            return;
-        }
-
-        do {
+        while (wContext.tryStartWrite()) {
             try {
                 SoSndData next;
                 while ((next = wContext.popData()) != null) {
@@ -219,9 +191,9 @@ class VrtAsyncChannel implements AsyncChannel {
                     this.writeOne(channel, next, wContext);
                 }
             } finally {
-                this.writing.set(false);
+                wContext.finishWrite();
             }
-        } while (!wContext.isEmpty() && this.writing.compareAndSet(false, true));
+        }
     }
 
     private void writeOne(NetChannel channel, SoSndData sndData, SoSndContext queuedContext) {

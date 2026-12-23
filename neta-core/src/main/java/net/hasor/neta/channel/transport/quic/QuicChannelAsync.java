@@ -18,7 +18,6 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.concurrent.future.Futures;
@@ -26,6 +25,7 @@ import net.hasor.cobble.io.IOUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 import net.hasor.neta.channel.transport.quic.QuicPendingControls.PendingControl;
 import net.hasor.neta.channel.transport.quic.QuicPings.PendingPing;
 import net.hasor.neta.channel.transport.quic.crypto.QuicCrypto;
@@ -57,16 +57,13 @@ import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
  * </pre>
  * @author 赵永春 (zyc@hasor.net)
  */
-class QuicChannelAsync implements AsyncChannel {
+class QuicChannelAsync extends AbstractAsyncChannel<QuicSoConfig> {
     private static final Logger                          logger            = Logger.getLogger(QuicChannelAsync.class);
-    private final        long                            channelId;
-    private final        QuicSoConfig                    quicSoConfig;
     //
     private final        DatagramChannel                 ownerUdp;
     private final        QuicListen                      forListen;
     private final        ProtoInitializer                initializer;
     private volatile     ProtoInitializer                streamInitializer;
-    private final        SoContextService                context;
     private final        QuicAsyncChannelHandshake       handshake;
     //
     // Writes are serialized on this connection. Stream and DATAGRAM initializers also read it outside the lock.
@@ -100,7 +97,6 @@ class QuicChannelAsync implements AsyncChannel {
     private final        QuicApplicationFrames           frames;
     private volatile     QuicPeerPath                    previousPathProbe;
     private final        QuicPings                       pings             = new QuicPings(this);
-    private final        AtomicBoolean                   messageWriting;
     private final        QuicApplicationPacketSender     packetSender;
     private final        QuicPathMtuDiscovery            pathMtu;
     /** Last connection send or receive, in milliseconds. */
@@ -120,8 +116,7 @@ class QuicChannelAsync implements AsyncChannel {
     private final        QuicPendingControls             pendingControls   = new QuicPendingControls();
     private final        QuicIdleTimer                   idleTimer;
     private              IdleTask                        idleTask;
-
-    private final QuicClientEarlyOutput earlyOutput = new QuicClientEarlyOutput(this);
+    private final        QuicClientEarlyOutput           earlyOutput       = new QuicClientEarlyOutput(this);
 
     /** Reserve the stream before application code can allocate another local stream in its initializer. */
     void reserveEarlyStream() throws Throwable {
@@ -129,16 +124,19 @@ class QuicChannelAsync implements AsyncChannel {
         if (write == null) {
             return;
         }
+
         if (this.handshake.rejectedEarlyFlight()) {
             this.sentPacketTracker.discardRejectedEarlyPackets();
         }
         if (write.mode == QuicEarlyData.Mode.DATAGRAM || !this.handshake.isSslEnabled()) {
             return;
         }
+
         long limit = this.streamLimits.peerCount(write.mode == QuicEarlyData.Mode.BIDIRECTIONAL);
         if (limit == 0) {
             return;
         }
+
         QuicStreamState stream = registerStreamState(write.streamId(), true);
         boolean pending = !this.handshake.earlyWriteCompleted();
         this.earlyOutput.reserve(stream, pending);
@@ -158,20 +156,19 @@ class QuicChannelAsync implements AsyncChannel {
     public QuicChannelAsync(QuicInitConfigData handshakeData, DatagramChannel ownerUdp, QuicSoConfig soConfig,//
             SoContextService context, ProtoInitializer initializer, QuicListen listen,//
             QuicAsyncChannelHandshake handshake) {
-        this.channelId = context.nextID();
+        super(context.nextID(), context, soConfig);
         this.paths = new QuicPaths(new QuicPeerPath(ownerUdp, handshakeData.getLocalAddr(), handshakeData.getRemoteAddr(), new QuicPathValidator()));
         boolean clientMode = listen == null;
         this.streamNumbers = new QuicStreamIds(clientMode);
-        this.quicSoConfig = soConfig;
         this.ownerUdp = ownerUdp;
         this.forListen = listen;
         this.initializer = initializer;
-        this.context = context;
         this.handshake = handshake;
         this.paths.active().lastLocalCid = handshake.getLocalCid();
         this.clientMigration = new QuicClientMigration(this, this.paths, handshakeData.preferredAddress);
         this.lastActivityTime = System.currentTimeMillis();
         this.idleTimer = handshake.connectionIdleTimer(handshakeData.getPeerMaxIdleTimeout());
+
         //
         QuicTlsEngine tls = handshake.getTlsEngine();
         QuicLocalTransportParameters localParameters = handshake.localParameters;
@@ -179,9 +176,11 @@ class QuicChannelAsync implements AsyncChannel {
         long localLimit = tls == null ? Math.min(peerLimit, soConfig.getTpInitialDatagramFrameMaxData()) : localParameters.getDatagramFrameSize();
         this.datagrams = new QuicDatagramEndpoint(this, localLimit, tls == null ? localLimit : peerLimit);
         this.streamLimits = new QuicStreamLimits(handshakeData, localParameters);
+
         //
         this.streamMap = new ConcurrentHashMap<>();
         this.streamStates = new ConcurrentHashMap<>();
+
         //
         // Initialize ACK tracking, loss detection, congestion control, and flow control components.
         this.ackTracker = new QuicAckTracker();
@@ -199,7 +198,6 @@ class QuicChannelAsync implements AsyncChannel {
         this.packetSender = new QuicApplicationPacketSender(clientMode, this.handshake, this.ackTracker, this.sentPacketTracker, this.cidManager, this.pathMtu);
         this.recovery = new QuicApplicationRecovery(this, this.paths, this.pathMtu, this.packetSender, this.pings, this.pendingControls, this.clientMigration, this.blockedWriters);
         this.frames = new QuicApplicationFrames(this, this.recovery, this.blockedWriters, this.datagrams, this.streamLimits, this.postHandshakeCrypto, new QuicPathFrameReceiver(this, this.paths, this.cidManager));
-        this.messageWriting = new AtomicBoolean(false);
         byte[] handshakeDone = handshake.takePendingHandshakeDone();
         if (handshakeDone != null) {
             this.pendingControls.offer(handshakeDone, null, null, false);
@@ -207,7 +205,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     void startRecovery() {
-        long streamTimeout = this.quicSoConfig.getStreamIdleTimeoutMs();
+        long streamTimeout = this.soConfig.getStreamIdleTimeoutMs();
         scheduleIdle(streamTimeout > 0 && !this.streamStates.isEmpty() ? streamTimeout : Long.MAX_VALUE);
         this.recovery.start();
     }
@@ -440,16 +438,6 @@ class QuicChannelAsync implements AsyncChannel {
      */
     QuicAsyncChannelHandshake getHandshake() {
         return this.handshake;
-    }
-
-    @Override
-    public long getChannelId() {
-        return this.channelId;
-    }
-
-    @Override
-    public QuicSoConfig getSoConfig() {
-        return this.quicSoConfig;
     }
 
     public boolean isClientMode() {
@@ -905,11 +893,11 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     boolean isStreamChannelMode() {
-        return this.quicSoConfig.isStreamChannelMode();
+        return this.soConfig.isStreamChannelMode();
     }
 
     private boolean isMessageMuxMode() {
-        return this.quicSoConfig.isMessageMuxMode();
+        return this.soConfig.isMessageMuxMode();
     }
 
     public QuicStreamChannel findStream(long streamId) {
@@ -1475,23 +1463,17 @@ class QuicChannelAsync implements AsyncChannel {
         if (!this.isMessageMuxMode()) {
             throw new UnsupportedOperationException("use QuicDatagramChannel or QuicStreamChannelAsync to write.");
         }
-        if (wContext.isEmpty()) {
-            return;
-        }
 
-        do {
-            if (!this.messageWriting.compareAndSet(false, true)) {
-                return;
-            }
+        while (wContext.tryStartWrite()) {
             try {
                 SoSndData data;
                 while ((data = wContext.popData()) != null) {
                     QuicMessageWriteTask.enqueue(this, channel, data);
                 }
             } finally {
-                this.messageWriting.set(false);
+                wContext.finishWrite();
             }
-        } while (!wContext.isEmpty());
+        }
     }
 
     void enqueueMessage(NetChannel channel, QuicMessageWriteTask.Entry entry) {
@@ -2757,7 +2739,7 @@ class QuicChannelAsync implements AsyncChannel {
     }
 
     private void armStreamIdle() {
-        long timeout = this.quicSoConfig.getStreamIdleTimeoutMs();
+        long timeout = this.soConfig.getStreamIdleTimeoutMs();
         if (timeout > 0) {
             scheduleIdle(timeout);
         }
@@ -2773,7 +2755,7 @@ class QuicChannelAsync implements AsyncChannel {
 
     /** Application stream policy runs on the connection timer, including when its peer is silent. */
     private long checkStreamIdleTimeouts() {
-        long timeout = this.quicSoConfig.getStreamIdleTimeoutMs();
+        long timeout = this.soConfig.getStreamIdleTimeoutMs();
         long next = Long.MAX_VALUE;
         if (timeout <= 0 || !isOpen()) {
             return next;

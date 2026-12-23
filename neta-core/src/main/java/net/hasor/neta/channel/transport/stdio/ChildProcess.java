@@ -2,43 +2,41 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport.process;
+package net.hasor.neta.channel.transport.stdio;
 import java.io.Closeable;
 import java.io.IOException;
-import java.nio.channels.SelectionKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.neta.channel.SoContextService;
-import net.hasor.neta.channel.transport.NativeDescriptor;
 import net.hasor.neta.internal.natives.NativeLibraryResources;
-import net.hasor.neta.internal.natives.process.NativeProcess;
+import net.hasor.neta.internal.natives.stdio.NativeStdio;
 
 /** Owns the native process identity independently of the three pipes. */
 final class ChildProcess implements Closeable {
-    private final NativeProcess.Child   child;
+    private final NativeStdio.Child     child;
     private final boolean               tree;
     private final ProcessSignalSelector selector;
     private final long                  started = System.nanoTime();
     final         long                  pid;
-    final         NativeDescriptor<?>   input;
-    final         NativeDescriptor<?>   output;
-    final         NativeDescriptor<?>   error;
-    private final NativeDescriptor<?>   watcher;
-    private       ProcessExitMessage    exit;
+    final         StdioPipe             input;
+    final         StdioPipe             output;
+    final         StdioPipe             error;
+    private final StdioPipe             watcher;
+    private       StdioExitEvent        exit;
     private       boolean               released;
     private       boolean               forced;
 
-    ChildProcess(SoContextService context, ProcessSocketAddress address, ProcessSoConfig config) throws IOException {
+    ChildProcess(SoContextService context, StdioSocketAddress address, StdioSoConfig config) throws IOException {
         this.tree = config.isProcessTree();
         this.selector = config.getProcessTreeSelector();
-        this.child = NativeLibraryResources.process().launch(address.getCommand(), config.getWorkingDirectory(), //
+        this.child = NativeLibraryResources.stdio().launch(address.getCommand(), config.getWorkingDirectory(), //
                 config.getEnvironment(), config.isRedirectErrorStream());
         this.pid = this.child.pid();
-        NativeDescriptor<?> stdin = null;
-        NativeDescriptor<?> stdout = null;
-        NativeDescriptor<?> stderr = null;
+        StdioPipe stdin = null;
+        StdioPipe stdout = null;
+        StdioPipe stderr = null;
         try {
             stdin = this.adopt(context, this.child.takeStdin());
             stdout = this.adopt(context, this.child.takeStdout());
@@ -56,18 +54,8 @@ final class ChildProcess implements Closeable {
         this.error = stderr;
     }
 
-    private NativeDescriptor<?> adopt(SoContextService context, NativeProcess.Pipe pipe) throws IOException {
-        if (pipe == null) {
-            return null;
-        }
-        try {
-            return new NativeDescriptor<>(context, pipe, pipe.descriptor(), //
-                    (data, limit, peer) -> pipe.read(data, limit), //
-                    (data, offset, length, peer) -> pipe.write(data, offset, length));
-        } catch (Throwable failure) {
-            pipe.close();
-            throw failure;
-        }
+    private StdioPipe adopt(SoContextService context, NativeStdio.Pipe pipe) throws IOException {
+        return pipe == null ? null : new StdioPipe(context, pipe);
     }
 
     boolean hasWatcher() {
@@ -76,16 +64,16 @@ final class ChildProcess implements Closeable {
 
     void watch(Runnable callback) throws IOException {
         if (this.watcher != null) {
-            this.watcher.watch(SelectionKey.OP_READ, callback);
+            this.watcher.watchExit(callback);
         }
     }
 
-    synchronized ProcessExitMessage poll() throws IOException {
+    synchronized StdioExitEvent poll() throws IOException {
         if (!this.released && this.exit == null) {
-            NativeProcess.Exit status = this.child.poll();
+            NativeStdio.Exit status = this.child.poll();
             if (status != null) {
                 long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - this.started);
-                this.exit = new ProcessExitMessage(this.pid, status, elapsed);
+                this.exit = new StdioExitEvent(this.pid, status, elapsed);
                 IOUtils.closeQuietly(this.watcher);
             }
         }

@@ -8,6 +8,7 @@
 package net.hasor.neta.channel;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.logging.Logger;
 
@@ -31,11 +32,37 @@ public class SoSndContext {
     private static final Logger           logger  = Logger.getLogger(SoSndContext.class);
     private final        Queue<SoSndData> wQueue  = new ConcurrentLinkedQueue<>();
     private final        AtomicInteger    pending = new AtomicInteger();
+    private final        AtomicBoolean    writing = new AtomicBoolean();
     private              long             pendingBytes;
     private              long             lowWatermark;
     private              long             highWatermark;
     private volatile     boolean          backpressured;
     private              Runnable         onWritable;
+
+    /** Acquire the single consumer without changing the caller's execution thread. */
+    public boolean tryStartWrite() {
+        return !this.isEmpty() && this.writing.compareAndSet(false, true);
+    }
+
+    public boolean isWriting() {
+        return this.writing.get();
+    }
+
+    /** Release before rechecking so a concurrent enqueue cannot miss the next write. */
+    public boolean finishWrite() {
+        this.writing.set(false);
+        return !this.isEmpty();
+    }
+
+    /** A concurrent close may already have purged the accepted head. */
+    public void completeHead(SoSndData expected) {
+        SoSndData removed = this.popData();
+        if (removed == expected) {
+            expected.completed();
+        } else if (removed != null) {
+            removed.failed(new SoUnfinishedSndException("channel closed before pending data was sent."));
+        }
+    }
 
     boolean isBackpressured() {
         return this.backpressured;

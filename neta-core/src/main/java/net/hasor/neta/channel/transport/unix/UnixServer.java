@@ -5,7 +5,6 @@
 package net.hasor.neta.channel.transport.unix;
 import java.io.IOException;
 import java.net.UnixDomainSocketAddress;
-import java.nio.channels.SelectionKey;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,9 +58,7 @@ final class UnixServer implements AsyncServerChannel {
     public NetListen bind(ProtoInitializer initializer) throws IOException {
         this.socket.bind(this.address);
         if (this.datagram == null) {
-            synchronized (this.socket.descriptor) {
-                this.socket.descriptor.handle().listen(this.config.getBacklog());
-            }
+            this.socket.listen(this.config.getBacklog());
         }
         this.listener = new UnixListen(initializer);
         try {
@@ -86,7 +83,7 @@ final class UnixServer implements AsyncServerChannel {
         try {
             byte[] name = new byte[NativeUnix.ADDRESS_BYTES];
             if (this.datagram != null) {
-                int count = this.socket.descriptor.read(this.datagram, this.datagram.length, name, this::schedule);
+                int count = this.socket.read(this.datagram, name, this::schedule);
                 if (count == NativeUnix.AGAIN) {
                     return;
                 }
@@ -110,12 +107,8 @@ final class UnixServer implements AsyncServerChannel {
                     }
                 }
             } else {
-                NativeUnix.Socket accepted;
-                synchronized (this.socket.descriptor) {
-                    accepted = this.socket.descriptor.handle().accept(name);
-                }
+                NativeUnix.Socket accepted = this.socket.accept(name, this::schedule);
                 if (accepted == null) {
-                    this.socket.descriptor.watch(SelectionKey.OP_READ, this::schedule);
                     return;
                 }
                 this.accept(this.io.decode(name), new UnixSocket(this.context, accepted, this.address), null);

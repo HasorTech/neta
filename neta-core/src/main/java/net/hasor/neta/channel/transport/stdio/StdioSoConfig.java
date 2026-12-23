@@ -2,18 +2,21 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.channel.transport.process;
+package net.hasor.neta.channel.transport.stdio;
 import java.io.File;
 import java.util.Map;
 import java.util.Objects;
 import net.hasor.neta.bytebuf.SwapFileByteBuf;
+import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoConfig;
 
 /** Child environment, output buffering and termination policy. */
-public final class ProcessSoConfig extends SoConfig {
+public final class StdioSoConfig extends SoConfig {
     private File                  workingDirectory;
     private Map<String, String>   environment          = Map.of();
     private boolean               redirectErrorStream;
+    private ProtoInitializer      stderrInitializer    = ctx -> {
+    };
     private boolean               processTree          = true;
     private ProcessSignalSelector selector;
     private int                   processExitTimeoutMs = 3000;
@@ -21,8 +24,8 @@ public final class ProcessSoConfig extends SoConfig {
     private int                   swapMemoryThreshold  = SwapFileByteBuf.DEFAULT_MEM_THRESHOLD;
     private int                   swapMaxBytes         = 1024 * 1024 * 1024;
 
-    public ProcessSoConfig() {
-        super(ProcessProvider.NAME);
+    public StdioSoConfig() {
+        super(StdioProvider.NAME);
         this.setSoBufSize(16384, 16384);
     }
 
@@ -54,6 +57,15 @@ public final class ProcessSoConfig extends SoConfig {
 
     public void setRedirectErrorStream(boolean redirectErrorStream) {
         this.redirectErrorStream = redirectErrorStream;
+    }
+
+    public ProtoInitializer getStderrInitializer() {
+        return this.stderrInitializer;
+    }
+
+    /** Configure the read-only child before its first read. Ignored when stderr is redirected. */
+    public void setStderrInitializer(ProtoInitializer initializer) {
+        this.stderrInitializer = Objects.requireNonNull(initializer);
     }
 
     public boolean isProcessTree() {

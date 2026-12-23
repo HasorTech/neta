@@ -13,11 +13,11 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
+import net.hasor.neta.channel.transport.AbstractAsyncChannel;
 import net.hasor.neta.channel.transport.quic.frame.codec.QuicDataFrames;
 
 /**
@@ -25,20 +25,16 @@ import net.hasor.neta.channel.transport.quic.frame.codec.QuicDataFrames;
  * <p>This type wraps write requests into unreliable DATAGRAM frames defined by RFC 9221 and sends them through the parent {@link QuicChannel}.
  * @author 赵永春 (zyc@hasor.net)
  */
-class QuicDatagramChannelAsync implements AsyncChannel {
-    private static final Logger           logger          = Logger.getLogger(QuicDatagramChannelAsync.class);
-    private final        long             channelId;
-    private final        QuicChannel      quicChannel;
-    private final        SoContextService context;
+class QuicDatagramChannelAsync extends AbstractAsyncChannel<SoConfig> {
+    private static final Logger      logger          = Logger.getLogger(QuicDatagramChannelAsync.class);
+    private final        QuicChannel quicChannel;
     //
-    private volatile     boolean          closed;
-    private final        AtomicBoolean    writing         = new AtomicBoolean(false);
-    private volatile     int              defaultPriority = 3;
+    private volatile     boolean     closed;
+    private volatile     int         defaultPriority = 3;
 
     QuicDatagramChannelAsync(long channelId, QuicChannel quicChannel, SoContextService context) {
-        this.channelId = channelId;
+        super(channelId, context, quicChannel.getConfig());
         this.quicChannel = quicChannel;
-        this.context = context;
     }
 
     void setPriority(int priority) {
@@ -51,22 +47,6 @@ class QuicDatagramChannelAsync implements AsyncChannel {
     /**
      * Builds QUIC DATAGRAM frame data that can be sent directly.
      */
-    /**
-     * Returns the current async channel ID.
-     */
-    @Override
-    public long getChannelId() {
-        return this.channelId;
-    }
-
-    /**
-     * Returns the associated socket configuration.
-     */
-    @Override
-    public SoConfig getSoConfig() {
-        return this.quicChannel.getConfig();
-    }
-
     /**
      * Returns the local address.
      */
@@ -146,11 +126,7 @@ class QuicDatagramChannelAsync implements AsyncChannel {
             return;
         }
 
-        if (wContext.isEmpty()) {
-            return;
-        }
-
-        if (this.writing.compareAndSet(false, true)) {
+        if (wContext.tryStartWrite()) {
             this.asyncWrite(channel, wContext);
         }
     }
@@ -170,9 +146,9 @@ class QuicDatagramChannelAsync implements AsyncChannel {
                 wContext.purge(failure);
             }
 
-            this.writing.set(false);
-            // A write may have arrived after the task's empty check while it still owned the writer.
-            write(channel, wContext);
+            if (wContext.finishWrite()) {
+                this.write(channel, wContext);
+            }
         });
     }
 

@@ -99,18 +99,7 @@ class TcpConnectCompletionHandler implements CompletionHandler<Void, SoContextSe
             SocketAddress remoteAddress = this.asyncChannel.getRemoteAddress();
             logger.info("connected(" + this.channel.getChannelId() + ") L:" + localAddress + " -> R:" + remoteAddress);
 
-            // Initialize the channel.
-            ((SoContextService) this.channel.getContext()).initChannel(this.channel, true);
-            if (this.channel.isClose()) {
-                throw new SoConnectException("channel closed during connection initialization");
-            }
-
-            // Start the read flow.
-            this.asyncChannel.startReading();
-
-            if (!this.future.completed(this.channel)) {
-                this.channel.closeNow();
-            }
+            this.asyncChannel.connected(this.channel, this.future);
         } catch (Throwable e) {
             logger.error("ERROR: Connect finish, but onActive failed.");
             this.failConnection(e, context);

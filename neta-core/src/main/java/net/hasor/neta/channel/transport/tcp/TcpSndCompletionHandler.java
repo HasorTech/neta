@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.nio.Buffer;
 import java.nio.channels.*;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.hasor.cobble.concurrent.future.Future;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.bytebuf.ByteBufAllocator;
@@ -20,7 +19,7 @@ import net.hasor.neta.channel.*;
 /**
  * AIO {@link java.nio.channels.CompletionHandler} that drives the TCP send loop.
  * <p>Only one instance is created per channel. The send model is single-writer: the
- * {@code writing} {@link java.util.concurrent.atomic.AtomicBoolean} guarantees that at most one
+ * {@link SoSndContext#tryStartWrite()} gate guarantees that at most one
  * outstanding {@code channel.write()} call exists at any time.
  * <p><b>Write flow:</b>
  * <pre>
@@ -36,15 +35,14 @@ import net.hasor.neta.channel.*;
  *       │        ┌─────────────────┴────────────────┐
  *       │        │ swap buffer still has remaining? │ queue still has more data?
  *       │        ▼ yes → writeData()                ▼ yes → copyData() + writeData()
- *       │                                             no  → set writing=false and re-check
+ *       │                                             no  → finishWrite() and re-check
  *       ▼
  *   sndData.completed()  (called after one SoSndData is fully flushed)
  * </pre>
  * <p><b>Partial writes:</b> TCP may write fewer bytes than requested. When {@code sndSwapBuf}
  * still has remaining bytes after {@code completed()}, {@code writeData()} is invoked again
  * without re-reading from the queue.
- * <p><b>Re-check after idle:</b> when the queue appears empty and {@code writing} is reset to
- * {@code false}, a second CAS is executed to handle the race where a producer enqueues data
+ * <p><b>Re-check after idle:</b> when the queue appears empty and the writer is released, a second CAS is executed to handle the race where a producer enqueues data
  * between the {@code isEmpty()} check and the {@code set(false)} call.
  * <p><b>Error handling:</b>
  * <ul>
@@ -78,7 +76,6 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
     private final        SoContextService context;
     private final        NetMonitor       monitor;
     //
-    private final        AtomicBoolean    writing;
     private final        Integer          wTimeoutMs;
     private final        ByteBufAllocator allocator;
     private final        TcpIoBuffer      swap;
@@ -96,7 +93,6 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
         this.context = (SoContextService) context;
         this.monitor = monitor;
 
-        this.writing = new AtomicBoolean(false);
         this.wTimeoutMs = channel.getSoConfig().getSoWriteTimeoutMs();
         this.allocator = context.getByteBufAllocator();
         this.swap = channel.newIoBuffer(this.allocator.jvmBuffer(channel.getSoConfig().getSwapSndBuf()));
@@ -108,13 +104,9 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
      * @param wContext the send context
      */
     public void doWrite(SoSndContext wContext) {
-        if (wContext.isEmpty()) {
-            return;
-        }
-
-        if (this.writing.compareAndSet(false, true)) {
+        if (wContext.tryStartWrite()) {
             if (!this.swap.acquire()) {
-                this.writing.set(false);
+                wContext.finishWrite();
                 return;
             }
             try {
@@ -133,7 +125,7 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
         // Copy the data from the send buffer into the swap buffer.
         SoSndData sndData = wContext.peekData();
         if (sndData == null || this.swap.isClosed()) {
-            this.writing.set(false);
+            wContext.finishWrite();
             return false;
         }
 
@@ -193,10 +185,9 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
         SoSndData sndData = wContext.peekData();
         if (sndData == null) {
             if (this.swap.buffer.hasRemaining()) {
-                this.writing.set(false);
+                wContext.finishWrite();
             } else {
-                this.writing.set(false);
-                if (!wContext.isEmpty() && this.writing.compareAndSet(false, true)) {
+                if (wContext.finishWrite() && wContext.tryStartWrite()) {
                     if (this.copyData(wContext)) {
                         this.writeData(wContext);
                     }
@@ -206,13 +197,7 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
         }
 
         if (!sndData.hasReadable() && !this.swap.buffer.hasRemaining()) {
-            SoSndData removed = wContext.popData();
-            if (removed == sndData) {
-                sndData.completed();
-            } else if (removed != null) {
-                // Close purged the written item after peek. The next item never reached the socket.
-                removed.failed(new SoUnfinishedSndException("channel closed before pending data was sent."));
-            }
+            wContext.completeHead(sndData);
         }
 
         if (this.swap.isClosed()) {
@@ -226,9 +211,7 @@ class TcpSndCompletionHandler implements CompletionHandler<Integer, SoSndContext
                 this.writeData(wContext);
             }
         } else {
-            this.writing.set(false);
-            // Re-check: data may have arrived between isEmpty() and set(false).
-            if (!wContext.isEmpty() && this.writing.compareAndSet(false, true)) {
+            if (wContext.finishWrite() && wContext.tryStartWrite()) {
                 if (this.copyData(wContext)) {
                     this.writeData(wContext);
                 }

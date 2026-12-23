@@ -4,34 +4,38 @@
  */
 package net.hasor.neta.channel.transport.unix;
 import java.io.IOException;
-import java.net.SocketAddress;
 import java.net.UnixDomainSocketAddress;
-import java.nio.channels.SelectionKey;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.concurrent.future.Future;
+import net.hasor.cobble.concurrent.future.Futures;
 import net.hasor.cobble.io.IOUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.*;
-import net.hasor.neta.channel.transport.LocalTransport;
-import net.hasor.neta.channel.transport.NativeWriter;
+import net.hasor.neta.channel.transport.AbstractTransferChannel;
 import net.hasor.neta.internal.natives.NativeLibraryResources;
 import net.hasor.neta.internal.natives.unix.NativeUnix;
 
-final class UnixTransport extends LocalTransport<UnixSoConfig> {
-    private final    UnixSocket     socket;
-    private final    UnixServer     owner;
-    private final    UnixSocketType type;
-    private final    NativeWriter   writer;
-    private final    byte[]         peer;
-    private          byte[]         buffer;
-    private volatile byte[]         received;
+final class UnixTransport extends AbstractTransferChannel<UnixSoConfig> {
+    private final    UnixDomainSocketAddress remote;
+    private final    UnixSocket              socket;
+    private final    UnixServer              owner;
+    private final    UnixSocketType          type;
+    private final    Runnable                onWritable = this::resume;
+    private final    int                     writeLimit;
+    private final    byte[]                  peer;
+    private          ByteBuffer              pendingWrite;
+    private          byte[]                  buffer;
+    private volatile byte[]                  received;
+    private volatile boolean                 inputClosed;
+    private volatile boolean                 outputClosed;
 
-    UnixTransport(long id, SoContextService context, UnixDomainSocketAddress remote, UnixSoConfig config) throws IOException {
-        this(id, context, remote, config, new UnixSocket(context, config.getType()), null);
+    UnixTransport(long id, SoContextService context, UnixDomainSocketAddress remote, UnixSoConfig soConfig) throws IOException {
+        this(id, context, remote, soConfig, new UnixSocket(context, soConfig.getType()), null);
         try {
-            if (config.getLocalAddress() != null || this.type == UnixSocketType.DATAGRAM) {
-                this.socket.bind(config.getLocalAddress());
+            if (soConfig.getLocalAddress() != null || this.type == UnixSocketType.DATAGRAM) {
+                this.socket.bind(soConfig.getLocalAddress());
             }
         } catch (Throwable failure) {
             IOUtils.closeQuietly(this.socket);
@@ -39,19 +43,34 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
         }
     }
 
-    UnixTransport(long id, SoContextService context, UnixDomainSocketAddress remote, UnixSoConfig config, UnixSocket socket, UnixServer owner) {
-        super(id, context, remote, config);
+    UnixTransport(long id, SoContextService context, UnixDomainSocketAddress remote, UnixSoConfig soConfig, UnixSocket socket, UnixServer owner) {
+        super(id, context, soConfig);
+        this.remote = remote;
         this.socket = socket;
         this.owner = owner;
-        this.type = config.getType();
+        this.type = soConfig.getType();
         this.peer = NativeLibraryResources.unix().encode(remote);
-        boolean packet = this.type != UnixSocketType.STREAM;
-        this.writer = new NativeWriter(socket.descriptor, owner == null ? null : this.peer, packet ? config.getMaxPacketBytes() : 16384, packet, null, this::resume);
+        this.writeLimit = this.type == UnixSocketType.STREAM ? 16384 : soConfig.getMaxPacketBytes();
     }
 
     @Override
-    public SocketAddress getLocalAddress() {
+    public UnixDomainSocketAddress getRemoteAddress() {
+        return this.remote;
+    }
+
+    @Override
+    public UnixDomainSocketAddress getLocalAddress() {
         return this.socket.local();
+    }
+
+    @Override
+    public boolean isInputShutdown() {
+        return this.inputClosed;
+    }
+
+    @Override
+    public boolean isOutputShutdown() {
+        return this.outputClosed;
     }
 
     @Override
@@ -68,24 +87,20 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
                         this.finishTask();
                         return;
                     }
-                    if (config.getConnectTimeoutMs() > 0 && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) >= config.getConnectTimeoutMs()) {
+                    if (soConfig.getConnectTimeoutMs() > 0 && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) >= soConfig.getConnectTimeoutMs()) {
                         throw new SoConnectTimeoutException("Unix connect to " + remote);
                     }
                     if (this.connecting && !this.ready) {
                         this.delayTask(10, TimeUnit.MILLISECONDS);
                         return;
                     }
-                    int result;
-                    synchronized (socket.descriptor) {
-                        result = socket.descriptor.handle().connect(this.connecting ? null : peer);
-                    }
+                    int result = socket.connect(this.connecting ? null : peer, () -> this.ready = true);
                     if (result == 0) {
                         activate(new UnixChannel(UnixTransport.this, null, initializer, context), future);
                         this.finishTask();
                     } else {
                         if (result != NativeUnix.AGAIN) {
                             this.connecting = true;
-                            socket.descriptor.watch(SelectionKey.OP_WRITE, () -> this.ready = true);
                         }
                         this.delayTask(5, TimeUnit.MILLISECONDS);
                     }
@@ -110,9 +125,9 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
     protected void transfer() throws Throwable {
         if (this.queue != null && !this.outputClosed) {
             try {
-                this.writer.send(this.channel, this.queue);
+                this.writeNext();
             } catch (Throwable error) {
-                this.context.notifySndChannelException(this.id, true, new SoSndException("Unix send to " + this.remote, error));
+                this.context.notifySndChannelException(this.channelId, true, new SoSndException("Unix send to " + this.remote, error));
                 return;
             }
         }
@@ -130,20 +145,61 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
         }
 
         if (this.buffer == null) {
-            this.buffer = new byte[this.type == UnixSocketType.STREAM ? 16384 : this.config.getMaxPacketBytes() + 1];
+            this.buffer = new byte[this.type == UnixSocketType.STREAM ? 16384 : this.soConfig.getMaxPacketBytes() + 1];
         }
-        int count = this.socket.descriptor.read(this.buffer, this.buffer.length, null, this::resume);
+        int count = this.socket.read(this.buffer, null, this::resume);
         if (count == NativeUnix.AGAIN) {
             return;
         }
         if (count == 0 && this.type != UnixSocketType.DATAGRAM) {
             this.inputClosed = true;
             this.channel.notifyInputClosed();
-        } else if (this.type != UnixSocketType.STREAM && count > this.config.getMaxPacketBytes()) {
+        } else if (this.type != UnixSocketType.STREAM && count > this.soConfig.getMaxPacketBytes()) {
             throw new IOException("Unix packet exceeds configured maximum");
         } else {
             this.deliver(Arrays.copyOf(this.buffer, count));
         }
+    }
+
+    private void writeNext() throws IOException {
+        SoSndData head = this.queue.peekData();
+        if (head == null) {
+            return;
+        }
+        boolean packet = this.type != UnixSocketType.STREAM;
+        if (this.pendingWrite == null) {
+            if (packet && head.getDataSize() > this.writeLimit) {
+                if (this.queue.popData() == head) {
+                    head.failed(new SoSndException("Unix packet exceeds " + this.writeLimit + " bytes"));
+                }
+                this.resume();
+                return;
+            }
+            ByteBuffer bytes = ByteBuffer.allocate((int) Math.min(this.writeLimit, head.getDataSize()));
+            head.transferTo(bytes);
+            this.pendingWrite = bytes.flip();
+        }
+        ByteBuffer bytes = this.pendingWrite;
+        int count;
+        synchronized (this.socket) {
+            // A closed datagram peer may still have an open listener socket.
+            if (this.channel.isOutputClosed() || this.queue.peekData() != head) {
+                this.pendingWrite = null;
+                return;
+            }
+            count = this.socket.write(bytes, this.owner == null ? null : this.peer, this.onWritable);
+        }
+        if (count == NativeUnix.AGAIN) {
+            return;
+        }
+        if (packet && count != bytes.remaining()) {
+            throw new IOException("Incomplete packet write");
+        }
+        bytes.position(bytes.position() + count);
+        if (!bytes.hasRemaining()) {
+            this.pendingWrite = null;
+        }
+        this.writeProgress(head, count, !bytes.hasRemaining());
     }
 
     private void deliver(byte[] bytes) throws Throwable {
@@ -163,16 +219,15 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
 
     @Override
     public Future<Void> shutdownInput() throws IOException {
-        synchronized (this.socket.descriptor) {
-            this.socket.descriptor.handle().shutdownInput();
-        }
-        return super.shutdownInput();
+        this.socket.shutdownInput();
+        this.inputClosed = true;
+        return Futures.buildCompleted(null);
     }
 
     @Override
     public void shutdownOutput() throws IOException {
-        synchronized (this.socket.descriptor) {
-            this.socket.descriptor.handle().shutdownOutput();
+        synchronized (this.socket) {
+            this.socket.shutdownOutput();
             this.outputClosed = true;
         }
     }
@@ -188,7 +243,7 @@ final class UnixTransport extends LocalTransport<UnixSoConfig> {
         if (this.owner == null) {
             this.socket.close();
         } else {
-            this.writer.detach();
+            this.socket.removeWriter(this.onWritable);
             this.owner.remove(this);
         }
     }
