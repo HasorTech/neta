@@ -202,7 +202,13 @@ public class Http2EncoderMultipartRangeTest extends Http2EncoderSemanticsTestSup
                 }
 
                 byte[] credit = ByteBuffer.allocate(4).putInt(encoded.length - initialCredit).array();
-                output = receiveAndOutBound(pipe, Http2Frame.windowUpdate(1, credit));
+                pipe.channel().receiveData(Http2Frame.windowUpdate(1, credit));
+                assertTrue(waitUntil(() -> {
+                    return pipe.channelOutbound().stream().anyMatch(item -> {
+                        return item instanceof Http2Frame frame && frame.streamId() == 1 && frame.type() == Http2FrameType.DATA;
+                    });
+                }, 1000));
+                output = receiveAndOutBound(pipe);
                 try {
                     List<Http2Frame> frames = streamFrames(output, 1);
                     assertArrayEquals(Arrays.copyOfRange(encoded, initialCredit, firstChunkSize), frameData(frames));

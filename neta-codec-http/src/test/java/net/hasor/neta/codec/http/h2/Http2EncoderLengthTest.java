@@ -73,14 +73,22 @@ public class Http2EncoderLengthTest extends Http2EncoderSemanticsTestSupport {
                 free(receiveAndOutBound(pipe, Http2Frame.settings(0, ByteBuffer.allocate(6).putShort((short) 4).putInt(1).array())));
                 List<Http2Frame> first = sendAndOutBound(pipe, start(), headers, new DefaultHttpContent(body), new DefaultLastHttpContent(ByteBuf.EMPTY));
                 try {
-                    assertEquals(1, first.stream().filter(f -> f.type() == Http2FrameType.DATA).mapToInt(Http2Frame::payloadLength).sum());
+                    assertEquals(1, first.stream().filter(f -> {
+                        return f.type() == Http2FrameType.DATA;
+                    }).mapToInt(Http2Frame::payloadLength).sum());
                     assertFalse(body.isFree());
                 } finally {
                     free(first);
                 }
-                List<Http2Frame> rest = receiveAndOutBound(pipe, Http2Frame.windowUpdate(1, ByteBuffer.allocate(4).putInt(2).array()));
+                pipe.channel().receiveData(Http2Frame.windowUpdate(1, ByteBuffer.allocate(4).putInt(2).array()));
+                assertTrue(waitUntil(() -> pipe.channelOutbound().stream().anyMatch(item -> {
+                    return item instanceof Http2Frame frame && frame.streamId() == 1 && Http2Flags.endStream(frame.flags());
+                }), 1000));
+                List<Http2Frame> rest = receiveAndOutBound(pipe);
                 try {
-                    assertEquals(2, rest.stream().filter(f -> f.type() == Http2FrameType.DATA).mapToInt(Http2Frame::payloadLength).sum());
+                    assertEquals(2, rest.stream().filter(f -> {
+                        return f.type() == Http2FrameType.DATA;
+                    }).mapToInt(Http2Frame::payloadLength).sum());
                     assertTrue(Http2Flags.endStream(rest.get(rest.size() - 1).flags()));
                     assertTrue(body.isFree());
                     assertNull(findEvent(pipe.channelEvents(), Http2ResetEvent.class));
