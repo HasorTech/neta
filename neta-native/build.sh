@@ -4,7 +4,7 @@ build_native() {
     local -a mounts
     base=$(read_publish_property udpNativeBaseImage)
     base=${base:-mcr.microsoft.com/devcontainers/java:17-bookworm}
-    for library in openssl udp unix process; do
+    for library in openssl udp unix stdio; do
         source=$(read_publish_property "${library}NativeLibraries")
         if [[ -n "$source" ]]; then
             [[ -d "$source" ]] || { echo "Missing native libraries: $source" >&2; return 1; }
@@ -30,7 +30,7 @@ build_native() {
             previous=$image
         fi
         script=$library
-        if [[ "$library" == unix || "$library" == process ]]; then
+        if [[ "$library" == unix || "$library" == stdio ]]; then
             script=transport
         fi
         docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache \
@@ -39,7 +39,7 @@ build_native() {
     done
 
     local file resources destination
-    for library in openssl udp unix process; do
+    for library in openssl udp unix stdio; do
         source=$(read_publish_property "${library}NativeLibraries")
         source=${source:-build/native-$library/libraries}
         resources="neta-native/native-$library/src/main/resources"

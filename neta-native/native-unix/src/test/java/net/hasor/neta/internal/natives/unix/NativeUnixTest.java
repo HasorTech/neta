@@ -7,9 +7,7 @@ import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.channels.ClosedChannelException;
-import java.nio.channels.ServerSocketChannel;
-import java.nio.channels.SocketChannel;
+import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -48,6 +46,57 @@ class NativeUnixTest {
                 assertEquals(1, client.read(reply));
                 assertEquals(6, reply.get(0));
                 assertEquals(-1, client.read(reply));
+            }
+        }
+    }
+
+    @Test
+    void unregisteredChannelReleasesSocketImmediately() throws Exception {
+        var address = this.address("unregistered");
+        try (var listener = this.unix.open(NativeUnix.STREAM)) {
+            listener.bind(address);
+            listener.listen(1);
+            try (var peer = SocketChannel.open(address); var socket = this.accept(listener)) {
+                var channel = socket.selectableChannel();
+                assertFalse(channel.isBlocking());
+                assertSame(channel, socket.selectableChannel());
+                channel.close();
+                assertEquals(-1, peer.read(ByteBuffer.allocate(1)));
+                assertThrows(ClosedChannelException.class, socket::descriptor);
+                assertThrows(ClosedChannelException.class, socket::selectableChannel);
+                socket.close();
+            }
+        }
+    }
+
+    @Test
+    void socketCloseWaitsForTheLastSelectorBeforeReleasingTheDescriptor() throws Exception {
+        var address = this.address("registered");
+        try (var listener = this.unix.open(NativeUnix.STREAM)) {
+            listener.bind(address);
+            listener.listen(1);
+            try (var peer = SocketChannel.open(address); var socket = this.accept(listener); //
+                 var first = Selector.open(); var last = Selector.open()) {
+                var channel = socket.selectableChannel();
+                channel.register(first, SelectionKey.OP_READ);
+                channel.register(last, SelectionKey.OP_READ);
+                peer.write(ByteBuffer.wrap(new byte[] { 5 }));
+                assertEquals(1, first.select(3000));
+                assertEquals(1, last.select(3000));
+                assertEquals(1, socket.read(new byte[1], 1, null));
+
+                socket.close();
+                channel.close();
+                assertFalse(channel.isOpen());
+                assertThrows(ClosedChannelException.class, () -> socket.read(new byte[1], 1, null));
+                first.selectNow();
+                assertTrue(channel.isRegistered());
+                peer.configureBlocking(false);
+                assertEquals(0, peer.read(ByteBuffer.allocate(1)));
+                last.selectNow();
+                assertFalse(channel.isRegistered());
+                peer.configureBlocking(true);
+                assertEquals(-1, peer.read(ByteBuffer.allocate(1)));
             }
         }
     }

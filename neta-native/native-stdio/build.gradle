@@ -1,0 +1,5 @@
+plugins { id 'java-library' }
+
+tasks.named('jar') {
+    manifest { attributes 'Automatic-Module-Name': 'net.hasor.neta.natives.stdio' }
+}

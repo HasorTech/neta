@@ -6,10 +6,13 @@ package net.hasor.neta.internal.natives.unix;
 import java.io.Closeable;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.SelectableChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import jdk.nio.Channels;
 
 /** Nonblocking Unix-domain sockets. The caller owns the path created by bind. */
 public final class NativeUnix {
@@ -47,23 +50,47 @@ public final class NativeUnix {
         return UnixDomainSocketAddress.of(new String(address, 0, length, StandardCharsets.UTF_8));
     }
 
-    /** Close only after any selector has deregistered the borrowed descriptor. */
+    /** A socket owns its descriptor and the optional channel used for readiness notifications. */
     public final class Socket implements Closeable {
-        private long fd;
+        private long              fd;
+        private SelectableChannel channel;
 
         private Socket(long fd) {
             this.fd = fd;
         }
 
         private long handle() throws ClosedChannelException {
-            if (this.fd == -1) {
+            if (this.fd == -1 || this.channel != null && !this.channel.isOpen()) {
                 throw new ClosedChannelException();
             }
             return this.fd;
         }
 
+        /** Borrowed until close. Use selectableChannel() to register with a selector. */
         public synchronized FileDescriptor descriptor() throws IOException {
             return NativeUnix.this.descriptor(this.handle());
+        }
+
+        /** Closing the socket or its non-blocking channel releases the descriptor after the last key is removed. */
+        public synchronized SelectableChannel selectableChannel() throws IOException {
+            long handle = this.handle();
+            if (this.channel == null) {
+                FileDescriptor descriptor = NativeUnix.this.descriptor(handle);
+                this.channel = Channels.readWriteSelectableChannel(descriptor, new Channels.SelectableChannelCloser() {
+                    @Override
+                    public void implCloseChannel(SelectableChannel channel) {
+                        if (!channel.isRegistered()) {
+                            release();
+                        }
+                    }
+
+                    @Override
+                    public void implReleaseChannel(SelectableChannel channel) {
+                        release();
+                    }
+                }).configureBlocking(false);
+            }
+            return this.channel;
         }
 
         public synchronized void bind(UnixDomainSocketAddress address) throws IOException {
@@ -106,7 +133,25 @@ public final class NativeUnix {
         }
 
         @Override
-        public synchronized void close() {
+        public void close() {
+            SelectableChannel current;
+            synchronized (this) {
+                current = this.channel;
+                if (current == null) {
+                    this.release();
+                    return;
+                }
+            }
+
+            // The channel's close callback can acquire the socket lock from another thread.
+            try {
+                current.close();
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }
+
+        private synchronized void release() {
             if (this.fd != -1) {
                 NativeUnix.this.close(this.fd);
                 this.fd = -1;
