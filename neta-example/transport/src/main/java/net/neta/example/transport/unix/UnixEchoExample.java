@@ -24,6 +24,7 @@ public class UnixEchoExample {
             ctx.addLastDecoder("line", new LineBasedFrameHandler(4096));
             ctx.addLast("text", new StringDuplex());
         };
+
         try (var neta = new NetManager()) {
             var reply = new CompletableFuture<String>();
             neta.subscribe(PlayLoad::isInbound, message -> {
@@ -34,6 +35,7 @@ public class UnixEchoExample {
                     reply.complete((String) message.getData());
                 }
             });
+
             neta.bind(address, text, new UnixSoConfig());
             var client = neta.connectSync(address, text, new UnixSoConfig());
             client.sendData("ping\n").get(5, TimeUnit.SECONDS);

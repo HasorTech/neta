@@ -26,6 +26,7 @@ public class StreamLinesExample {
                 System.out.println(message.getData());
                 lines.countDown();
             });
+
             neta.connectSync(new StreamSocketAddress(input, null), ctx -> {
                 ctx.addLastDecoder("line", new LineBasedFrameHandler(4096));
                 ctx.addLastDecoder("text", new StringDecoder(StandardCharsets.UTF_8));

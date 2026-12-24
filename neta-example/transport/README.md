@@ -17,8 +17,8 @@
 
 - [StreamLinesExample](src/main/java/net/neta/example/transport/stream/StreamLinesExample.java)　只接入输入流，按行读出 `one`、`two`。
 - [UnixEchoExample](src/main/java/net/neta/example/transport/unix/UnixEchoExample.java)　监听临时路径，连接后收到 `echo:ping`。
-- [ProcessStdioExample](src/main/java/net/neta/example/transport/process/ProcessStdioExample.java)　启动 [EchoProcess](src/main/java/net/neta/example/transport/process/EchoProcess.java)，分别读取标准输出、错误输出和退出码。
-- [ProcessSignalExample](src/main/java/net/neta/example/transport/process/ProcessSignalExample.java)　用 `CHECK` 确认进程存活，用 `KILL` 结束进程。
+- [StdioExample](src/main/java/net/neta/example/transport/stdio/StdioExample.java)　Linux 运行 [echo.sh](src/main/resources/stdio/echo.sh)，Windows 运行 [echo.cmd](src/main/resources/stdio/echo.cmd)。写入 `ping` 后，主通道收到 `echo:ping`，错误通道收到 `done`，退出码为 `0`。
+- [StdioSignalExample](src/main/java/net/neta/example/transport/stdio/StdioSignalExample.java)　用 `CHECK` 确认进程存活，用 `KILL` 结束进程。
 
 ## 基础示例
 
