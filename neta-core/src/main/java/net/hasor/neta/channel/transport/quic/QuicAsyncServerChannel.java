@@ -24,7 +24,6 @@ import net.hasor.neta.channel.transport.quic.tls.QuicResumptionCache;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsCredentials;
 import net.hasor.neta.channel.transport.quic.tls.QuicTlsEngine;
 import net.hasor.neta.channel.transport.udp.UdpAsyncServerChannel;
-import net.hasor.neta.channel.transport.udp.UdpSoConfigUtils;
 
 /**
  * Server-side QUIC dispatcher built on top of a UDP listening channel; it is not a single QUIC
@@ -219,7 +218,7 @@ class QuicAsyncServerChannel extends UdpAsyncServerChannel {
     @Override
     public NetListen bind(ProtoInitializer initializer) throws IOException {
         // Configure socket options.
-        UdpSoConfigUtils.configListen(this.soConfig, this.transport.getChannel());
+        this.configureListener();
 
         // Create a QuicListen instead of the default UdpNetListen.
         QuicListen listen = new QuicListen(this.channelId, this.listenAddr, this, initializer, this.context, quicSoConfig());

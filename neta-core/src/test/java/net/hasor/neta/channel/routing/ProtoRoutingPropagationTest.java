@@ -6,8 +6,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  */
 package net.hasor.neta.channel.routing;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
@@ -16,6 +18,7 @@ import net.hasor.neta.channel.transport.virtual.VrtChannel;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.channel.transport.virtual.VrtSocketAddress;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -30,6 +33,12 @@ import org.junit.jupiter.api.Test;
  * @version : 2026-03-07
  */
 public class ProtoRoutingPropagationTest extends AbstractStackTest {
+    @AutoClose
+    private final NetManager manager = new NetManager();
+
+    private VrtChannel connect(ProtoInitializer init) throws IOException {
+        return (VrtChannel) this.manager.connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+    }
 
     // -----------------------------------------------------------------
     // Local helper handlers
@@ -143,7 +152,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                 .nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDuplex("brH", doNextHandler("BrDec", brDecLog, brDecErr), doNextHandler("BrEnc", brEncLog, brEncErr))))//
                 .nextDuplex("post", doNextHandler("PostDec", postDecLog, postDecErr), doNextHandler("PostEnc", postEncLog, postEncErr));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
         List<Object> inbound = new ArrayList<>();
         channel.subscribe(PlayLoad::isInbound, p -> {
             if (p.getData() != null) {
@@ -162,7 +171,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         Assertions.assertFalse(preEncLog.isEmpty(), "pre.enc should have run");
         Assertions.assertFalse(postEncLog.isEmpty(), "post.enc should have run");
         // Data must reach SoContext
-        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inbound.size(), "SoContext should receive 42");
         Assertions.assertEquals(42, inbound.get(0));
     }
@@ -186,7 +195,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                 .nextDecoder("postEvt", eventRecordHandler("Post", eventLog))//
                 .nextDuplex("post", doNextHandler("PostDec", postDecLog, postDecErr), doNextHandler("PostEnc", new ArrayList<>(), new ArrayList<>()));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(42);
 
@@ -223,7 +232,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                 }))//
                 .nextDuplex("post", errNextHandler("Post", postLog, postErr), doNextHandler("Post", postLog, postErr));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
         List<Throwable> inboundErrors = new ArrayList<>();
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
@@ -236,7 +245,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         // post.dec.onError was called — error reached the main pipeline handlers after Router
         Assertions.assertFalse(postErr.isEmpty(), "post.onError should be called");
         // SoContext received an inbound error
-        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive one inbound error");
     }
 
@@ -260,11 +269,12 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
             c.nextDecoder("brClear", errClearHandler("BrClear", brClearLog));
         })).nextDuplex("post", errNextHandler("Post", postLog, postErr), doNextHandler("Post", postLog, postErr));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
         List<Throwable> inboundErrors = new ArrayList<>();
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveData(42);
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch error-clear handler must have called eh.clear()
         Assertions.assertTrue(brClearLog.contains("BrClearErrClear"), "branch errClear handler should have run");
@@ -286,7 +296,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         ProtoInitializer init = pipe -> pipe.nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brH", errNextHandler("Br", brLog, brErr))));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(1); // activate branch "a" so selectedRoute != null
 
@@ -294,6 +304,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("rcv-err"));
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch error handler was invoked
         Assertions.assertFalse(brErr.isEmpty(), "branch onError should be called");
@@ -319,7 +330,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                     });
                 });
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(1); // activate branch "a"
 
@@ -327,6 +338,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("rcv-err"));
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch cleared the error
         Assertions.assertTrue(brClearLog.contains("BrErrClear"), "branch errClear handler should have run");
@@ -348,13 +360,14 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = pipe -> pipe.nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brH", errNextHandler("Br", brLog, brErr))))//
                 .nextDuplex("post", errNextHandler("Post", postLog, postErr), doNextHandler("Post", postLog, postErr));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
         // Intentionally skip onReceive — selectedRoute stays null
 
         List<Throwable> inboundErrors = new ArrayList<>();
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
         channel.receiveError(new SoException("pre-route-err"));
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch handlers must NOT be called (route was never selected)
         Assertions.assertTrue(brErr.isEmpty(), "branch must NOT be invoked when route is not selected");
@@ -380,7 +393,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         ProtoInitializer init = pipe -> pipe.nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextEncoder("brH", errNextHandler("BrEnc", brLog, brErr))));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(1); // activate branch "a"
 
@@ -388,6 +401,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.subscribe(p -> p.isOutbound() && p.getError() != null, p -> outboundErrors.add(p.getError()));
 
         channel.sendError(new SoException("snd-err"));
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch SND error handler was invoked
         Assertions.assertFalse(brErr.isEmpty(), "branch SND onError should be called");
@@ -407,7 +421,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
 
         ProtoInitializer init = pipe -> pipe.nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextEncoder("brH", errClearHandler("BrEnc", brClearLog))));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(1); // activate branch "a"
 
@@ -415,6 +429,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         channel.subscribe(p -> p.isOutbound() && p.getError() != null, p -> outboundErrors.add(p.getError()));
 
         channel.sendError(new SoException("snd-err"));
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
 
         // Branch SND error-clear handler must have cleared the error
         Assertions.assertTrue(brClearLog.contains("BrEncErrClear"), "branch SND errClear handler should have run");
@@ -440,7 +455,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         ProtoInitializer init = pipe -> pipe.nextRouteAsStatic("router", selectBranchOnData("a"), r -> r.branch("a", c -> c.nextDecoder("brH", eventFireHandler("Br", evtLog))))//
                 .nextDuplex("post", eventRecordHandler("Post", evtLog), errNextHandler("Post", new ArrayList<>(), new ArrayList<>()));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(42);
 
@@ -466,7 +481,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
             c.nextDecoder("brRecord", eventRecordHandler("BrRecord", evtLog));
         })).nextDuplex("post", eventRecordHandler("Post", evtLog), errNextHandler("Post", new ArrayList<>(), new ArrayList<>()));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
 
         channel.receiveData(42);
 
@@ -504,7 +519,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
                 })//
                 .nextDuplex("outerPost", errNextHandler("OPost", outerPostLog, outerPostErr), doNextHandler("OPost", outerPostLog, outerPostErr));
 
-        VrtChannel channel = (VrtChannel) new NetManager().connectSync(new VrtSocketAddress(1), init, new VrtSoConfig());
+        VrtChannel channel = this.connect(init);
         List<Throwable> inboundErrors = new ArrayList<>();
         channel.subscribe(p -> p.isInbound() && p.getError() != null, p -> inboundErrors.add(p.getError()));
 
@@ -513,7 +528,7 @@ public class ProtoRoutingPropagationTest extends AbstractStackTest {
         // Error propagated through nested layers to outerPost in the main pipeline
         Assertions.assertFalse(outerPostErr.isEmpty(), "outerPost.onError must be called");
         // Error reached SoContext
-        channel.whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
+        channel.whenEventsDelivered().orTimeout(5, TimeUnit.SECONDS).join();
         Assertions.assertEquals(1, inboundErrors.size(), "SoContext should receive inbound error from nested branch");
     }
 }

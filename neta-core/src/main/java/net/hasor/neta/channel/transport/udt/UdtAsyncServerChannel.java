@@ -24,7 +24,7 @@ final class UdtAsyncServerChannel extends UdpAsyncServerChannel {
         if (UdpSoConfigUtils.getRcvPacketSize(this.soConfig) < 1400) {
             throw new IOException("UDT listener receive packet buffer must hold the negotiated 1400-byte MSS");
         }
-        UdpSoConfigUtils.configListen(this.soConfig, this.transport.getChannel());
+        this.configureListener();
         var bound = this.bindTransport(false);
         NetListen listen = new UdtNetListen(this.channelId, bound, this, initializer, this.context, this.soConfig);
         try {

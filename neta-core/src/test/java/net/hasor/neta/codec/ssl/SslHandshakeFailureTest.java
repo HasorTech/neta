@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 package net.hasor.neta.codec.ssl;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -66,7 +67,15 @@ public class SslHandshakeFailureTest {
         try {
             VrtSocketAddress address = new VrtSocketAddress(0, true);
             manager.bind(address, pipeline(server, receive, events, errors, closed), transport);
-            manager.connectSync(address, pipeline(client, !receive, events, errors, closed), transport);
+            try {
+                manager.connectSync(address, pipeline(client, !receive, events, errors, closed), transport);
+            } catch (SoConnectException | ClosedChannelException earlyClose) {
+                // The intentional handshake failure can close the channel before connect completes.
+                // Only accept an early close after the observed TLS error reached its handler.
+                if (errors.isEmpty() || earlyClose instanceof SoConnectException && !"channel closed during connection initialization".equals(earlyClose.getMessage())) {
+                    throw earlyClose;
+                }
+            }
 
             assertTrue(closed.await(5, TimeUnit.SECONDS), "failed TLS channel must close and finish pending notifications");
             assertEquals("handler", events.get(0));

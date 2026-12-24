@@ -104,6 +104,7 @@ public class ProtoPartitionLifecycleTest extends ProtoPartitionTestSupport {
             managed.getChannel().receiveData(new PartitionMessage(1, "B", true));
             managed.getChannel().receiveData(new PartitionMessage(2, "DROP", true));
 
+            managed.getChannel().whenEventsDelivered().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
             Assertions.assertEquals(1, outbound.size());
             Assertions.assertEquals("AB", outbound.get(0).getBody());
             Assertions.assertEquals(1, controlRef[0].partitionSize());

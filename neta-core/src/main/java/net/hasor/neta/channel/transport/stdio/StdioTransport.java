@@ -86,10 +86,19 @@ final class StdioTransport extends AbstractTransferChannel<StdioSoConfig> {
 
     @Override
     public void connectTo(ProtoInitializer initializer, Future<NetChannel> future) {
+        int timeout = this.soConfig.getConnectTimeoutMs();
+        StartDeadline deadline = timeout > 0 ? new StartDeadline(timeout, future) : null;
+        if (deadline != null) {
+            Future<?> timer = this.context.submitSoTask(deadline, this);
+            timer.onFailed(f -> deadline.fail(f.getCause()));
+            future.onFinal(f -> timer.cancel(false));
+        }
         this.context.getIoExecutor().execute(() -> {
             StdioChannel parent = null;
             try {
-                this.launch();
+                if (!this.launch(deadline)) {
+                    return;
+                }
                 parent = new StdioChannel(this, initializer, this.context);
                 if (this.stderr != null && this.isOpen()) {
                     var error = new StdioErrorChannel(parent, this, this.context, this.soConfig.getStderrInitializer());
@@ -109,15 +118,67 @@ final class StdioTransport extends AbstractTransferChannel<StdioSoConfig> {
         });
     }
 
-    private void launch() throws IOException {
-        if (!this.isOpen()) {
-            throw new SoCloseException("STDIO connect cancelled");
+    // The worker and the native launcher race only until the child and its pipes are available.
+    private final class StartDeadline extends DefaultSoTask {
+        private final long               expires;
+        private final Future<NetChannel> connection;
+        private final AtomicBoolean      pending = new AtomicBoolean(true);
+
+        StartDeadline(int timeout, Future<NetChannel> connection) {
+            this.expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+            this.connection = connection;
+            this.delayTask(timeout, TimeUnit.MILLISECONDS);
         }
-        ChildProcess started = new ChildProcess(this.context, this.remote, this.soConfig);
+
+        boolean expired() {
+            if (System.nanoTime() - this.expires >= 0) {
+                this.runTimeout();
+            }
+            return !this.pending.get();
+        }
+
+        boolean completeLaunch() {
+            return !this.expired() && this.pending.compareAndSet(true, false);
+        }
+
+        void fail(Throwable cause) {
+            if (this.pending.compareAndSet(true, false)) {
+                this.connection.failed(cause);
+            }
+        }
+
+        void runTimeout() {
+            this.fail(new SoConnectTimeoutException("STDIO process startup timed out: " + remote));
+        }
+
+        @Override
+        protected void doWork(int retry) {
+            this.runTimeout();
+            this.finishTask();
+        }
+    }
+
+    private boolean launch(StartDeadline deadline) throws IOException {
+        if (!this.isOpen() || (deadline != null && deadline.expired())) {
+            return false;
+        }
+        ChildProcess started;
+        try {
+            started = new ChildProcess(this.context, this.remote, this.soConfig);
+        } catch (Throwable error) {
+            if (deadline != null && !deadline.completeLaunch()) {
+                return false;
+            }
+            throw error;
+        }
+        if (deadline != null && !deadline.completeLaunch()) {
+            IOUtils.closeQuietly(started);
+            return false;
+        }
         synchronized (this) {
             if (!this.isOpen()) {
                 started.close();
-                throw new SoCloseException("STDIO connect cancelled");
+                return false;
             }
             this.child = started;
             this.stdout = new StdioOutput(this.context, this.soConfig, started.output);
@@ -127,6 +188,7 @@ final class StdioTransport extends AbstractTransferChannel<StdioSoConfig> {
             Integer chunk = this.soConfig.getSoSndBuf();
             this.inputChunk = chunk == null || chunk < 1 ? 16384 : chunk;
             started.watch(this::resume);
+            return true;
         }
     }
 

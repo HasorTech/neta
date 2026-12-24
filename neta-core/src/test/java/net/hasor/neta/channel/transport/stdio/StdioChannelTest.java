@@ -4,6 +4,7 @@
  */
 package net.hasor.neta.channel.transport.stdio;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -232,6 +233,105 @@ public class StdioChannelTest {
                 assertEquals(9, reason.getSignal());
             }
             assertThrows(ExecutionException.class, () -> send.get(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void startupDeadlineSkipsQueuedLaunch() throws Exception {
+        NetConfig net = new NetConfig();
+        net.setIoThreads(1);
+        this.config.setConnectTimeoutMs(100);
+        CompletableFuture<Void> unblock = new CompletableFuture<>();
+        AtomicInteger launches = new AtomicInteger();
+        this.config.setWorkingDirectory(new File(".") {
+            @Override
+            public String getAbsolutePath() {
+                launches.incrementAndGet();
+                return super.getAbsolutePath();
+            }
+        });
+        try (NetManager manager = new NetManager(net)) {
+            ExecutorService io = ((SoContextService) manager.getContext()).getIoExecutor();
+            io.execute(unblock::join);
+            try {
+                var pending = manager.connectAsync(this.command("wait"), ctx -> {
+                }, this.config);
+                var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+                assertInstanceOf(SoConnectTimeoutException.class, failure.getCause());
+            } finally {
+                unblock.complete(null);
+            }
+            io.submit(() -> {
+            }).get(5, TimeUnit.SECONDS);
+            assertEquals(0, launches.get());
+        }
+    }
+
+    @Test
+    void startupDeadlineEndsBeforePipelineInitialization() throws Exception {
+        this.config.setConnectTimeoutMs(500);
+        CompletableFuture<Void> entered = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        try (NetManager manager = new NetManager()) {
+            var pending = manager.connectAsync(this.command("echo"), ctx -> {
+                entered.complete(null);
+                release.join();
+            }, this.config);
+            try {
+                entered.get(5, TimeUnit.SECONDS);
+                assertThrows(TimeoutException.class, () -> pending.get(700, TimeUnit.MILLISECONDS));
+            } finally {
+                release.complete(null);
+            }
+            pending.get(5, TimeUnit.SECONDS).close().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void lateProcessIsReapedWithoutInitializingChannel() throws Exception {
+        CompletableFuture<Void> entered = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        CompletableFuture<Long> killed = new CompletableFuture<>();
+        AtomicInteger initializations = new AtomicInteger();
+        this.config.setConnectTimeoutMs(500);
+        this.config.setWorkingDirectory(new File(".") {
+            @Override
+            public String getAbsolutePath() {
+                entered.complete(null);
+                release.join();
+                return super.getAbsolutePath();
+            }
+        });
+        this.config.setProcessTree((signal, process) -> {
+            if (signal == ProcessSignal.KILL && process.isRoot()) {
+                killed.complete(process.getPid());
+            }
+            return true;
+        });
+        try (NetManager manager = new NetManager()) {
+            try {
+                var pending = manager.connectAsync(this.command("wait"), ctx -> initializations.incrementAndGet(), this.config);
+                entered.get(5, TimeUnit.SECONDS);
+                var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+                assertInstanceOf(SoConnectTimeoutException.class, failure.getCause());
+            } finally {
+                release.complete(null);
+            }
+            long pid = killed.get(5, TimeUnit.SECONDS);
+            var child = ProcessHandle.of(pid);
+            if (child.isPresent()) {
+                child.get().onExit().get(5, TimeUnit.SECONDS);
+            }
+            assertEquals(0, initializations.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, -1 })
+    void nonPositiveDeadlineAllowsStartup(int timeout) throws Exception {
+        this.config.setConnectTimeoutMs(timeout);
+        try (NetManager manager = new NetManager()) {
+            this.connect(manager, "echo").close().get(5, TimeUnit.SECONDS);
         }
     }
 

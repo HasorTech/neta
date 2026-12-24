@@ -9,7 +9,9 @@ package net.hasor.neta.channel.transport.udp;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,7 +29,7 @@ import net.hasor.neta.channel.*;
  * <pre>
  *   bind(initializer)
  *          ▼
- *   configListen(...) + create UdpNetListen
+ *   configureListener() + create UdpNetListen
  *          ▼
  *   context.initChannel(listen)
  *          ▼
@@ -123,7 +125,26 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
         if (this.context.getConfig().isPrintLog()) {
             logger.info("udpServerSide(" + this.getChannelId() + ") close.");
         }
-        this.transport.close();
+        try {
+            // The selector may retain the descriptor until its next poll. Allow an immediate
+            // restart on the assigned port only when the listener is shutting down.
+            if (this.listenAddr.getPort() == 0 && this.transport.isOpen()) {
+                this.transport.getChannel().setOption(StandardSocketOptions.SO_REUSEADDR, true);
+            }
+        } catch (ClosedChannelException ignored) {
+            // Concurrent close.
+        } finally {
+            this.transport.close();
+        }
+    }
+
+    protected final void configureListener() throws IOException {
+        // SO_REUSEADDR can assign the same ephemeral UDP port to two live listeners on Linux.
+        if (this.listenAddr.getPort() == 0) {
+            UdpSoConfigUtils.configSocket(this.soConfig, this.transport.getChannel());
+        } else {
+            UdpSoConfigUtils.configListen(this.soConfig, this.transport.getChannel());
+        }
     }
 
     /** Only wildcard sockets need ancillary data to identify the destination address. */
@@ -144,7 +165,7 @@ public class UdpAsyncServerChannel implements AsyncServerChannel {
     @Override
     public NetListen bind(ProtoInitializer initializer) throws IOException {
         // Create the listen handle.
-        UdpSoConfigUtils.configListen(this.soConfig, this.transport.getChannel());
+        this.configureListener();
         NetListen listen = new UdpNetListen( //
                 this.channelId,           //
                 this.listenAddr,          //

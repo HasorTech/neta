@@ -10,7 +10,11 @@ import net.hasor.neta.bytebuf.SwapFileByteBuf;
 import net.hasor.neta.channel.ProtoInitializer;
 import net.hasor.neta.channel.SoConfig;
 
-/** Child environment, output buffering and termination policy. */
+/**
+ * Child environment, output buffering and termination policy.
+ * {@link #setConnectTimeoutMs(int)} limits launch queueing and process creation, including pipe
+ * acquisition. Defaults to 10 seconds. Non-positive values disable the startup deadline.
+ */
 public final class StdioSoConfig extends SoConfig {
     private File                  workingDirectory;
     private Map<String, String>   environment          = Map.of();

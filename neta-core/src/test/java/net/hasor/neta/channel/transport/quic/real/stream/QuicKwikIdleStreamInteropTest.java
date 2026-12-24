@@ -13,14 +13,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.ProtoInitializer;
-import net.hasor.neta.channel.transport.quic.QuicChannel;
-import net.hasor.neta.channel.transport.quic.QuicChannelMode;
-import net.hasor.neta.channel.transport.quic.QuicMessage;
-import net.hasor.neta.channel.transport.quic.QuicStreamChannel;
+import net.hasor.neta.channel.transport.quic.*;
 import net.hasor.neta.channel.transport.quic.real.KwikEndpoints;
 import net.hasor.neta.codec.LineBasedFrameHandler;
 import net.hasor.neta.codec.QuicMessageByteBufDuplex;
@@ -70,19 +68,24 @@ class QuicKwikIdleStreamInteropTest {
         var settings = KwikEndpoints.config(version, server).setStreamIdleTimeoutMs(750).setStreamMode(mode);
         CompletableFuture<QuicChannel> connected = new CompletableFuture<>();
         CompletableFuture<Long> received = new CompletableFuture<>();
+        CompletableFuture<QuicIdleTimeoutException> expired = new CompletableFuture<>();
         ProtoInitializer setup = ctx -> {
             if (ctx.getChannel() instanceof QuicStreamChannel stream) {
                 ctx.addLast(new QuicMessageByteBufDuplex());
                 ctx.addLastDecoder(new LineBasedFrameHandler());
                 ctx.addLast(new StringDuplex());
                 stream.subscribe(event -> {
-                    if ("idle-stream".equals(event.getData())) {
+                    if (event.getError() instanceof QuicIdleTimeoutException idle) {
+                        expired.complete(idle);
+                    } else if ("idle-stream".equals(event.getData())) {
                         received.complete(stream.getStreamId());
                     }
                 });
             } else if (mode == QuicChannelMode.CHANNEL && ctx.getChannel() instanceof QuicChannel parent) {
                 parent.subscribe(event -> {
-                    if (event.getData() instanceof QuicMessage message) {
+                    if (event.getError() instanceof QuicIdleTimeoutException idle) {
+                        expired.complete(idle);
+                    } else if (event.getData() instanceof QuicMessage message) {
                         try {
                             if (message.content() != null && Arrays.equals(MESSAGE, message.content().asByteArray())) {
                                 received.complete(message.streamId());
@@ -187,13 +190,28 @@ class QuicKwikIdleStreamInteropTest {
                     assertTrue(System.nanoTime() - sentAt > TimeUnit.MILLISECONDS.toNanos(750));
                     assertTrue(trace.creditUpdates(streamId) >= CREDIT_ROUNDS - 1);
                 }
+                // Local expiry and peer observations are independent. Neither implies the other.
+                List<CompletableFuture<?>> expected = new ArrayList<>();
+                expected.add(expired);
                 if (!receiveOnly) {
-                    var reset = trace.reset.get(4, TimeUnit.SECONDS);
+                    expected.add(trace.reset);
+                }
+                if (bidi || receiveOnly) {
+                    expected.add(trace.stop);
+                }
+                try {
+                    CompletableFuture.allOf(expected.toArray(CompletableFuture[]::new)).get(4, TimeUnit.SECONDS);
+                } catch (TimeoutException failure) {
+                    throw new AssertionError("Stream " + streamId + ": local idle=" + expired.isDone() + ", RESET_STREAM=" + trace.reset.isDone() + ", STOP_SENDING=" + trace.stop.isDone() + ", connection closed=" + channel.isClose() + ", open streams=" + channel.getOpenStreams(), failure);
+                }
+                assertFalse(expired.join().isConnectionLevel());
+                if (!receiveOnly) {
+                    var reset = trace.reset.join();
                     assertEquals(streamId, reset.getStreamId());
                     assertEquals(0, reset.getErrorCode());
                 }
                 if (bidi || receiveOnly) {
-                    var stop = trace.stop.get(4, TimeUnit.SECONDS);
+                    var stop = trace.stop.join();
                     assertEquals(streamId, stop.getStreamId());
                     assertEquals(0, stop.getErrorCode());
                 }

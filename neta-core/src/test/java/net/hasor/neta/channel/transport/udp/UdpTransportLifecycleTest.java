@@ -5,6 +5,7 @@
 package net.hasor.neta.channel.transport.udp;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.net.BindException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.sun.management.UnixOperatingSystemMXBean;
 import net.hasor.cobble.concurrent.future.BasicFuture;
 import net.hasor.neta.channel.NetChannel;
+import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.SoContextService;
 import net.hasor.neta.channel.WriteRetryTestHelper;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,23 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class UdpTransportLifecycleTest {
+    @Test
+    void ephemeralListenerKeepsExclusivePortUntilClose() throws Exception {
+        try (var server = new NetManager(); var other = new DatagramSocket(null)) {
+            var config = UdpProvider.newConfig();
+            config.setRcvPacketSize(2048);
+            var listener = server.bind(new InetSocketAddress("127.0.0.1", 0), ctx -> {
+            }, config);
+            assertTrue(listener.getListenPort() > 0);
+            other.setReuseAddress(true);
+            var address = new InetSocketAddress("127.0.0.1", listener.getListenPort());
+            assertThrows(BindException.class, () -> other.bind(address));
+            listener.close().get(5, TimeUnit.SECONDS);
+            assertEquals(address.getPort(), server.bind(address, ctx -> {
+            }, config).getListenPort());
+        }
+    }
+
     @Test
     void rejectedReceiveSizeDoesNotLeakOwnedSocketOrSelector() throws Exception {
         var bean = ManagementFactory.getOperatingSystemMXBean();
