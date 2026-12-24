@@ -9,6 +9,7 @@ package net.hasor.neta.codec.http.h2;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.transport.virtual.VrtSoConfig;
 import net.hasor.neta.codec.http.HttpHeaders;
@@ -41,7 +42,10 @@ abstract class Http2MessageSemanticsTestSupport extends AbstractHttp2Test {
             HpackEncoder encoder = new HpackEncoder(4096);
 
             try {
-                List<Http2Frame> output = receiveAndOutBound(pipe, frames(encoder, 1, endStream, fields));
+                var resetSent = observeReset(pipe);
+                pipe.channel().receiveData(frames(encoder, 1, endStream, fields));
+                resetSent.get(5, TimeUnit.SECONDS);
+                List<Http2Frame> output = drainQueue(pipe.channelOutbound());
                 try {
                     Http2Frame reset = findFrame(output, Http2FrameType.RST_STREAM);
                     assertNotNull(reset, Arrays.toString(fields) + " must reset only the malformed stream; errors=" + pipe.channelInboundErrors());

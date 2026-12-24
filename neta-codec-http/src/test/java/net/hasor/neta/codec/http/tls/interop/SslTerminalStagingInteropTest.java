@@ -8,6 +8,7 @@ import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -391,10 +392,13 @@ public class SslTerminalStagingInteropTest {
                 };
                 try {
                     this.manager.connectSync(new InetSocketAddress("127.0.0.1", connector.getLocalPort()), initializer, TcpProvider.newConfig());
-                } catch (SoConnectException failure) {
-                    if (closePhase != SslHandshakePhaseEnum.START || !this.callback.isDone() || this.callback.isCompletedExceptionally()) {
+                } catch (SoConnectException | ClosedChannelException failure) {
+                    // closeNow() can win either initialization or connection completion.
+                    // The START callback must still finish all staging assertions.
+                    if (closePhase != SslHandshakePhaseEnum.START) {
                         throw failure;
                     }
+                    this.callback.get(5, TimeUnit.SECONDS);
                 }
             } catch (Exception | Error failure) {
                 try {

@@ -74,11 +74,13 @@ public class Http2InputEndTest extends AbstractHttp2Test {
                 } finally {
                     free(initial);
                 }
+                var resetSent = observeReset(pipe);
                 pipe.channel().notifyInputClosed();
 
                 assertTrue(pipe.channel().isHalfClosed(), "EOF must finish without waiting for credit");
                 assertEquals(1, closed.getCount(), "output remains open");
                 assertEquals(1, body.refCnt(), "only the test's retained reference remains");
+                resetSent.get(5, TimeUnit.SECONDS);
                 List<Http2Frame> terminal = drainQueue(pipe.channelOutbound());
                 try {
                     Http2Frame reset = findFrame(terminal, Http2FrameType.RST_STREAM);

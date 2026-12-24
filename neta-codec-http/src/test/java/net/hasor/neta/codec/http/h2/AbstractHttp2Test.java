@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.routing.ProtoPartitionControl;
@@ -137,6 +138,14 @@ public class AbstractHttp2Test extends AbstractHttpTest {
             }
         }
         return null;
+    }
+
+    // A previous writer may still own the virtual transport. Wait for the reset itself
+    // before collecting output, even if all earlier notifications have drained.
+    protected CompletableFuture<Void> observeReset(VirtualPipe pipe) {
+        var sent = new CompletableFuture<Void>();
+        pipe.channel().subscribe(event -> event.isOutbound() && event.getData() instanceof Http2Frame frame && frame.type() == Http2FrameType.RST_STREAM, event -> sent.complete(null));
+        return sent;
     }
 
     protected static Http2Frame findFrame(List<Http2Frame> frames, int frameType) {
