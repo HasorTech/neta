@@ -24,7 +24,7 @@ include 'neta-codec-ai'
 include 'native-openssl'; project(':native-openssl').projectDir = file('neta-native/native-openssl')
 include 'native-udp'; project(':native-udp').projectDir = file('neta-native/native-udp')
 include 'native-unix'; project(':native-unix').projectDir = file('neta-native/native-unix')
-include 'native-process'; project(':native-process').projectDir = file('neta-native/native-process')
+include 'native-stdio'; project(':native-stdio').projectDir = file('neta-native/native-stdio')
 // for lab
 include 'tconsole'; project(':tconsole').projectDir = file('neta-lab/tconsole')
 include 'raft'; project(':raft').projectDir = file('neta-lab/raft')
@@ -34,3 +34,4 @@ include 'neta-example-bytebuf'; project(':neta-example-bytebuf').projectDir = fi
 include 'neta-example-transport'; project(':neta-example-transport').projectDir = file('neta-example/transport')
 include 'neta-example-http'; project(':neta-example-http').projectDir = file('neta-example/http')
 include 'neta-example-mqtt'; project(':neta-example-mqtt').projectDir = file('neta-example/mqtt')
+include 'neta-example-ai'; project(':neta-example-ai').projectDir = file('neta-example/ai')
