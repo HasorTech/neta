@@ -20,8 +20,4 @@ public final class AcpDuplex extends AiDuplex<AcpMessage> {
     public AcpDuplex(AiFraming framing, int maxMessageBytes) {
         super(new AcpDecoder(framing, maxMessageBytes), new AcpEncoder(framing, maxMessageBytes));
     }
-
-    public AcpDuplex(AcpVersion version, AiFraming framing, int maxMessageBytes) {
-        super(new AcpDecoder(version, framing, maxMessageBytes), new AcpEncoder(framing, maxMessageBytes));
-    }
 }

@@ -26,18 +26,14 @@ public abstract class AiEncoder<T extends AiMessage> implements ProtoHandler<T, 
         this.limit = limit;
     }
 
-    protected java.util.Map<String, Object> fields(T message) {
-        return message.getFields();
-    }
-
     public ByteBuf encode(T message) {
         boolean line = framing == AiFraming.JSON_LINES;
-        ByteBuf bytes = ByteBuf.wrap(new JsonObjectWriter(limit).write(fields(message), line));
+        ByteBuf bytes = ByteBuf.wrap(new JsonObjectWriter(limit).write(message.getFields(), line));
         return line ? bytes : ByteBuf.last(bytes);
     }
 
     public SseEvent encodeEvent(T message) {
-        String data = new String(new JsonObjectWriter(limit).write(fields(message), false), StandardCharsets.UTF_8);
+        String data = new String(new JsonObjectWriter(limit).write(message.getFields(), false), StandardCharsets.UTF_8);
         return new SseEvent(message.getEventId(), message.getEventName(), data, message.getRetry()).streamId(message.getStreamId());
     }
 

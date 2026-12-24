@@ -6,7 +6,7 @@ package net.hasor.neta.codec.ai.agui;
 import java.io.IOException;
 import java.util.*;
 import net.hasor.neta.codec.BadFrameException;
-import net.hasor.neta.codec.protobuf.ProtobufSchema;
+import net.hasor.neta.codec.ai.protobuf.ProtobufSchema;
 
 /** Translate the flat event discriminator and JSON unions to the AG-UI Event oneof. */
 final class AgUiProtobuf {
@@ -40,11 +40,11 @@ final class AgUiProtobuf {
         }
         String name = envelope.keySet().iterator().next();
         var data = object(envelope.get(name));
-        var base = object(data.remove("baseEvent"));
-        if (!(base.get("type") instanceof String type) || !name.equals(arm(type))) {
-            throw new BadFrameException("AG-UI event variant disagrees with baseEvent.type");
+        if (data.remove("baseEvent") instanceof Map<?, ?> base) {
+            data.putAll(object(base));
         }
-        data.putAll(base);
+        String type = name.replaceAll("([a-z])([A-Z])", "$1_$2").toUpperCase(Locale.ROOT);
+        data.putIfAbsent("type", type);
         translate(type, data, false);
         return new AgUiMessage(data);
     }
@@ -69,10 +69,11 @@ final class AgUiProtobuf {
             case "STATE_DELTA", "ACTIVITY_DELTA" -> {
                 String key = type.equals("STATE_DELTA") ? "delta" : "patch";
                 List<Object> patches = new ArrayList<>();
-                for (Object item : (List<?>) data.get(key)) {
+                for (Object item : (List<?>) data.getOrDefault(key, List.of())) {
                     var patch = object(item);
-                    String op = (String) patch.get("op");
-                    patch.put("op", encode ? op.toUpperCase(Locale.ROOT) : op.toLowerCase(Locale.ROOT));
+                    if (patch.get("op") instanceof String op) {
+                        patch.put("op", encode ? op.toUpperCase(Locale.ROOT) : op.toLowerCase(Locale.ROOT));
+                    }
                     patches.add(patch);
                 }
                 data.put(key, patches);
@@ -110,7 +111,7 @@ final class AgUiProtobuf {
                     details.put(key, items);
                 }
             }
-            if (!status.isEmpty()) {
+            if (status != null && !status.isEmpty()) {
                 details.put("type", status);
                 data.put("outcome", details);
             }
@@ -119,7 +120,7 @@ final class AgUiProtobuf {
 
     private static void messages(Map<String, Object> data, boolean encode) {
         List<Object> messages = new ArrayList<>();
-        for (Object value : (List<?>) data.get("messages")) {
+        for (Object value : (List<?>) data.getOrDefault("messages", List.of())) {
             var message = object(value);
             if ("activity".equals(message.get("role"))) {
                 String src = encode ? "content" : "activityContent";
@@ -144,7 +145,8 @@ final class AgUiProtobuf {
         } else if (data.remove("contentParts") instanceof List<?> parts) {
             boolean needsContent = !data.containsKey("role") || "user".equals(data.get("role")) || "tool".equals(data.get("role"));
             if (!parts.isEmpty() && data.containsKey("content")) {
-                throw new BadFrameException("Mixed string and multipart content");
+                data.put("contentParts", parts);
+                return;
             }
             if (!parts.isEmpty() || needsContent && !data.containsKey("content")) {
                 data.put("content", parts.stream().map(part -> variant(part, false)).toList());

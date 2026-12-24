@@ -8,14 +8,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.stream.Stream;
-import net.hasor.neta.codec.BadFrameException;
 import net.hasor.neta.codec.ai.acp.AcpDecoder;
 import net.hasor.neta.codec.ai.acp.AcpEncoder;
-import net.hasor.neta.codec.ai.acp.AcpVersion;
 import net.hasor.neta.codec.ai.acp.communication.AcpRunDecoder;
 import net.hasor.neta.codec.ai.acp.communication.AcpRunEncoder;
-import net.hasor.neta.codec.ai.acp.communication.AcpRunModels;
-import net.hasor.neta.codec.ai.mcp.*;
+import net.hasor.neta.codec.ai.mcp.McpDecoder;
+import net.hasor.neta.codec.ai.mcp.McpEncoder;
+import net.hasor.neta.codec.ai.mcp.McpMessage;
 import net.hasor.neta.codec.ai.openresponses.OpenResponsesDecoder;
 import net.hasor.neta.codec.ai.openresponses.OpenResponsesEncoder;
 import org.junit.jupiter.api.Test;
@@ -26,18 +25,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ProtocolCoverageTest {
-    private static Stream<String> samples(String name) throws IOException {
-        try (var in = ProtocolCoverageTest.class.getResourceAsStream("/" + name + ".samples")) {
+    private static Stream<String> lines(String name) throws IOException {
+        try (var in = ProtocolCoverageTest.class.getResourceAsStream("/" + name)) {
             return new String(in.readAllBytes(), UTF_8).lines();
         }
     }
 
     static Stream<Arguments> rpc() throws IOException {
         var tests = Stream.<Arguments>builder();
-        for (var entry : Map.of("mcp", McpVersion.V2025_11_25, "mcp-latest", McpVersion.V2026_07_28, "acp1", AcpVersion.V1, "acp2", AcpVersion.V2).entrySet()) {
-            var schema = entry.getValue();
+        for (String schema : java.util.List.of("mcp", "mcp-latest", "acp1", "acp2")) {
             var methods = new HashSet<String>();
-            for (String line : samples(entry.getKey()).toList()) {
+            for (String line : lines(schema + ".samples").toList()) {
                 String[] pair = line.split("\t");
                 var request = new JsonObjectReader();
                 var bytes = net.hasor.neta.bytebuf.ByteBuf.wrap(pair[0].getBytes(UTF_8));
@@ -49,37 +47,22 @@ class ProtocolCoverageTest {
                     bytes.release();
                 }
             }
-            assertEquals(schema.methods(), methods);
+            assertEquals(java.util.Set.copyOf(lines(schema + ".methods").toList()), methods);
         }
         return tests.build();
     }
 
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("rpc")
-    void rpcMessages(JsonRpcSchema schema, String method, String input, String output) {
-        if (schema instanceof AcpVersion acp) {
-            rpcExchange(new AcpDecoder(acp), new AcpEncoder(), method, input, output);
-        } else {
-            rpcExchange(new McpDecoder((McpVersion) schema), new McpEncoder(), method, input, output);
-        }
-    }
-
-    @ParameterizedTest(name = "auto {0} {1}")
-    @MethodSource("rpc")
-    void detectRpcVersion(JsonRpcSchema schema, String method, String input, String output) throws IOException {
-        if (schema instanceof AcpVersion) {
-            var decoder = new AcpDecoder();
-            if (!"initialize".equals(method)) {
-                String init = samples(schema == AcpVersion.V2 ? "acp2" : "acp1").filter(line -> line.contains("\"method\":\"initialize\"")).findFirst().orElseThrow();
-                assertSame(schema, decoder.decode(init.split("\t")[0]).getSchema());
-            }
-            rpcExchange(decoder, new AcpEncoder(), method, input, output);
+    void rpcMessages(String schema, String method, String input, String output) {
+        if (schema.startsWith("acp")) {
+            rpcExchange(new AcpDecoder(), new AcpEncoder(), method, input, output);
         } else {
             rpcExchange(new McpDecoder(), new McpEncoder(), method, input, output);
         }
     }
 
-    private static <S extends JsonRpcSchema, T extends JsonRpcMessage<S>> void rpcExchange(AiDecoder<T> decoder, AiEncoder<T> encoder, String method, String input, String output) {
+    private <T extends JsonRpcMessage> void rpcExchange(AiDecoder<T> decoder, AiEncoder<T> encoder, String method, String input, String output) {
         var request = decoder.decode(input);
         assertEquals(method, request.getMethod());
         assertEquals(input + "\n", encode(encoder, request));
@@ -87,20 +70,20 @@ class ProtocolCoverageTest {
             assertEquals("null", output);
         } else {
             var response = decoder.decode(output);
-            response.validateResponseTo(request);
+            assertEquals(request.getId(), response.getId());
             assertEquals(output + "\n", encode(encoder, response));
         }
     }
 
     static Stream<Arguments> bodies() throws IOException {
-        return Stream.concat(samples("open").map(line -> Arguments.of("open", line.split(" ", 2)[0], line.split(" ", 2)[1])), samples("old").map(line -> Arguments.of("old", line.split(" ", 2)[0], line.split(" ", 2)[1])));
+        return Stream.concat(lines("open.samples").map(line -> Arguments.of("open", line.split(" ", 2)[0], line.split(" ", 2)[1])), lines("old.samples").map(line -> Arguments.of("old", line.split(" ", 2)[0], line.split(" ", 2)[1])));
     }
 
     @ParameterizedTest(name = "{0} {1}")
     @MethodSource("bodies")
     void httpBodies(String protocol, String type, String data) {
         if (protocol.equals("open")) {
-            var message = new OpenResponsesDecoder(type).decode(data);
+            var message = new OpenResponsesDecoder().decode(data);
             var encoder = new OpenResponsesEncoder();
             assertEquals(data, encode(encoder, message));
             if (type.endsWith("StreamingEvent")) {
@@ -110,7 +93,6 @@ class ProtocolCoverageTest {
             }
         } else {
             var message = new AcpRunDecoder().decode(data);
-            AiModel.validate(AcpRunModels.SCHEMA, type, message.getFields());
             assertEquals(data, encode(new AcpRunEncoder(), message));
         }
     }
@@ -125,15 +107,16 @@ class ProtocolCoverageTest {
     }
 
     @Test
-    void typedViewsAndImmutableNestedObjects() {
+    void messagePreservesRawFieldsAndFreezesNestedObjects() {
         var arguments = new HashMap<String, Object>();
         arguments.put("name", "echo");
-        var message = McpMessage.request(7, "tools/call", arguments);
+        var message = new McpMessage(Map.of("jsonrpc", "2.0", "id", 7, "method", "tools/call", "params", arguments));
         arguments.clear();
-        assertEquals("echo", message.as(McpModels.CallToolRequest::new).getParams().getName());
-        assertThrows(BadFrameException.class, () -> message.as(McpModels.ListToolsRequest::new));
-        var params = new McpModels.CallToolRequestParams(Map.of("name", "hi"));
-        var call = new McpMessage(Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/call", "params", params));
-        assertEquals("hi", call.getParams().get("name"));
+        var unknown = new McpMessage(Map.of("params", 42));
+        assertNull(unknown.getParams());
+        assertEquals(42, unknown.get("params"));
+        assertEquals("echo", message.getParams().get("name"));
+        assertThrows(UnsupportedOperationException.class, () -> message.getParams().clear());
+        assertThrows(UnsupportedOperationException.class, () -> message.getFields().clear());
     }
 }

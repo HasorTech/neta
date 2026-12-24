@@ -2,15 +2,15 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.codec.protobuf;
+package net.hasor.neta.codec.ai.protobuf;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.Map;
+import com.google.protobuf.*;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
-import com.google.protobuf.*;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoStatus;
 import net.hasor.neta.channel.data.ProtoQueue;
@@ -98,6 +98,20 @@ class ProtobufCodecTest {
         assertArrayEquals(bytes, schema.encode("StringValue", fields));
         assertEquals(fields, schema.decode("google.protobuf.StringValue", bytes));
         assertThrows(BadFrameException.class, () -> schema.encode("Unknown", fields));
+    }
+
+    @Test
+    void rpcTypesUseQualifiedNamesAcrossImports() {
+        var rpc = DescriptorProtos.MethodDescriptorProto.newBuilder().setName("Get").setInputType(".a.Item").setOutputType(".b.Item");
+        var service = DescriptorProtos.ServiceDescriptorProto.newBuilder().setName("Store").addMethod(rpc);
+        var item = DescriptorProto.newBuilder().setName("Item");
+        var input = FileDescriptorProto.newBuilder().setName("a.proto").setPackage("a").addMessageType(item).build();
+        var output = FileDescriptorProto.newBuilder().setName("b.proto").setPackage("b").addDependency("a.proto").addMessageType(item).addService(service).build();
+
+        var schema = load(output, input);
+        assertEquals("a.Item", schema.requestType("b.Store.Get"));
+        assertEquals("b.Item", schema.responseType("b.Store.Get"));
+        assertThrows(IllegalArgumentException.class, () -> schema.requestType("b.Store.Missing"));
     }
 
     @Test

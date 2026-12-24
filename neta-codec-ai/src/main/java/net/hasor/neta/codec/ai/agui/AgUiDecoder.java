@@ -9,7 +9,7 @@ import net.hasor.neta.channel.ProtoHandler;
 import net.hasor.neta.codec.ai.AiDecoder;
 import net.hasor.neta.codec.ai.AiFraming;
 import net.hasor.neta.codec.ai.AiProtobuf;
-import net.hasor.neta.codec.protobuf.ProtobufSchema;
+import net.hasor.neta.codec.ai.protobuf.ProtobufSchema;
 
 /** AgUiMessage decoder, using {@link AiFraming#JSON} by default. */
 public final class AgUiDecoder extends AiDecoder<AgUiMessage> {

@@ -4,6 +4,7 @@
  */
 module net.hasor.neta.codec.ai {
     requires transitive net.hasor.neta.handler.codec;
+    requires static com.google.protobuf;
 
     exports net.hasor.neta.codec.ai;
     exports net.hasor.neta.codec.ai.a2a;
@@ -12,4 +13,5 @@ module net.hasor.neta.codec.ai {
     exports net.hasor.neta.codec.ai.agui;
     exports net.hasor.neta.codec.ai.mcp;
     exports net.hasor.neta.codec.ai.openresponses;
+    exports net.hasor.neta.codec.ai.protobuf;
 }

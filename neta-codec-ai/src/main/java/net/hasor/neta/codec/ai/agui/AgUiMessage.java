@@ -10,14 +10,9 @@ import net.hasor.neta.codec.ai.AiMessage;
 public final class AgUiMessage extends AiMessage {
     public AgUiMessage(Map<String, ?> fields) {
         super(fields);
-        validate(AgUiModels.SCHEMA, fields.containsKey("type") ? "Event" : "RunAgentInput", getFields());
     }
 
     public String getType() {
-        return (String) get("type");
-    }
-
-    public static AgUiMessage text(String messageId, String delta) {
-        return new AgUiMessage(Map.of("type", "TEXT_MESSAGE_CONTENT", "messageId", messageId, "delta", delta));
+        return get("type") instanceof String type ? type : null;
     }
 }

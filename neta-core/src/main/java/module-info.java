@@ -12,7 +12,6 @@ module net.hasor.neta {
     requires transitive jdk.unsupported;
     requires transitive net.hasor.cobble;
     requires static jdk.sctp;
-    requires static com.google.protobuf;
     requires static org.bouncycastle.pkix;
     requires static org.bouncycastle.provider;
 
@@ -32,7 +31,6 @@ module net.hasor.neta {
     exports net.hasor.neta.codec;
     exports net.hasor.neta.codec.base64;
     exports net.hasor.neta.codec.json;
-    exports net.hasor.neta.codec.protobuf;
     exports net.hasor.neta.codec.ssl;
     exports net.hasor.neta.codec.string;
 }

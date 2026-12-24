@@ -4,10 +4,7 @@
  */
 package net.hasor.neta.codec.ai;
 import java.io.IOException;
-import java.util.HashSet;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.*;
 import java.util.stream.Stream;
 import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.ProtoHandler;
@@ -33,6 +30,15 @@ class AiSdkTest {
         return samples("/ag-ui.frames");
     }
 
+    private static Map<String, String[]> a2aTypes() throws IOException {
+        var types = new LinkedHashMap<String, String[]>();
+        for (String line : samples("/a2a.types").toList()) {
+            var parts = line.split(" ");
+            types.put(parts[0], parts);
+        }
+        return types;
+    }
+
     static Stream<String> a2aFrames() throws IOException {
         return samples("/a2a.frames");
     }
@@ -52,7 +58,7 @@ class AiSdkTest {
         var sample = line.split(" ", 4);
         var grpc = new A2aGrpc(sample[0]);
         boolean request = sample[1].equals("request");
-        String type = request ? A2aMessage.RPC.requestType(sample[0]) : A2aMessage.RPC.resultType(sample[0]);
+        String type = a2aTypes().get(sample[0])[request ? 1 : 2];
         var item = new A2aBodyDecoder(type).decode(sample[3]);
         testFrame(sample[2], item, request ? grpc.requestDecoder() : grpc.responseDecoder(), request ? grpc.requestEncoder() : grpc.responseEncoder());
     }
@@ -103,11 +109,11 @@ class AiSdkTest {
                 var result = decoder.decode("""
                         {"jsonrpc":"2.0","id":1,"result":%s}
                         """.formatted(fields[3]));
-                result.validateResponseTo(calls.get(method));
+                assertEquals(calls.get(method).getId(), result.getId());
                 assertTrue(results.add(method));
             }
         }
-        assertEquals(A2aMessage.RPC.methods(), calls.keySet());
+        assertEquals(a2aTypes().keySet(), calls.keySet());
         assertEquals(calls.keySet(), results);
     }
 }

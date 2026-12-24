@@ -20,9 +20,7 @@ dependencies {
     shaded project(':native-stdio')
     compileOnly "org.bouncycastle:bcpkix-jdk15on:${property('lib.bouncycastle')}"
     compileOnly "org.bouncycastle:bcprov-jdk15on:${property('lib.bouncycastle')}"
-    compileOnly "com.google.protobuf:protobuf-java:${property('lib.protobuf')}"
 
-    testImplementation "com.google.protobuf:protobuf-java:${property('lib.protobuf')}"
     testImplementation "tech.kwik:kwik:${property('lib.kwik')}"
     testImplementation "tech.kwik:agent15:${property('lib.kwik.agent15')}"
     testImplementation "tech.kwik:qpack:${property('lib.kwik.qpack')}"

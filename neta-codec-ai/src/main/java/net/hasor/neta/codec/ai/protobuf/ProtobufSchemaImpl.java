@@ -2,7 +2,7 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.codec.protobuf;
+package net.hasor.neta.codec.ai.protobuf;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -16,7 +16,8 @@ import net.hasor.neta.codec.BadFrameException;
 import net.hasor.neta.codec.base64.Base64Utils;
 
 final class ProtobufSchemaImpl implements ProtobufSchema {
-    private final Map<String, Descriptor> messages = new HashMap<>();
+    private final Map<String, MethodDescriptor> methods  = new HashMap<>();
+    private final Map<String, Descriptor>       messages = new HashMap<>();
 
     ProtobufSchemaImpl(InputStream stream) throws IOException {
         Map<String, FileDescriptor> files = new HashMap<>();
@@ -45,6 +46,11 @@ final class ProtobufSchemaImpl implements ProtobufSchema {
         }
         Map<String, Descriptor> aliases = new HashMap<>();
         for (var file : files.values()) {
+            for (var service : file.getServices()) {
+                for (var method : service.getMethods()) {
+                    methods.put(method.getFullName(), method);
+                }
+            }
             for (var type : file.getMessageTypes()) {
                 register(type, aliases);
             }
@@ -63,6 +69,24 @@ final class ProtobufSchemaImpl implements ProtobufSchema {
         for (var nested : type.getNestedTypes()) {
             register(nested, aliases);
         }
+    }
+
+    private MethodDescriptor method(String name) {
+        MethodDescriptor method = methods.get(name);
+        if (method == null) {
+            throw new IllegalArgumentException("Unknown Protobuf method " + name);
+        }
+        return method;
+    }
+
+    @Override
+    public String requestType(String method) {
+        return method(method).getInputType().getFullName();
+    }
+
+    @Override
+    public String responseType(String method) {
+        return method(method).getOutputType().getFullName();
     }
 
     private Descriptor descriptor(String type) {

@@ -12,6 +12,7 @@ import net.hasor.neta.channel.*;
 import net.hasor.neta.channel.data.ProtoRcvQueue;
 import net.hasor.neta.channel.data.ProtoSndQueue;
 import net.hasor.neta.codec.BadFrameException;
+import net.hasor.neta.codec.CodecException;
 import net.hasor.neta.codec.TooLongFrameException;
 import net.hasor.neta.codec.http.sse.SseEvent;
 
@@ -20,8 +21,9 @@ public abstract class AiDecoder<T extends AiMessage> implements ProtoHandler<Byt
     public static final int                     DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
     private final       AiFraming               framing;
     private final       int                     limit;
-    private final       JsonObjectReader        reader            = new JsonObjectReader();
+    private             JsonObjectReader        reader            = new JsonObjectReader();
     private             int                     consumed;
+    private             boolean                 discarding;
     private             Map<String, Object>     pendingLine;
     private             CompletableFuture<Void> eof;
 
@@ -53,29 +55,78 @@ public abstract class AiDecoder<T extends AiMessage> implements ProtoHandler<Byt
             ByteBuf input = src.peekMessage();
             try {
                 while (input.readableBytes() > 0 && dst.hasSlot()) {
-                    T item = framing == AiFraming.JSON_LINES ? readLine(input) : readObject(input);
+                    if (discarding) {
+                        discard(input);
+                        continue;
+                    }
+                    T item;
+                    try {
+                        item = framing == AiFraming.JSON_LINES ? readLine(input) : readObject(input);
+                    } catch (CodecException failure) {
+                        resetAfterFailure();
+                        discarding = true;
+                        discard(input);
+                        report(context, failure);
+                        continue;
+                    }
                     if (item != null) {
                         dst.offerMessage(item);
                     }
                 }
-                if (input.readableBytes() > 0) {
-                    break;
+                if (input.readableBytes() == 0 && input.isLast()) {
+                    finish(context);
                 }
-                if (input.isLast()) {
-                    finish();
+            } finally {
+                // An exception from a standalone decoder must leave the following line readable.
+                if (input.readableBytes() == 0) {
+                    if (input.isLast()) {
+                        discarding = false;
+                    }
+                    src.skipMessage(1);
                 }
-            } catch (RuntimeException e) {
-                src.skipMessage(1);
-                throw e;
             }
-            src.skipMessage(1);
         }
         if (eof != null && !src.hasMore()) {
-            finish();
-            eof.complete(null);
-            eof = null;
+            try {
+                finish(context);
+                eof.complete(null);
+            } catch (RuntimeException failure) {
+                eof.completeExceptionally(failure);
+                throw failure;
+            } finally {
+                eof = null;
+            }
         }
         return ProtoStatus.Next;
+    }
+
+    // Do not accumulate bytes while looking for the next LF or the last HTTP body chunk.
+    private void discard(ByteBuf input) {
+        if (framing == AiFraming.JSON) {
+            input.skipReadableBytes(input.readableBytes());
+        } else {
+            while (input.readableBytes() > 0) {
+                if (input.readByte() == '\n') {
+                    discarding = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void resetAfterFailure() {
+        reader = new JsonObjectReader();
+        pendingLine = null;
+        consumed = 0;
+    }
+
+    /** Standalone calls throw. A pipeline reports one event per bad frame and stays usable. */
+    private void report(ProtoContext context, CodecException failure) {
+        if (context != null && context.getChannel() instanceof NetChannel channel) {
+            channel.fireEvent(CodecException.class, failure);
+        } else {
+            throw failure;
+        }
     }
 
     private T readObject(ByteBuf input) {
@@ -118,24 +169,33 @@ public abstract class AiDecoder<T extends AiMessage> implements ProtoHandler<Byt
         if (!end) {
             return null;
         }
-        input.skipReadableBytes(1);
         if (pendingLine == null) {
             throw new BadFrameException("Expected one JSON object per line");
         }
         // A split LF or trailing CR may follow the closing brace in a later chunk.
         reader.read(ByteBuf.EMPTY, 0, true);
+        input.skipReadableBytes(1);
         var fields = pendingLine;
         pendingLine = null;
         consumed = 0;
         return message(fields);
     }
 
-    private void finish() {
-        if (framing == AiFraming.JSON_LINES && consumed > 0) {
-            throw new BadFrameException("Missing final newline");
+    private void finish(ProtoContext context) {
+        if (discarding) {
+            discarding = false;
+            return;
         }
-        reader.read(ByteBuf.EMPTY, 0, true);
-        consumed = 0;
+        try {
+            if (framing == AiFraming.JSON_LINES && consumed > 0) {
+                throw new BadFrameException("Missing final newline");
+            }
+            reader.read(ByteBuf.EMPTY, 0, true);
+            consumed = 0;
+        } catch (CodecException failure) {
+            resetAfterFailure();
+            report(context, failure);
+        }
     }
 
     private TooLongFrameException tooLong() {
@@ -185,7 +245,11 @@ public abstract class AiDecoder<T extends AiMessage> implements ProtoHandler<Byt
             while (src.hasMore() && dst.hasSlot()) {
                 SseEvent event = src.takeMessage();
                 if (event.getData() != null && !event.getData().isEmpty()) {
-                    dst.offerMessage(decode(event));
+                    try {
+                        dst.offerMessage(decode(event));
+                    } catch (CodecException failure) {
+                        report(context, failure);
+                    }
                 }
             }
             return ProtoStatus.Next;

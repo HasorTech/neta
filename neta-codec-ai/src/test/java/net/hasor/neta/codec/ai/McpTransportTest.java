@@ -17,11 +17,13 @@ import net.hasor.neta.bytebuf.ByteBuf;
 import net.hasor.neta.channel.NetChannel;
 import net.hasor.neta.channel.NetManager;
 import net.hasor.neta.channel.PlayLoad;
-import net.hasor.neta.channel.ProtoStatus;
-import net.hasor.neta.channel.transport.process.*;
+import net.hasor.neta.channel.transport.stdio.StdioExitEvent;
+import net.hasor.neta.channel.transport.stdio.StdioSoConfig;
+import net.hasor.neta.channel.transport.stdio.StdioSocketAddress;
 import net.hasor.neta.channel.transport.stream.StreamSoConfig;
 import net.hasor.neta.channel.transport.stream.StreamSocketAddress;
 import net.hasor.neta.channel.transport.unix.UnixSoConfig;
+import net.hasor.neta.codec.ai.mcp.McpDecoder;
 import net.hasor.neta.codec.ai.mcp.McpDuplex;
 import net.hasor.neta.codec.ai.mcp.McpMessage;
 import org.junit.jupiter.api.AfterEach;
@@ -44,29 +46,26 @@ class McpTransportTest {
     @Test
     void childStdioKeepsDiagnosticsAndExitOutOfMcpFrames() throws Exception {
         var diagnostics = new ByteArrayOutputStream();
-        var exit = new CompletableFuture<ProcessExitMessage>();
-        var config = new ProcessSoConfig();
+        var exit = new CompletableFuture<StdioExitEvent>();
+        var config = new StdioSoConfig();
         config.setSoBufSize(7, 11);
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         String classes = Path.of(Peer.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-        var command = new ProcessSocketAddress(java, "-cp", classes, Peer.class.getName());
+        var command = new StdioSocketAddress(java, "-cp", classes, Peer.class.getName());
+        config.setStderrInitializer(ctx -> ctx.getChannel().subscribe(PlayLoad::isInbound, payload -> {
+            var bytes = (ByteBuf) payload.getData();
+            try {
+                diagnostics.writeBytes(bytes.asByteArray());
+            } finally {
+                bytes.release();
+            }
+        }));
         try (var manager = new NetManager()) {
             var channel = manager.connectSync(command, ctx -> {
-                ctx.<ProcessMessage, ByteBuf>nextDecoder((context, src, dst) -> {
-                    while (src.hasMore() && dst.hasSlot()) {
-                        var message = src.takeMessage();
-                        if (message instanceof ProcessDataMessage data) {
-                            if (data.getType() == ProcessMessageType.STDOUT) {
-                                dst.offerMessage(data.content());
-                            } else {
-                                diagnostics.writeBytes(data.content().asByteArray());
-                                data.release();
-                            }
-                        } else {
-                            exit.complete((ProcessExitMessage) message);
-                        }
+                ctx.getChannel().subscribeEvent(payload -> {
+                    if (payload.getEvent().getData() instanceof StdioExitEvent status) {
+                        exit.complete(status);
                     }
-                    return ProtoStatus.Next;
                 });
                 ctx.addLast("mcp", new McpDuplex());
             }, config);
@@ -111,8 +110,8 @@ class McpTransportTest {
 
     private void exercise(NetChannel channel) throws Exception {
         channel.subscribe(this.incoming::add);
-        var list = McpMessage.request("list", "tools/list", Map.of());
-        var call = McpMessage.request("call", "tools/call", Map.of("name", "echo"));
+        var list = new McpMessage(Map.of("jsonrpc", "2.0", "id", "list", "method", "tools/list", "params", Map.of()));
+        var call = new McpMessage(Map.of("jsonrpc", "2.0", "id", "call", "method", "tools/call", "params", Map.of("name", "echo")));
         var first = channel.sendData(list);
         var second = channel.sendData(call);
         first.get(3, TimeUnit.SECONDS);
@@ -122,16 +121,16 @@ class McpTransportTest {
         var ping = this.next();
         assertEquals("ping", ping.getMethod());
         assertEquals(list.getId(), ping.getId());
-        channel.sendData(ping.reply(Map.of())).get(3, TimeUnit.SECONDS);
+        channel.sendData(new McpMessage(Map.of("jsonrpc", "2.0", "id", ping.getId(), "result", Map.of()))).get(3, TimeUnit.SECONDS);
         var event = this.next();
         assertTrue(event.isNotification());
         assertEquals("notifications/tools/list_changed", event.getMethod());
 
         // 对端反序返回两个结果，校验请求关联和跨分片的 UTF-8 文本。
         var reply = this.next();
-        reply.validateResponseTo(call);
+        assertEquals(call.getId(), reply.getId());
         assertEquals(Map.of("content", List.of(Map.of("type", "text", "text", "你好🌍"))), reply.getResult());
-        this.next().validateResponseTo(list);
+        assertEquals(list.getId(), this.next().getId());
     }
 
     private McpMessage next() throws Exception {
@@ -141,9 +140,45 @@ class McpTransportTest {
         return assertInstanceOf(McpMessage.class, payload.getData());
     }
 
+    @Test
+    void mixedVersionSamplesAcrossStdioFragments() throws Exception {
+        String binary = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classes = Path.of(Peer.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        var config = new StdioSoConfig();
+        config.setSoBufSize(13, 17);
+        try (var manager = new NetManager()) {
+            var address = new StdioSocketAddress(binary, "-cp", classes, Peer.class.getName(), "echo");
+            var channel = manager.connectSync(address, ctx -> ctx.addLast("mcp", new McpDuplex()), config);
+            channel.subscribe(PlayLoad::isInbound, incoming::add);
+            var decoder = new McpDecoder();
+            for (String name : new String[] { "mcp", "mcp-latest" }) {
+                try (var in = getClass().getResourceAsStream("/" + name + ".samples")) {
+                    for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().toList()) {
+                        for (String text : line.split("\t")) {
+                            if (!"null".equals(text)) {
+                                var message = decoder.decode(text);
+                                channel.sendData(message).get(3, TimeUnit.SECONDS);
+                                assertEquals(message.getFields(), next().getFields());
+                            }
+                        }
+                    }
+                }
+            }
+            channel.close().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     /** 只用 JDK 处理对端的逐行报文，子进程不加载 Neta。 */
     public static class Peer {
         public static void main(String[] args) throws IOException {
+            if (args.length != 0) {
+                var reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                for (String line; (line = reader.readLine()) != null; ) {
+                    System.out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                    System.out.flush();
+                }
+                return;
+            }
             System.err.print("diagnostic");
             new Peer().exchange(System.in, System.out);
         }

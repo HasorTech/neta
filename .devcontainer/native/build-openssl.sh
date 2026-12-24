@@ -24,9 +24,9 @@ if [ ! -f "$vendor/$archive" ]; then
     mv "$vendor/$archive.part" "$vendor/$archive"
 fi
 printf '%s  %s\n' "$checksum" "$vendor/$archive" | sha256sum -c -
-if [ ! -f "$vendor/openssl-$version/Configure" ]; then
-    tar -xzf "$vendor/$archive" -C "$vendor"
-fi
+# Restore the complete source tree before starting parallel builds. Archive
+# timestamps let make reuse existing objects even after re-extraction.
+tar -xzf "$vendor/$archive" -C "$vendor"
 
 staging="$(mktemp -d "$work/.libraries.XXXXXX")"
 chmod 755 "$staging"
@@ -96,7 +96,9 @@ build_target() (
 
     mkdir -p "$work/shared/$version/$label" "$staging/$label"
     cd "$work/shared/$version/$label"
-    if [ ! -f Makefile ]; then
+    # Configure creates the object directories. A cleanup can remove directories
+    # named "objects" while leaving the generated Makefile in place.
+    if [ ! -f Makefile ] || [ ! -f configdata.pm ] || [ ! -d crypto/objects ]; then
         CC="$compiler" AR="$archive_tool" RANLIB="$ranlib_tool" \
             "$vendor/openssl-$version/Configure" "$configuration" shared no-tests no-apps no-docs no-module no-asm $position_independent $extra_flags
     fi

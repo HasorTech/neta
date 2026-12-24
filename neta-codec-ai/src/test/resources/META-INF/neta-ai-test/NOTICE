@@ -1,0 +1,22 @@
+Neta AI codec test fixtures
+
+MCP 2025-11-25 and 2026-07-28 (see mcp.LICENSE)
+mcp.samples, mcp.methods, mcp-latest.samples, mcp-latest.methods
+https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/schema
+
+Agent Client Protocol (Apache-2.0)
+acp1.samples, acp1.methods, acp2.samples, acp2.methods
+@agentclientprotocol/sdk 2.15.0, schema/v1/schema.json and schema/v2/schema.json
+
+Agent Communication Protocol 0.2.0 (Apache-2.0)
+old.samples
+https://github.com/i-am-bee/acp/blob/main/docs/spec/openapi.yaml
+
+Open Responses 2026-04-24 (Apache-2.0)
+open.samples
+https://www.openresponses.org/openapi/2026-04-24/openapi.json
+
+A2A 1.0 and AG-UI 1.0
+a2a.frames, a2a.types, ag-ui.frames
+See META-INF/neta-ai/NOTICE in the main resources for the Protobuf sources.
+https://ag-ui.com/spec/1.0/schema.json

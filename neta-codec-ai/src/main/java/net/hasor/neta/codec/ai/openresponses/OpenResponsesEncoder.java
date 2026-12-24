@@ -35,10 +35,7 @@ public final class OpenResponsesEncoder extends AiEncoder<OpenResponsesMessage> 
     @Override
     public SseEvent encodeEvent(OpenResponsesMessage item) {
         if (item.isDone()) {
-            return new SseEvent("[DONE]").streamId(item.getStreamId());
-        }
-        if (item.getType() == null || "response.create".equals(item.getType())) {
-            throw new BadFrameException("Expected an Open Responses event");
+            return new SseEvent(item.getEventId(), item.getEventName(), "[DONE]", item.getRetry()).streamId(item.getStreamId());
         }
         return super.encodeEvent(item);
     }

@@ -2,7 +2,7 @@
  * Copyright 2015-2026 the original author or authors.
  * Licensed under the Apache License, Version 2.0.
  */
-package net.hasor.neta.codec.protobuf;
+package net.hasor.neta.codec.ai.protobuf;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
@@ -28,6 +28,12 @@ public interface ProtobufSchema {
             throw new IllegalStateException("Protobuf codecs require com.google.protobuf:protobuf-java", e);
         }
     }
+
+    /** Resolve the input message of a fully qualified RPC method (package.Service.Method). */
+    String requestType(String method);
+
+    /** Resolve the output message of a fully qualified RPC method (package.Service.Method). */
+    String responseType(String method);
 
     byte[] encode(String type, Map<String, ?> fields);
 

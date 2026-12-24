@@ -20,8 +20,4 @@ public final class McpDuplex extends AiDuplex<McpMessage> {
     public McpDuplex(AiFraming framing, int maxMessageBytes) {
         super(new McpDecoder(framing, maxMessageBytes), new McpEncoder(framing, maxMessageBytes));
     }
-
-    public McpDuplex(McpVersion version, AiFraming framing, int maxMessageBytes) {
-        super(new McpDecoder(version, framing, maxMessageBytes), new McpEncoder(framing, maxMessageBytes));
-    }
 }

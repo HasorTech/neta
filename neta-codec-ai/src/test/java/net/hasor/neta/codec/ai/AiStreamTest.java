@@ -27,7 +27,8 @@ class AiStreamTest {
     @Test
     void oneByteChunksIncludingUnicodeLongStringsAndNestedObjects() {
         String text = "中文\n😀".repeat(3000);
-        var message = McpMessage.request("id", "tools/call", Map.of("name", "echo", "arguments", Map.of("values", List.of(List.of(text), false))));
+        var params = Map.of("name", "echo", "arguments", Map.of("values", List.of(List.of(text), false)));
+        var message = new McpMessage(Map.of("jsonrpc", "2.0", "id", "id", "method", "tools/call", "params", params));
         var codec = new McpDuplex();
         var src = new ProtoQueue<ByteBuf>(1);
         var dst = new ProtoQueue<McpMessage>(1);
@@ -84,8 +85,11 @@ class AiStreamTest {
         var src = new ProtoQueue<ByteBuf>(1);
         var dst = new ProtoQueue<McpMessage>(1);
         src.offerMessage(ByteBuf.last(ByteBuf.wrap(wire.getBytes(UTF_8))));
-        assertThrows(BadFrameException.class, () -> new McpDecoder().onMessage(null, src, dst));
-        assertFalse(dst.hasMore());
+        var decoder = new McpDecoder();
+        for (long line = 0; line < wire.lines().count(); line++) {
+            assertThrows(BadFrameException.class, () -> decoder.onMessage(null, src, dst));
+            assertFalse(dst.hasMore());
+        }
         assertFalse(src.hasMore());
     }
 
@@ -129,8 +133,20 @@ class AiStreamTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "", "[]", "[{}]", "null", PING + " {}", PING + "x", "{\"id\":null,\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1.3,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":\"1\",\"message\":\"x\"}}" })
+    @ValueSource(strings = { "", "[]", "[{}]", "null", PING + " {}", PING + "x", "{\"id\":null,\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"ping\"}" })
     void invalidDocuments(String wire) {
         assertThrows(BadFrameException.class, () -> new McpDecoder().decode(wire));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1.3,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":\"1\",\"message\":\"x\"}}" })
+    void envelopeFieldsAreOpaque(String wire) {
+        var message = new McpDecoder().decode(wire);
+        var bytes = new McpEncoder().encode(message);
+        try {
+            assertEquals(wire + "\n", bytes.readString(bytes.readableBytes(), UTF_8));
+        } finally {
+            bytes.release();
+        }
     }
 }
