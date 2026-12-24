@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLEngine;
-import net.hasor.cobble.StringUtils;
 
 /** Loads the OpenSSL JNI bridge and creates TLS or DTLS engines. */
 public final class OpenSslEngineProvider {
@@ -49,6 +48,7 @@ public final class OpenSslEngineProvider {
         }
     }
 
+    /** The expected SNI name is literal. Use ASCII A-labels for international names. */
     public SSLEngine createEngine(OpenSslSettings settings, Function<List<String>, String> alpnSelector, Supplier<String> endpointAlgorithm, Supplier<String> expectedSni) throws IOException {
         this.requireAvailable();
         return new OpenSslEngine(settings, alpnSelector, endpointAlgorithm, expectedSni);
@@ -59,7 +59,7 @@ public final class OpenSslEngineProvider {
             var path = NativeLibraryResolver.resolve(OpenSslNative.class, LIBRARY_NAME, LIBRARY_PROPERTIES);
             System.load(path.toString());
         } catch (IOException resolutionFailure) {
-            if (StringUtils.isNotEmpty(System.getProperty(LIBRARY_PROPERTIES + ".library"))) {
+            if (!System.getProperty(LIBRARY_PROPERTIES + ".library", "").isEmpty()) {
                 throw resolutionFailure;
             }
             try {

@@ -7,7 +7,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import net.hasor.cobble.StringUtils;
 
 /** Resolves packaged native libraries for the current JVM. The caller loads the resulting path. */
 final class NativeLibraryResolver {
@@ -16,7 +15,7 @@ final class NativeLibraryResolver {
 
     static Path resolve(Class<?> owner, String library, String propertyPrefix) throws IOException {
         String explicit = System.getProperty(propertyPrefix + ".library");
-        if (StringUtils.isNotEmpty(explicit)) {
+        if (explicit != null && !explicit.isEmpty()) {
             return Path.of(explicit).toAbsolutePath();
         }
 
@@ -56,7 +55,7 @@ final class NativeLibraryResolver {
 
         String abi = System.getProperty(propertyPrefix + ".abi");
         if (abi == null) {
-            abi = StringUtils.equals("linux", platform) ? linuxAbi() : "";
+            abi = "linux".equals(platform) ? linuxAbi() : "";
         }
 
         return platform + "-" + architecture + (abi.isEmpty() ? "" : "-" + abi);

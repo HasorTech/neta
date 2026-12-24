@@ -37,6 +37,7 @@ import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -200,6 +201,29 @@ class OpenSslPipelineTest {
             SslContext server = expectHandshake(serverEvents, true);
             var leaf = (X509Certificate) server.getPeerCertificates()[0];
             assertEquals("CN=demo-client.hasor.net", leaf.getSubjectX500Principal().getName());
+            channel.close().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SslProvider.class, names = { "JSSE", "OPEN_SSL" })
+    void matchesUnicodeServerNameAgainstTheSameAsciiSni(SslProvider provider) throws Exception {
+        var server = serverConfig(SslProtocol.TLS_v1_3);
+        server.setProvider(provider);
+        server.setSniHostName("faß.example.");
+        var client = clientConfig(SslProtocol.TLS_v1_3);
+        client.setSniHostName("xn--fa-hia.example");
+        var events = new LinkedBlockingQueue<SslHandshakeEvent>();
+        try (var neta = new NetManager()) {
+            neta.subscribeEvent(payload -> payload.getEvent().getData() instanceof SslHandshakeEvent, payload -> {
+                var event = (SslHandshakeEvent) payload.getEvent().getData();
+                if (!event.context().isClient()) {
+                    events.add(event);
+                }
+            });
+            var listener = neta.bind(listenAddress(false), initializer(server), TcpProvider.newConfig());
+            var channel = neta.connectSync(listener.getLocalAddr(), initializer(client), TcpProvider.newConfig());
+            assertEquals("xn--fa-hia.example", expectHandshake(events, true).getSniHostName());
             channel.close().get(5, TimeUnit.SECONDS);
         }
     }

@@ -16,6 +16,7 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import net.hasor.cobble.ArrayUtils;
 import net.hasor.cobble.CollectionUtils;
+import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.channel.SoChannel;
 
@@ -201,6 +202,11 @@ public class SslCertConfig {
      */
     public String getSniHostName() {
         return this.sniHostName;
+    }
+
+    String expectedServerName() {
+        String name = this.getSniHostName();
+        return StringUtils.isEmpty(name) ? null : StringUtils.removeEnd(NetworkUtils.toDNSAscii(name), ".");
     }
 
     /**

@@ -15,7 +15,6 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.net.ssl.*;
 import net.hasor.cobble.ArrayUtils;
-import net.hasor.cobble.NetworkUtils;
 import net.hasor.cobble.StringUtils;
 import net.hasor.cobble.logging.Logger;
 import net.hasor.neta.channel.ProtoContext;
@@ -335,9 +334,8 @@ public class JdkSslContext extends SslContextBasic {
             sslEngine.setSSLParameters(params);
         } else {
             // Server mode: optionally set SNI matchers for virtual hosting
-            String expectedSni = this.sslConfig.getSniHostName();
-            if (StringUtils.isNotEmpty(expectedSni)) {
-                expectedSni = StringUtils.removeEnd(NetworkUtils.toDNSAscii(expectedSni), ".");
+            String expectedSni = this.sslConfig.expectedServerName();
+            if (expectedSni != null) {
                 SSLParameters params = sslEngine.getSSLParameters();
                 params.setSNIMatchers(Collections.singleton(SNIHostName.createSNIMatcher(Pattern.quote(expectedSni))));
                 sslEngine.setSSLParameters(params);

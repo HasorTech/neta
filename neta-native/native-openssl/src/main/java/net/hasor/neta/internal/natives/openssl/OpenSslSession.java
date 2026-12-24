@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.*;
-import net.hasor.cobble.StringUtils;
 
 final class OpenSslSession implements SSLSession {
     private final    OpenSslEngine                     engine;
@@ -66,7 +65,7 @@ final class OpenSslSession implements SSLSession {
 
     @Override
     public boolean isValid() {
-        return this.valid && !StringUtils.equalsIgnoreCase("NONE", this.protocol);
+        return this.valid && !"NONE".equalsIgnoreCase(this.protocol);
     }
 
     @Override

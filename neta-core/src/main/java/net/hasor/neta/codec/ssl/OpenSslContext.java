@@ -51,7 +51,7 @@ public final class OpenSslContext extends SslContextBasic {
             }
             var trust = trustManager(config, trustStore);
             var settings = new OpenSslSettings(client, host, port, parameters, SslUtils.DEFAULT_CIPHER_SUITES, keys, trust);
-            return provider.createEngine(settings, protocols -> config.negotiateAlpn(channel, protocols), config::getEndpointAlgorithm, config::getSniHostName);
+            return provider.createEngine(settings, protocols -> config.negotiateAlpn(channel, protocols), config::getEndpointAlgorithm, config::expectedServerName);
         } catch (GeneralSecurityException failure) {
             throw new SSLException("Configure OpenSSL certificates and trust", failure);
         }

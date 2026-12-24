@@ -20,14 +20,10 @@ import java.util.function.Supplier;
 import javax.net.ssl.*;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLEngineResult.Status;
-import net.hasor.cobble.JsseUtils;
-import net.hasor.cobble.NetworkUtils;
-import net.hasor.cobble.StringUtils;
-import net.hasor.cobble.logging.Logger;
 
 /** Native OpenSSL engine used by Neta's TLS and DTLS pipelines. */
 public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
-    private static final Logger                         logger                = Logger.getLogger(OpenSslEngine.class);
+    private static final System.Logger                  logger                = System.getLogger(OpenSslEngine.class.getName());
     static final         int                            APPLICATION_SIZE      = 16 * 1024;
     static final         int                            PACKET_SIZE           = APPLICATION_SIZE + 2048;
     private static final int                            DTLS_APPLICATION_SIZE = 1100;
@@ -82,7 +78,7 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
             this.status = this.getUseClientMode() ? HandshakeStatus.NEED_WRAP : HandshakeStatus.NEED_UNWRAP;
         } else if (!this.handshaking) {
             String protocol = this.session.getProtocol();
-            if (!StringUtils.equals(OpenSslSettings.TLS_12, protocol) && !StringUtils.equals(OpenSslSettings.DTLS_12, protocol)) {
+            if (!OpenSslSettings.TLS_12.equals(protocol) && !OpenSslSettings.DTLS_12.equals(protocol)) {
                 throw new SSLException("OpenSSL renegotiation requires TLS or DTLS 1.2");
             }
             OpenSslNative.renegotiate(this.handle);
@@ -95,7 +91,7 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
         if (this.handle == 0 || !this.ready || this.inboundClosed || this.outboundClosing || this.status != HandshakeStatus.NOT_HANDSHAKING) {
             throw new IllegalStateException("OpenSSL key updates require an idle TLS engine");
         }
-        if (!StringUtils.equals(OpenSslSettings.TLS_13, this.session.getProtocol())) {
+        if (!OpenSslSettings.TLS_13.equals(this.session.getProtocol())) {
             throw new UnsupportedOperationException("OpenSSL key updates require TLS 1.3");
         }
 
@@ -338,10 +334,10 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
     private void logKeyUpdate(int sent, int received) {
         String peer = this.getPeerHost() + ":" + this.getPeerPort();
         if (sent > 0) {
-            logger.info("TLS 1.3 send keys updated, provider=OpenSSL, peer=" + peer + ", count=" + sent);
+            logger.log(System.Logger.Level.INFO, "TLS 1.3 send keys updated, provider=OpenSSL, peer=" + peer + ", count=" + sent);
         }
         if (received > 0) {
-            logger.info("TLS 1.3 receive keys updated, provider=OpenSSL, peer=" + peer + ", count=" + received);
+            logger.log(System.Logger.Level.INFO, "TLS 1.3 receive keys updated, provider=OpenSSL, peer=" + peer + ", count=" + received);
         }
     }
 
@@ -361,7 +357,7 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
                 } else {
                     trust.checkServerTrusted(chain, auth);
                 }
-                if (StringUtils.equalsIgnoreCase("HTTPS", this.endpointAlgorithm.get()) && !JsseUtils.matchesCertificateIdentity(chain[0], this.getPeerHost())) {
+                if ("HTTPS".equalsIgnoreCase(this.endpointAlgorithm.get()) && !new CertificateIdentity(this.getPeerHost()).matches(chain[0])) {
                     throw new SSLHandshakeException("No HTTPS subject alternative name matches " + this.getPeerHost());
                 }
             } else {
@@ -387,12 +383,13 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
             return false;
         }
         try {
+            var identity = new CertificateIdentity(ascii);
             String expected = this.expectedSni.get();
-            if (StringUtils.isNotEmpty(expected) && !StringUtils.equalsIgnoreCase(StringUtils.removeEnd(NetworkUtils.toDNSAscii(expected), "."), ascii)) {
+            if (expected != null && !expected.isEmpty() && !identity.matchesServerName(expected)) {
                 return false;
             }
             if (!this.getUseClientMode()) {
-                X509Certificate[] selected = this.settings.selectServerIdentity(this.handle, ascii);
+                X509Certificate[] selected = this.settings.selectServerIdentity(this.handle, identity);
                 if (selected != null) {
                     this.localCertificates = selected;
                 }
@@ -422,7 +419,7 @@ public final class OpenSslEngine extends SSLEngine implements AutoCloseable {
             throw handshakeFailure("OpenSSL ALPN selection failed", failure);
         }
         // An empty selector result intentionally leaves ALPN unnegotiated.
-        if (StringUtils.isEmpty(selected)) {
+        if (selected == null || selected.isEmpty()) {
             return -1;
         }
         int index = protocols.indexOf(selected);

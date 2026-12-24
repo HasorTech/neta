@@ -12,8 +12,6 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import javax.net.ssl.*;
-import net.hasor.cobble.JsseUtils;
-import net.hasor.cobble.StringUtils;
 
 /** Parameters and credentials consumed by the OpenSSL engine. */
 public final class OpenSslSettings {
@@ -67,18 +65,19 @@ public final class OpenSslSettings {
     }
 
     private static int protocolFlag(String protocol) {
-        if (StringUtils.equalsIgnoreCase(TLS_12, protocol)) {
+        if (TLS_12.equalsIgnoreCase(protocol)) {
             return 1;
         }
-        if (StringUtils.equalsIgnoreCase(TLS_13, protocol)) {
+        if (TLS_13.equalsIgnoreCase(protocol)) {
             return 2;
         }
-        if (StringUtils.equalsIgnoreCase(DTLS_12, protocol)) {
+        if (DTLS_12.equalsIgnoreCase(protocol)) {
             return 4;
         }
         return 0;
     }
 
+    /** For international peer names, supply the ASCII A-labels to preserve the caller's IDNA policy. */
     public OpenSslSettings(boolean client, String host, int port, SSLParameters parameters, String[] defaultCipherSuites, X509KeyManager keys, X509TrustManager trust) throws SSLException {
         this.client = client;
         this.host = host;
@@ -177,7 +176,7 @@ public final class OpenSslSettings {
         return this.installIdentity(handle, this.initialAlias);
     }
 
-    X509Certificate[] selectServerIdentity(long handle, String name) throws SSLException {
+    X509Certificate[] selectServerIdentity(long handle, CertificateIdentity identity) throws SSLException {
         if (this.keys == null) {
             return null;
         }
@@ -192,7 +191,7 @@ public final class OpenSslSettings {
                     continue;
                 }
                 try {
-                    if (JsseUtils.matchesCertificateIdentity(chain[0], name)) {
+                    if (identity.matches(chain[0])) {
                         return this.installIdentity(handle, alias);
                     }
                 } catch (GeneralSecurityException | IOException failure) {
