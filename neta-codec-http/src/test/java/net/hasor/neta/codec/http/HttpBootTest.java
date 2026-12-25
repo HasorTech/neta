@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.hasor.cobble.StringUtils;
 import net.hasor.neta.bytebuf.ByteBuf;
@@ -377,6 +378,52 @@ class HttpBootTest {
                 request.setHeader(HttpHeaderNames.HOST, "localhost");
                 channel.sendData(request.streamId(1)).get(5, TimeUnit.SECONDS);
                 assertEquals(channel.getLocalAddr(), peers.poll(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
+    void http1ClientResumesAfterApplicationBackpressure() throws Throwable {
+        // 应用暂停在响应头，下一块数据已到达就绪节点。释放窗口后不再发送任何网络数据。
+        var slots = new ProtoConfig();
+        slots.setRcvSlotSize(1);
+        var paused = new ArrayBlockingQueue<ProtoContext>(1);
+        var writable = new AtomicBoolean();
+        var received = new ArrayBlockingQueue<String>(2);
+        var client = HttpBoot.client().queues(slots).onHttp(ctx -> {
+            ctx.addLastDecoder("body", slots, (ProtoHandler<HttpObject, Object>) (context, source, target) -> {
+                while (source.hasMore()) {
+                    if (!writable.get()) {
+                        paused.offer(context);
+                        return ProtoStatus.Next;
+                    }
+                    HttpObject part = source.peekMessage();
+                    if (part instanceof HttpResponse response) {
+                        received.add(response.status().codeAsString());
+                    } else if (part instanceof LastHttpContent last) {
+                        received.add(last.content().getString(0, last.content().readableBytes(), StandardCharsets.US_ASCII));
+                    }
+                    source.skipMessage(1);
+                }
+                return ProtoStatus.Next;
+            });
+        }).build();
+
+        try (var listener = new ServerSocket(); var manager = new NetManager()) {
+            listener.bind(new InetSocketAddress("127.0.0.1", 0));
+            listener.setSoTimeout(5000);
+            var channel = manager.connectSync(listener.getLocalSocketAddress(), client, TcpProvider.newConfig());
+            try (Socket peer = listener.accept()) {
+                var request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+                request.setHeader(HttpHeaderNames.HOST, "localhost");
+                channel.sendData(request).get(5, TimeUnit.SECONDS);
+                peer.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc".getBytes(StandardCharsets.US_ASCII));
+                ProtoContext context = paused.poll(5, TimeUnit.SECONDS);
+                assertNotNull(context);
+                writable.set(true);
+                context.fireEventRcv(AtomicBoolean.class, writable);
+                assertEquals("200", received.poll(5, TimeUnit.SECONDS));
+                assertEquals("abc", received.poll(5, TimeUnit.SECONDS));
             }
         }
     }

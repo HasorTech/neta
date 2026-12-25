@@ -603,7 +603,11 @@ public final class HttpBoot {
 
         @Override
         public ProtoStatus onMessage(ProtoContext context, ProtoRcvQueue<HttpObject> source, ProtoSndQueue<HttpObject> target) {
-            return target.offerMessage(source) ? ProtoStatus.Next : ProtoStatus.Stop;
+            // 下游窗口已满时仍要让应用消费已有数据，余下消息留在原队列等待窗口恢复。
+            while (source.hasMore() && target.hasSlot()) {
+                target.offerMessage(source.takeMessage());
+            }
+            return ProtoStatus.Next;
         }
     }
 
